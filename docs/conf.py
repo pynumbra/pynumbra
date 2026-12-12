@@ -75,7 +75,7 @@ intersphinx_mapping = {
 
 html_theme = "sphinx_book_theme"
 html_static_path = ["_static"]
-html_favicon = "_static/logo-mark.svg"
+html_favicon = "_static/logo-mark.png"
 html_extra_path = ["CNAME"]
 html_theme_options = {
     "logo": {
