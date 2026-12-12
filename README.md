@@ -1,4 +1,8 @@
-# PyNumbra
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/_static/logo-light.svg">
+  <img alt="PyNumbra" src="docs/_static/logo-light.svg" width="280">
+</picture>
 
 [![CI](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml/badge.svg)](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-docs.pynumbra.org-0A7EA4?logo=readthedocs&logoColor=white)](https://docs.pynumbra.org/)
