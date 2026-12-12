@@ -26,6 +26,7 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.errors import InputError, PyNumbraError
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
+from pynumbra.imaging.nifti import save_nifti
 from pynumbra.imaging.rt import load_rtdose, load_rtplan, load_rtstruct
 from pynumbra.imaging.synthetic import SyntheticCTSpec, write_synthetic_ct_series
 from pynumbra.imaging.tcia import (
@@ -145,6 +146,22 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use a double-oblique slice orientation instead of axial identity.",
     )
+
+    export_nifti_p = ct_sub.add_parser(
+        "export-nifti",
+        help="Load a DICOM CT series and export it as NIfTI-1 (.nii.gz) for 3D Slicer.",
+    )
+    export_nifti_p.add_argument("directory", type=Path, help="Directory or TCIA manifest.")
+    export_nifti_p.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="Output NIfTI path ending in .nii or .nii.gz.",
+    )
+    export_nifti_p.add_argument("--series", default=None, help="Series UID or series_key prefix.")
+    export_nifti_p.add_argument("--recursive", action="store_true", help="Scan recursively.")
+    export_nifti_p.add_argument("--overwrite", action="store_true", help="Overwrite existing file.")
+    _add_tcia_input_options(export_nifti_p)
 
     tcia_p = subparsers.add_parser(
         "tcia",
@@ -428,6 +445,14 @@ def _handle_ct_phantom(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_ct_export_nifti(args: argparse.Namespace) -> int:
+    target_dir, recursive = _resolve_input_directory(args.directory, args)
+    ct = load_ct_series(target_dir, series=args.series, recursive=recursive)
+    written = save_nifti(ct.image, args.out, overwrite=args.overwrite)
+    print(f"Exported NIfTI volume {ct.image.geometry.shape} to {written}")
+    return 0
+
+
 def _handle_tcia_download(args: argparse.Namespace) -> int:
     result = download_tcia_manifest(
         args.manifest,
@@ -533,6 +558,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _handle_ct_inspect(args)
             if args.ct_command == "phantom":
                 return _handle_ct_phantom(args)
+            if args.ct_command == "export-nifti":
+                return _handle_ct_export_nifti(args)
         if args.command == "tcia" and args.tcia_command == "download":
             return _handle_tcia_download(args)
         if args.command == "rt":

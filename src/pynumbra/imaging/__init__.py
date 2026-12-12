@@ -16,6 +16,8 @@ from pynumbra.imaging.dicom_geometry import (
     stack_affine,
     validate_orientation,
 )
+from pynumbra.imaging.nifti import load_nifti, save_nifti
+from pynumbra.imaging.pipeline import AlignedRTCase, align_rt_case, export_for_slicer
 from pynumbra.imaging.rt import (
     RTDOSE_SOP_CLASS_UID,
     RTPLAN_SOP_CLASS_UID,
@@ -51,6 +53,7 @@ __all__ = [
     "RTPLAN_SOP_CLASS_UID",
     "RTSTRUCT_SOP_CLASS_UID",
     "TCIA_DATA_POLICY_URL",
+    "AlignedRTCase",
     "CTSeries",
     "DicomSeriesSummary",
     "RTBeamSummary",
@@ -64,16 +67,20 @@ __all__ = [
     "TciaDirectoryMode",
     "TciaDownloadResult",
     "TciaProgressMode",
+    "align_rt_case",
     "build_case_manifest",
     "build_synthetic_ct_datasets",
     "discover_dicom_series",
     "download_tcia_manifest",
+    "export_for_slicer",
     "is_tcia_manifest",
     "load_ct_series",
+    "load_nifti",
     "load_rtdose",
     "load_rtplan",
     "load_rtstruct",
     "phantom_stored_values",
+    "save_nifti",
     "slice_normal",
     "sort_and_validate_positions",
     "stack_affine",

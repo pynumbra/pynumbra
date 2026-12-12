@@ -14,7 +14,7 @@ Package layering under `src/pynumbra/` is strictly enforced (tested in `tests/un
 - `cli/` — Thin `argparse` presentation layer (`pynumbra` entry point). May import all internal subpackages.
 - `errors.py` — Shared `PyNumbraError` exception hierarchy.
 
-No module in `src/pynumbra/` may import PyTorch, MONAI, TensorFlow, SimpleITK, nibabel, or GUI/web frameworks.
+No module in `src/pynumbra/` may have top-level imports of PyTorch, MONAI, TensorFlow, SimpleITK, nibabel, or GUI/web frameworks. Optional extras (`tcia`, `nifti`) are imported lazily inside functions under `imaging/` only (see ADR-0012, ADR-0013).
 
 ## 2. Coding Conventions
 

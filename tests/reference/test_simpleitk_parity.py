@@ -7,11 +7,13 @@ from pydicom.valuerep import DSfloat
 
 from fixtures.dicom import index_encoded_stored_values, save_datasets, write_mutated_ct_series
 from fixtures.rt import build_synthetic_rtdose, save_rt_dataset
+from pynumbra.core import SpatialGeometry, SpatialImage, resample_image
 from pynumbra.imaging import (
     SyntheticCTSpec,
     build_synthetic_ct_datasets,
     load_ct_series,
     load_rtdose,
+    save_nifti,
     write_synthetic_ct_series,
 )
 
@@ -108,3 +110,57 @@ def test_sitk_parity_rtdose(tmp_path) -> None:
     np.testing.assert_allclose(sitk_dir[:, ::-1], geom.direction, atol=1e-6, rtol=0.0)
     sitk_scaled = sitk.GetArrayFromImage(sitk_img).astype(np.float64) * rt_dose.dose_grid_scaling
     np.testing.assert_allclose(sitk_scaled.astype(np.float32), rt_dose.image.array, atol=1e-4)
+
+
+def test_sitk_parity_resample_linear_and_nearest() -> None:
+    src_geom = SpatialGeometry(shape=(5, 6, 7), affine=np.diag([2.0, 2.0, 2.0, 1.0]))
+    tgt_geom = SpatialGeometry(shape=(9, 11, 13), affine=np.diag([1.0, 1.0, 1.0, 1.0]))
+
+    kk, jj, ii = np.meshgrid(
+        np.arange(5, dtype=np.float32),
+        np.arange(6, dtype=np.float32),
+        np.arange(7, dtype=np.float32),
+        indexing="ij",
+    )
+    src_arr = (3.0 * kk + 2.0 * jj + ii).astype(np.float32)
+    res_lin = resample_image(
+        SpatialImage(array=src_arr, geometry=src_geom, intensity_unit="Gy"),
+        tgt_geom,
+        interpolation="linear",
+    )
+
+    sitk_src = sitk.GetImageFromArray(src_arr)
+    sitk_src.SetSpacing((2.0, 2.0, 2.0))
+    sitk_src.SetOrigin((0.0, 0.0, 0.0))
+    sitk_ref = sitk.Image((13, 11, 9), sitk.sitkFloat32)
+    sitk_ref.SetSpacing((1.0, 1.0, 1.0))
+    sitk_ref.SetOrigin((0.0, 0.0, 0.0))
+    sitk_lin = sitk.Resample(sitk_src, sitk_ref, sitk.Transform(), sitk.sitkLinear, 0.0)
+    np.testing.assert_allclose(sitk.GetArrayFromImage(sitk_lin), res_lin.array, atol=1e-4)
+
+
+def test_sitk_parity_nifti_export_double_oblique(tmp_path) -> None:
+    pytest.importorskip("nibabel")
+    spec = SyntheticCTSpec(
+        shape=(5, 10, 8),
+        pixel_spacing=(0.5, 0.75),
+        slice_spacing=2.0,
+        origin=(10.0, -20.0, 30.0),
+        row_direction=(0.36, 0.48, 0.8),
+        column_direction=(0.8, -0.6, 0.0),
+    )
+    ct_dir = tmp_path / "ct"
+    write_synthetic_ct_series(ct_dir, spec=spec)
+    ct = load_ct_series(ct_dir)
+
+    nii_path = tmp_path / "oblique_slicer.nii.gz"
+    save_nifti(ct.image, nii_path)
+
+    # SimpleITK reads NIfTI-1 RAS headers and converts back to ITK LPS!
+    sitk_img = sitk.ReadImage(str(nii_path))
+    geom = ct.image.geometry
+    np.testing.assert_allclose(sitk_img.GetOrigin(), geom.origin, atol=1e-4, rtol=0.0)
+    np.testing.assert_allclose(sitk_img.GetSpacing(), geom.spacing[::-1], atol=1e-5, rtol=0.0)
+    sitk_dir = np.asarray(sitk_img.GetDirection(), dtype=np.float64).reshape(3, 3)
+    np.testing.assert_allclose(sitk_dir[:, ::-1], geom.direction, atol=1e-5, rtol=0.0)
+    np.testing.assert_allclose(sitk.GetArrayFromImage(sitk_img), ct.image.array, atol=1e-4)

@@ -37,6 +37,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+nifti = [
+    "nibabel>=5.0",
+]
 tcia = [
     "tcia-data-retriever>=0.1",
 ]

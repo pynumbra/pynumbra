@@ -16,5 +16,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0010](0010-institutional-integration-boundaries.md) | Institutional integration boundaries | Accepted (review pending) |
 | [0011](0011-contracts-as-stdlib-dataclasses.md) | Core contracts as stdlib frozen dataclasses | Accepted (revisit) |
 | [0012](0012-optional-tcia-manifest-retrieval.md) | Optional TCIA manifest retrieval (`tcia` extra) | Accepted |
+| [0013](0013-spatial-resampling-and-optional-nifti.md) | Core spatial resampling and optional NIfTI interchange (`nifti` extra) | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

@@ -13,18 +13,23 @@ from pynumbra.core.geometry import (
 )
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
+from pynumbra.core.resampling import InterpolationMethod, resample_image
+from pynumbra.core.transforms import AffineTransform
 
 __all__ = [
+    "AffineTransform",
     "CaseRef",
     "CoordinateSystem",
     "DVHResult",
     "Finding",
     "FindingSeverity",
     "GeometryTolerance",
+    "InterpolationMethod",
     "JSONValue",
     "ProcessingStep",
     "SpatialGeometry",
     "SpatialImage",
     "compute_dvh",
     "lps_to_ras_points",
+    "resample_image",
 ]
