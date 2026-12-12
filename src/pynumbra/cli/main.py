@@ -20,11 +20,13 @@ from typing import Any
 
 from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.manifest import write_manifest
+from pynumbra.core.dvh import compute_dvh
 from pynumbra.core.geometry import GeometryTolerance
 from pynumbra.core.identity import CaseRef
 from pynumbra.errors import InputError, PyNumbraError
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
+from pynumbra.imaging.rt import load_rtdose, load_rtplan, load_rtstruct
 from pynumbra.imaging.synthetic import SyntheticCTSpec, write_synthetic_ct_series
 from pynumbra.imaging.tcia import (
     TCIA_DATA_POLICY_URL,
@@ -210,6 +212,41 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit sanitized JSON download summary.",
     )
+
+    rt_p = subparsers.add_parser(
+        "rt",
+        help="Inspect DICOM-RT files (RTDOSE, RTSTRUCT, RTPLAN) and compute analytical DVHs.",
+    )
+    rt_sub = rt_p.add_subparsers(dest="rt_command", required=True)
+
+    rt_dose_p = rt_sub.add_parser("inspect-dose", help="Validate and summarize a DICOM RTDOSE.")
+    rt_dose_p.add_argument("path", type=Path, help="Path to DICOM RTDOSE file.")
+    rt_dose_p.add_argument("--json", action="store_true", help="Emit sanitized JSON summary.")
+
+    rt_struct_p = rt_sub.add_parser(
+        "inspect-struct", help="List structures and contour counts in a DICOM RTSTRUCT."
+    )
+    rt_struct_p.add_argument("path", type=Path, help="Path to DICOM RTSTRUCT file.")
+    rt_struct_p.add_argument("--json", action="store_true", help="Emit sanitized JSON summary.")
+
+    rt_plan_p = rt_sub.add_parser("inspect-plan", help="Summarize metadata from a DICOM RTPLAN.")
+    rt_plan_p.add_argument("path", type=Path, help="Path to DICOM RTPLAN file.")
+    rt_plan_p.add_argument("--json", action="store_true", help="Emit sanitized JSON summary.")
+
+    rt_dvh_p = rt_sub.add_parser(
+        "dvh",
+        help="Rasterize an RTSTRUCT ROI onto an RTDOSE grid and compute a cumulative DVH.",
+    )
+    rt_dvh_p.add_argument("--dose", type=Path, required=True, help="Path to DICOM RTDOSE file.")
+    rt_dvh_p.add_argument("--struct", type=Path, required=True, help="Path to DICOM RTSTRUCT file.")
+    rt_dvh_p.add_argument("--roi", required=True, help="Exact ROI name to evaluate.")
+    rt_dvh_p.add_argument(
+        "--bin-width-gy",
+        type=float,
+        default=0.1,
+        help="Dose bin width in Gy (default: 0.1).",
+    )
+    rt_dvh_p.add_argument("--json", action="store_true", help="Emit sanitized JSON DVH summary.")
 
     return parser
 
@@ -413,6 +450,76 @@ def _handle_tcia_download(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_rt_command(args: argparse.Namespace) -> int:
+    if args.rt_command == "inspect-dose":
+        dose = load_rtdose(args.path)
+        summary = dose.summary()
+        if args.json:
+            print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=True))
+        else:
+            d = summary["dose"]
+            g = summary["geometry"]
+            print("PyNumbra RTDOSE Summary (research use only)")
+            print(f"  Shape (S,R,C)  : {tuple(g['shape'])} spacing_mm={g['spacing_mm']}")
+            print(
+                f"  Dose (Gy)      : min={d['min_gy']:.3f}, mean={d['mean_gy']:.3f}, "
+                f"max={d['max_gy']:.3f} ({d['dose_type']} / {d['dose_summation_type']})"
+            )
+        return 0
+
+    if args.rt_command == "inspect-struct":
+        rtstruct = load_rtstruct(args.path)
+        summary = rtstruct.summary()
+        if args.json:
+            print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=True))
+        else:
+            print(f"PyNumbra RTSTRUCT Summary ({summary['n_structures']} structures)")
+            for item in summary["structures"]:
+                itype = item["interpreted_type"] or "UNSPECIFIED"
+                print(
+                    f"  #{item['roi_number']:<3} {item['name']:<24} "
+                    f"type={itype:<10} contours={item['n_contours']}"
+                )
+        return 0
+
+    if args.rt_command == "inspect-plan":
+        plan = load_rtplan(args.path)
+        summary = plan.summary()
+        if args.json:
+            print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=True))
+        else:
+            print("PyNumbra RTPLAN Summary (research use only)")
+            print(
+                f"  Fractions={summary['n_fractions']}  Beams={summary['n_beams']}  "
+                f"Rx(Gy)={summary['prescription_dose_gy']}"
+            )
+        return 0
+
+    if args.rt_command == "dvh":
+        dose = load_rtdose(args.dose)
+        rtstruct = load_rtstruct(args.struct)
+        mask = rtstruct.rasterize(args.roi, dose.image.geometry)
+        dvh = compute_dvh(
+            dose.image,
+            mask,
+            roi_name=args.roi,
+            bin_width_gy=args.bin_width_gy,
+        )
+        summary = dvh.to_dict()
+        if args.json:
+            print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=True))
+        else:
+            print(f"PyNumbra DVH Summary — {dvh.roi_name} (research use only)")
+            print(f"  Volume   : {dvh.volume_cc:.3f} cc ({dvh.voxel_count} voxels)")
+            print(
+                f"  Dose (Gy): min={dvh.min_gy:.2f}, D98={dvh.d98_gy:.2f}, "
+                f"D95={dvh.d95_gy:.2f}, D50={dvh.d50_gy:.2f}, "
+                f"mean={dvh.mean_gy:.2f}, D2={dvh.d2_gy:.2f}, max={dvh.max_gy:.2f}"
+            )
+        return 0
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the PyNumbra command-line interface and return an integer exit status."""
     parser = _build_parser()
@@ -428,6 +535,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _handle_ct_phantom(args)
         if args.command == "tcia" and args.tcia_command == "download":
             return _handle_tcia_download(args)
+        if args.command == "rt":
+            return _handle_rt_command(args)
     except PyNumbraError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
