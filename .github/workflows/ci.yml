@@ -1,0 +1,185 @@
+# NOTE: GitHub Actions use major-version tags here; pin to full commit SHAs before production hardening.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format check
+        run: uv run ruff format --check .
+      - name: Pyright static type check
+        run: uv run pyright
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: ubuntu-latest
+            python-version: "3.15"
+          - os: macos-latest
+            python-version: "3.11"
+          - os: macos-latest
+            python-version: "3.14"
+          - os: windows-latest
+            python-version: "3.11"
+          - os: windows-latest
+            python-version: "3.14"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+      - name: Install locked environment
+        run: uv sync --locked --python ${{ matrix.python-version }}
+      - name: Unit and contract tests
+        run: uv run pytest tests/unit tests/contracts
+      - name: Scientific tests
+        run: uv run pytest tests/scientific
+      - name: Integration tests
+        run: uv run pytest tests/integration
+
+  coverage:
+    name: Coverage (Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.11"
+      - name: Install locked environment
+        run: uv sync --locked --python 3.11
+      - name: Run pytest with branch coverage
+        run: uv run pytest --cov --cov-report=term-missing
+
+  reference:
+    name: Reference parity (SimpleITK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.11"
+      - name: Install locked environment with reference group
+        run: uv sync --locked --group reference --python 3.11
+      - name: Run SimpleITK reference parity tests
+        env:
+          PYNUMBRA_REQUIRE_REFERENCE: "1"
+        run: uv run pytest tests/reference
+
+  minimum-versions:
+    name: Minimum supported dependency versions (Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - name: Install lowest-direct dependencies and pytest
+        shell: bash
+        run: |
+          uv venv /tmp/pynumbra-min --python 3.11
+          uv pip install --python /tmp/pynumbra-min --resolution lowest-direct .
+          uv pip install --python /tmp/pynumbra-min pytest
+          /tmp/pynumbra-min/bin/pytest tests --ignore=tests/reference
+
+  build:
+    name: Build sdist and wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install locked environment
+        run: uv sync --locked
+      - name: Build distributions
+        run: uv build
+      - name: Validate distributions with Twine
+        run: uv run twine check --strict dist/*
+      - name: Check distribution contents
+        run: uv run python scripts/check_dist.py dist
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  wheel-install:
+    name: Clean wheel install (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    needs: [build]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Verify clean wheel installation and CLI/tests
+        shell: bash
+        run: python scripts/verify_wheel.py --dist dist --python ${{ matrix.python-version }}

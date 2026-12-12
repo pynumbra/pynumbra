@@ -1,0 +1,122 @@
+[project]
+name = "pynumbra"
+version = "0.1.0.dev0"
+description = "Model-agnostic scientific infrastructure for biomedical AI research (research use only)."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Amir Mina", email = "amirminaa@gmail.com" },
+]
+requires-python = ">=3.11"
+keywords = [
+    "biomedical-ai",
+    "medical-imaging",
+    "dicom",
+    "ct",
+    "scientific-computing",
+    "reproducibility",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+    "Typing :: Typed",
+]
+dependencies = [
+    "numpy>=2.0",
+    "pydicom>=3.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/pynumbra/pynumbra"
+Source = "https://github.com/pynumbra/pynumbra"
+Issues = "https://github.com/pynumbra/pynumbra/issues"
+Changelog = "https://github.com/pynumbra/pynumbra/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/pynumbra/pynumbra/tree/main/docs"
+
+[project.scripts]
+pynumbra = "pynumbra.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "build>=1.6.1",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
+    "twine>=7.0.0",
+]
+reference = [
+    "simpleitk>=2.5",
+]
+
+[tool.uv.build-backend]
+source-include = [
+    "tests/**",
+    "docs/**",
+    "examples/**",
+    "CHANGELOG.md",
+    "CITATION.cff",
+]
+source-exclude = [
+    "**/__pycache__/**",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "NPY", "PT", "RUF", "D", "N"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+"examples/**" = ["D"]
+"scripts/**" = ["D"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pyright]
+include = ["src", "tests", "examples", "scripts"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+strict = ["src"]
+
+[tool.pytest.ini_options]
+minversion = "8"
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+filterwarnings = ["error"]
+markers = [
+    "reference: cross-validation tests against SimpleITK reference implementation",
+]
+
+[tool.coverage.run]
+source = ["pynumbra"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+exclude_also = ["if TYPE_CHECKING:"]

@@ -1,0 +1,30 @@
+name: Feature request
+description: Propose a new scientific capability, contract, or adapter.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy notice:** NEVER include patient data, protected health information (PHI), or private institutional infrastructure details in public issues.
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Scientific motivation and use case
+      description: What research workflow or mathematical problem does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed contract or API
+      description: Describe expected inputs, units, coordinate conventions, failure modes, and optional dependencies.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Existing open-source alternatives considered
+      description: Can PyNumbra wrap or integrate an established library instead of reimplementing this?
+    validations:
+      required: false

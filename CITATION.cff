@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use PyNumbra in your research, please cite it using the metadata below."
+title: "PyNumbra"
+type: software
+abstract: >-
+  Model-agnostic scientific software infrastructure for biomedical AI research,
+  providing explicit spatial data contracts, validated medical image ingestion,
+  and reproducible provenance manifests (research use only).
+authors:
+  - given-names: "Amir"
+    family-names: "Mina"
+license: Apache-2.0
+repository-code: "https://github.com/pynumbra/pynumbra"
+keywords:
+  - biomedical-ai
+  - medical-imaging
+  - dicom
+  - scientific-computing
+  - reproducibility

@@ -1,0 +1,96 @@
+# PyNumbra
+
+**Model-agnostic scientific software infrastructure for biomedical AI research.**
+
+> **Research Use Only — Pre-Alpha (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, and is **not** validated for clinical use. It has not yet been published to PyPI.
+
+## Scientific Purpose & Scope
+
+PyNumbra separates framework-independent spatial data contracts, validated medical image ingestion, and reproducible provenance manifests from downstream ML frameworks and viewers. Its design philosophy emphasizes mathematical correctness, explicit coordinate conventions, failing loudly on invalid/unsupported geometry, and privacy-conscious artifact tracking.
+
+### Currently Implemented (`0.1.0.dev0`)
+
+- **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, and `lps_to_ras_points` with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
+- **Artifact provenance (`pynumbra.artifacts`):** Canonical SHA-256 file and array hashing, runtime environment capture, and deterministic, identifier-free `CaseManifest` JSON export with atomic writes.
+- **DICOM CT vertical slice (`pynumbra.imaging`):** Directory series discovery (`discover_dicom_series`), physical slice ordering along the slice normal, strict geometry/metadata validation (`load_ct_series`), Hounsfield Unit rescaling, and deterministic synthetic CT phantoms (`SyntheticCTSpec`, `write_synthetic_ct_series`).
+- **CLI (`pynumbra`):** `discover`, `ct inspect`, and `ct phantom`.
+
+### Supported DICOM CT Subset & Explicit Exclusions
+
+- **Supported:** Conventional single-frame CT Image Storage (`1.2.840.10008.5.1.4.1.1.2`), `MONOCHROME2`, 16-bit integer pixels, uncompressed little-endian or RLE Lossless transfer syntaxes, uniform collinear stacks of `>= 2` slices, linear `RescaleSlope`/`RescaleIntercept` with `RescaleType` absent or `"HU"`.
+- **Rejected explicitly:** Enhanced/multiframe CT, compressed JPEG/JPEG2000 syntaxes, non-HU `RescaleType`, `ModalityLUTSequence`, gantry-tilt shear, irregular/duplicate slice positions, inconsistent dimensions/orientation/spacing/FrameOfReference, single-slice stacks, and mixed ambiguous CT series.
+
+## Installation (From Source)
+
+PyNumbra targets Python 3.11+ and is managed with [`uv`](https://docs.astral.sh/uv/) (PyPI release pending owner review):
+
+```sh
+git clone https://github.com/pynumbra/pynumbra.git
+cd pynumbra
+uv sync --group reference
+```
+
+## Functional Quickstart
+
+### CLI Example
+
+```sh
+uv run pynumbra ct phantom /tmp/pynumbra_demo
+uv run pynumbra discover /tmp/pynumbra_demo
+uv run pynumbra ct inspect /tmp/pynumbra_demo --case-id DEMO-001 --manifest /tmp/demo.manifest.json
+```
+
+### Python API Example
+
+```python
+import tempfile
+from pathlib import Path
+
+from pynumbra import CaseRef, build_case_manifest, load_ct_series, write_manifest
+from pynumbra.imaging import SyntheticCTSpec, write_synthetic_ct_series
+
+with tempfile.TemporaryDirectory() as tmp:
+    dicom_dir = Path(tmp) / "ct"
+    write_synthetic_ct_series(dicom_dir, spec=SyntheticCTSpec(shape=(8, 32, 32)))
+    ct = load_ct_series(dicom_dir)
+    print(ct.image.geometry.shape, ct.image.geometry.spacing, ct.image.geometry.orientation_codes)
+    manifest = build_case_manifest(ct, case=CaseRef(case_id="DEMO-001", timepoint="tp0"))
+    write_manifest(manifest, Path(tmp) / "case.manifest.json")
+```
+
+See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a full geometry walkthrough.
+
+## Architecture Overview
+
+```text
+core (stdlib + numpy + errors)
+  ^
+artifacts (core + stdlib + numpy)
+  ^
+imaging (core + artifacts + pydicom)
+  ^
+cli (argparse presentation layer)
+```
+
+`core` and `artifacts` never import `pydicom`, ML frameworks, or GUI toolkits. See [Architecture Overview](docs/architecture/overview.md), [Coordinate Conventions](docs/architecture/coordinate-conventions.md), and [ADRs](docs/adr/README.md).
+
+## Development & Checks
+
+```sh
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
+uv run pytest --cov --cov-report=term-missing
+PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference
+```
+
+## Documentation & Contributing
+
+- [Documentation Index](docs/README.md)
+- [Tutorial 01: DICOM CT Geometry](docs/tutorials/01-dicom-ct-geometry.md)
+- [Roadmap](ROADMAP.md)
+- [Contributing Guidelines](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [Citation Metadata](CITATION.cff)
+
+Licensed provisionally under [Apache-2.0](LICENSE) (see [IP & Institutional Boundaries](docs/project/ip-and-boundaries.md)).

@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a defect, geometry discrepancy, or unexpected failure (synthetic or public data only).
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy notice:** NEVER include patient data, protected health information (PHI), clinical dates, raw DICOM files from patients, or proprietary institutional data. Use synthetic phantoms or public de-identified benchmarks only.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of the bug and what scientific or software invariant failed.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction (synthetic or public data)
+      description: Commands or Python snippet reproducing the issue.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `pynumbra --version`, Python version, OS, NumPy and pydicom versions.
+    validations:
+      required: true
