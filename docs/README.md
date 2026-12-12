@@ -17,7 +17,7 @@
   - [Spatial Resampling & NIfTI Interchange](methods/spatial-resampling-and-nifti.md) — Pull-mapping resampling, `AffineTransform`, and 3D Slicer NIfTI-1 mapping.
   - [Model Contracts, Splits & Introspection](methods/model-contracts-and-introspection.md) — Patient-grouped splits, capability negotiation, hook inspection, and target gradients.
 - **Examples & Interactive Curriculum Notebooks**
-  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Weeks 1–6 Jupyter notebooks (`01`–`06`), standalone script, and execution instructions.
+  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Self-paced Jupyter notebooks (`01`–`06`), standalone script, and execution instructions.
 - **Project Governance & Release**
   - [IP & Institutional Boundaries](project/ip-and-boundaries.md) — Separation of public core from institutional assets and pending legal reviews.
   - [Private Records Checklist](project/private-records-checklist.md) — Private provenance records for maintainer upkeep.

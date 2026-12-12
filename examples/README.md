@@ -4,14 +4,14 @@ Self-contained examples and Jupyter notebooks using deterministic synthetic DICO
 
 ## Interactive Curriculum Notebooks
 
-| Week | Notebook | What It Shows |
+| Notebook | File | What It Shows |
 | --- | --- | --- |
-| **1** | [`notebooks/01_dicom_ct_geometry.ipynb`](notebooks/01_dicom_ct_geometry.ipynb) | RT clinical workflow (`Simulation -> Contouring -> Planning -> QA -> Delivery`), CT/MRI/PET physics & HU calibration, raw `pydicom` inspection, shuffled-slice physical sorting, anisotropic & double-oblique LPS affines, LPS ↔ RAS conversion, SimpleITK parity, intentional failure labs, CT windowing, and `CaseManifest` export. |
-| **2** | [`notebooks/02_dicom_rt_and_dvh.ipynb`](notebooks/02_dicom_rt_and_dvh.ipynb) | ICRU 50/62/83 volume concepts, interactive AAPM TG-263 naming checker, `RTDOSE` / `RTSTRUCT` / `RTPLAN` loading, XOR hole rasterization, analytical DVH metrics (`D98`, `D95`, `D50`, `D2`, HI, `V30Gy`, `V50Gy`), BED/EQD2 radiobiology bridge, and cumulative DVH curves. |
-| **3** | [`notebooks/03_registration_resampling_and_overlays.ipynb`](notebooks/03_registration_resampling_and_overlays.ipynb) | Rigid/affine/deformable registration (AAPM TG-132), pull-mapping resampling with `AffineTransform` and `resample_image`, nearest-neighbor vs. trilinear interpolation guardrails on masks vs. dose, Jacobian folding checks, and `SimpleITK.Resample` parity. |
-| **4** | [`notebooks/04_slicer_interchange_and_rt_pipeline.ipynb`](notebooks/04_slicer_interchange_and_rt_pipeline.ipynb) | End-to-end `align_rt_case` (coarser `RTDOSE` resampled onto the planning CT grid + rasterized `RTSTRUCT` + DVHs), `export_for_slicer` NIfTI-1 bundle + SimpleITK RAS→LPS verification, and a Phase 2 dataset-selection checklist. |
-| **5** | [`notebooks/05_model_contracts_splits_and_pytorch.ipynb`](notebooks/05_model_contracts_splits_and_pytorch.ipynb) | Patient-grouped stratified splits (`group_split_cases` vs. scan-level leakage), preprocessing lineage, explicit capability negotiation (`CallableModelAdapter` vs. `PyTorchModelAdapter`, `CapabilityError`), logit/probability guardrails, and native PyTorch forward parity. |
-| **6** | [`notebooks/06_unet3d_activation_capture.ipynb`](notebooks/06_unet3d_activation_capture.ipynb) | Compact `TinyUNet3D` architecture & memory math, Soft Dice + Cross-Entropy loss on a synthetic 3D OAR phantom, selective forward-hook `inspect()` with memory budgeting & hook cleanup guarantees, and target-specific ROI `input_gradient()` via `TargetSpec`. |
+| **01** | [`notebooks/01_dicom_ct_geometry.ipynb`](notebooks/01_dicom_ct_geometry.ipynb) | RT clinical workflow (`Simulation -> Contouring -> Planning -> QA -> Delivery`), CT/MRI/PET physics & HU calibration, raw `pydicom` inspection, shuffled-slice physical sorting, anisotropic & double-oblique LPS affines, LPS ↔ RAS conversion, SimpleITK parity, intentional failure labs, CT windowing, and `CaseManifest` export. |
+| **02** | [`notebooks/02_dicom_rt_and_dvh.ipynb`](notebooks/02_dicom_rt_and_dvh.ipynb) | ICRU 50/62/83 volume concepts, interactive AAPM TG-263 naming checker, `RTDOSE` / `RTSTRUCT` / `RTPLAN` loading, XOR hole rasterization, analytical DVH metrics (`D98`, `D95`, `D50`, `D2`, HI, `V30Gy`, `V50Gy`), BED/EQD2 radiobiology bridge, and cumulative DVH curves. |
+| **03** | [`notebooks/03_registration_resampling_and_overlays.ipynb`](notebooks/03_registration_resampling_and_overlays.ipynb) | Rigid/affine/deformable registration (AAPM TG-132), pull-mapping resampling with `AffineTransform` and `resample_image`, nearest-neighbor vs. trilinear interpolation guardrails on masks vs. dose, Jacobian folding checks, and `SimpleITK.Resample` parity. |
+| **04** | [`notebooks/04_slicer_interchange_and_rt_pipeline.ipynb`](notebooks/04_slicer_interchange_and_rt_pipeline.ipynb) | End-to-end `align_rt_case` (coarser `RTDOSE` resampled onto the planning CT grid + rasterized `RTSTRUCT` + DVHs), `export_for_slicer` NIfTI-1 bundle + SimpleITK RAS→LPS verification, and a dataset-selection checklist. |
+| **05** | [`notebooks/05_model_contracts_splits_and_pytorch.ipynb`](notebooks/05_model_contracts_splits_and_pytorch.ipynb) | Patient-grouped stratified splits (`group_split_cases` vs. scan-level leakage), preprocessing lineage, explicit capability negotiation (`CallableModelAdapter` vs. `PyTorchModelAdapter`, `CapabilityError`), logit/probability guardrails, and native PyTorch forward parity. |
+| **06** | [`notebooks/06_unet3d_activation_capture.ipynb`](notebooks/06_unet3d_activation_capture.ipynb) | Compact `TinyUNet3D` architecture & memory math, Soft Dice + Cross-Entropy loss on a synthetic 3D OAR phantom, selective forward-hook `inspect()` with memory budgeting & hook cleanup guarantees, and target-specific ROI `input_gradient()` via `TargetSpec`. |
 
 ## Standalone Python Script
 
@@ -25,7 +25,7 @@ uv run python examples/inspect_synthetic_ct.py
 
 ### 1. Prepare Optional Extras (Recommended)
 
-From the repository root, ensure the `reference` group (for SimpleITK parity cells), `nifti` extra (for Week 4 Slicer export), and `torch` extra (for Weeks 5–6 deep learning labs) are synced:
+From the repository root, ensure the `reference` group (for SimpleITK parity cells), `nifti` extra (for Notebook 04 Slicer export), and `torch` extra (for Notebooks 05–06 deep learning labs) are synced:
 
 ```sh
 uv sync --group reference --extra nifti --extra torch
