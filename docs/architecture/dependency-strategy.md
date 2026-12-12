@@ -14,6 +14,7 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 - **Optional extras (`[project.optional-dependencies]`):**
   - `nifti`: `nibabel>=5.0` (`5.5.0`: `MIT`, pure Python, lazy import in `imaging/nifti.py`, ADR-0013).
   - `tcia`: `tcia-data-retriever>=0.1` (`0.1.0`: `Apache-2.0`, zero Python dependencies, ~91 MB platform wheels, lazy import in `imaging/tcia.py`, ADR-0012).
+  - `torch`: `torch>=2.4` (`2.15.0`: `Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib`, lazy import in `models/pytorch.py`, ADR-0014).
 - **Reference test group (`reference`):** `simpleitk>=2.5` (`2.5.8`: `Apache-2.0`).
 - **Dev transitive note:** `twine` -> `keyring` -> `importlib-metadata 10.2.0` pulls `lazy-importer 0.1.0` (`Apache-2.0`, verified from PyPI and installed metadata). It is dev-only and not part of runtime distributions.
 
@@ -30,7 +31,7 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 | **highdicom** | DICOM SEG / SR / RT encoding | `MIT` (PyPI) | 0.29.1 | Light-med | **Optional later** | Strong candidate for DICOM SEG interoperability |
 | **PyMedPhys** | RT Dose, DVH, gamma | `Apache-2.0` (PyPI) | 0.41.0 (`<3.13`) | Heavy | **Optional / Cross-check** | Useful DVH oracle; `<3.13` constraint blocks core adoption |
 | **PyRadiomics** | IBSI radiomic features | `3-Clause BSD` (PyPI) | 3.1.0 | Medium-heavy | **Optional later** | Wrap in radiomics milestone; legacy build constraints |
-| **PyTorch** | Tensor DL & autograd | `Apache-2.0` + BSD/MIT (PyPI) | 2.15.0 | Very heavy | **Optional later** | Target of future `ModelAdapter`, never required in core |
+| **PyTorch** | Tensor DL & autograd | `Apache-2.0` + BSD/MIT/BSL-1.0/ISC/Zlib (verified metadata) | 2.15.0 | Very heavy (~132 MB wheel) | **Optional extra (`torch`)** | Target of `PyTorchModelAdapter` via lazy import (`importlib`), never required in core (ADR-0014) |
 | **MONAI** | Medical 3D transforms & nets | `Apache-2.0` (PyPI) | 1.6.2 | Heavy | **Optional later** | Strong medical DL ecosystem; keep behind optional adapter |
 | **nnU-Net v2** | Self-configuring 3D seg | `Apache-2.0` (PyPI) | 2.8.1 | Heavy | **Optional later** | Wrap inference predictor via adapter contract |
 | **TorchIO** | 3D medical augmentations | `Apache-2.0` (PyPI) | 1.2.1 | Heavy | **Defer** | Evaluate alongside MONAI transforms later |

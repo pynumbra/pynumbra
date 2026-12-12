@@ -83,3 +83,17 @@ def test_package_layering_and_dependency_boundaries() -> None:
             assert not bad_internal, (
                 f"imaging module {rel} imports disallowed internal module(s): {bad_internal}"
             )
+
+        elif rel.parts[0] == "models":
+            bad_internal = {
+                m
+                for m in imports
+                if m.startswith("pynumbra.")
+                and not m.startswith(
+                    ("pynumbra.core", "pynumbra.artifacts", "pynumbra.models", "pynumbra.errors")
+                )
+            }
+            assert not bad_internal, (
+                f"models module {rel} imports disallowed internal module(s): {bad_internal}"
+            )
+            assert "pydicom" not in top_roots, f"models module {rel} must not depend on pydicom"

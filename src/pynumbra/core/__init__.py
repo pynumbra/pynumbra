@@ -14,10 +14,12 @@ from pynumbra.core.geometry import (
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
 from pynumbra.core.resampling import InterpolationMethod, resample_image
+from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
 from pynumbra.core.transforms import AffineTransform
 
 __all__ = [
     "AffineTransform",
+    "CaseRecord",
     "CaseRef",
     "CoordinateSystem",
     "DVHResult",
@@ -29,7 +31,9 @@ __all__ = [
     "ProcessingStep",
     "SpatialGeometry",
     "SpatialImage",
+    "SplitAssignment",
     "compute_dvh",
+    "group_split_cases",
     "lps_to_ras_points",
     "resample_image",
 ]

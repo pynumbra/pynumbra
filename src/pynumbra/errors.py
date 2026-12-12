@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 __all__ = [
+    "CapabilityError",
     "ContractViolationError",
     "GeometryError",
     "InputError",
@@ -44,6 +45,28 @@ class MissingMetadataError(InputError):
 
 class UnsupportedInputError(InputError):
     """Raised when an input is valid in principle but outside the supported subset."""
+
+
+class CapabilityError(UnsupportedInputError):
+    """Raised when a model adapter lacks a capability required by an operation.
+
+    Parameters
+    ----------
+    capability : str
+        Name of the required capability (e.g., ``"activations"``, ``"gradients"``).
+    adapter : str
+        Adapter identifier that failed capability negotiation.
+    message : str | None, optional
+        Optional human-readable error message.
+    """
+
+    def __init__(self, capability: str, adapter: str, message: str | None = None) -> None:
+        self.capability = capability
+        self.adapter = adapter
+        detail = message or (
+            f"Adapter '{adapter}' does not support required capability '{capability}'."
+        )
+        super().__init__(detail)
 
 
 class GeometryError(InputError):

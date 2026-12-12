@@ -11,10 +11,11 @@ Package layering under `src/pynumbra/` is strictly enforced (tested in `tests/un
 - `core/` — Framework-independent data contracts (`SpatialGeometry`, `SpatialImage`, `CaseRef`, `Finding`, `GeometryTolerance`, `ProcessingStep`). Imports **only** Python stdlib, `numpy`, and `pynumbra.errors`. Never imports `pydicom`, ML frameworks, or UI libraries.
 - `artifacts/` — Deterministic hashing, runtime environment capture, and JSON case manifests. Imports `core/`, `pynumbra.errors`, stdlib, and `numpy`. Never imports `pydicom`.
 - `imaging/` — DICOM discovery, physical geometry validation, CT series loading, and synthetic test phantoms. Imports `core/`, `artifacts/`, `pynumbra.errors`, `numpy`, and `pydicom`.
+- `models/` — Model contracts (`ModelSpec`, `PredictionBundle`, `TargetSpec`) and framework adapters (`CallableModelAdapter`, optional `PyTorchModelAdapter`). Imports `core/`, `artifacts/`, `pynumbra.errors`, and `numpy`. Never imports `pydicom` or `imaging/`.
 - `cli/` — Thin `argparse` presentation layer (`pynumbra` entry point). May import all internal subpackages.
 - `errors.py` — Shared `PyNumbraError` exception hierarchy.
 
-No module in `src/pynumbra/` may have top-level imports of PyTorch, MONAI, TensorFlow, SimpleITK, nibabel, or GUI/web frameworks. Optional extras (`tcia`, `nifti`) are imported lazily inside functions under `imaging/` only (see ADR-0012, ADR-0013).
+No module in `src/pynumbra/` may have top-level imports of PyTorch, MONAI, TensorFlow, SimpleITK, nibabel, or GUI/web frameworks. Optional extras (`tcia`, `nifti`, `torch`) are imported lazily inside functions/methods only (see ADR-0012, ADR-0013, ADR-0014).
 
 ## 2. Coding Conventions
 

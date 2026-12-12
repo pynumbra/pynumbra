@@ -13,7 +13,8 @@ __all__ = ["CaseRef"]
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
-def _validate_identifier(name: str, value: str) -> str:
+def validate_identifier(name: str, value: str) -> str:
+    """Validate a pseudonymous identifier matching the PyNumbra ID pattern."""
     if not _ID_PATTERN.match(value):
         raise ContractViolationError(
             f"{name} must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$; "
@@ -45,11 +46,11 @@ class CaseRef:
 
     def __post_init__(self) -> None:
         """Validate that all provided identifiers match the pseudonymous ID pattern."""
-        _validate_identifier("case_id", self.case_id)
+        validate_identifier("case_id", self.case_id)
         if self.timepoint is not None:
-            _validate_identifier("timepoint", self.timepoint)
+            validate_identifier("timepoint", self.timepoint)
         if self.lesion_id is not None:
-            _validate_identifier("lesion_id", self.lesion_id)
+            validate_identifier("lesion_id", self.lesion_id)
 
     def to_dict(self) -> dict[str, str | None]:
         """Serialize the case reference to a JSON-compatible dictionary."""

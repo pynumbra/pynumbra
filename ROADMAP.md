@@ -10,13 +10,12 @@ PyNumbra is developed incrementally alongside a structured biomedical AI researc
 
 ## Planned Software Milestones
 
-- **v0.1 — Medical Imaging & RT Geometry Foundations**
-  - Radiotherapy DICOM support (`RTSTRUCT`, `RTDOSE`, `RTPLAN`) with known-DVH analytical verification.
-  - Transform lineage, mask/contour rasterization with reference-grid matching, and NIfTI / 3D Slicer interchange.
+- **v0.1 — Medical Imaging & RT Geometry Foundations (Implemented on `main`)**
+  - Radiotherapy DICOM support (`RTSTRUCT`, `RTDOSE`, `RTPLAN`) with known-DVH analytical verification, optional TCIA manifest retrieval (`tcia` extra), transform lineage, mask/contour rasterization with reference-grid matching, NIfTI / 3D Slicer interchange (`nifti` extra), and interactive curriculum notebooks (Weeks 1–4).
   - Pre-release ownership/license clearance and initial PyPI `0.1.0` candidate.
-- **v0.2 — Segmentation & Model Introspection**
-  - `ModelSpec`, capability-negotiation contracts, and first framework adapters (PyTorch/MONAI, nnU-Net parity spike).
-  - Selective activation capture, segmentation evaluation metrics (Dice, surface Dice, HD95), uncertainty maps, and initial attribution/occlusion controls with sanity checks.
+- **v0.2 — Segmentation & Model Introspection (In Progress)**
+  - Completed (Weeks 5–6): patient-level grouped splits (`core.splits`), `ModelSpec`, capability negotiation (`CapabilityError`), `CallableModelAdapter`, and optional `PyTorchModelAdapter` (`torch` extra) with selective forward-hook activation capture and parameter-isolated target gradients.
+  - Remaining: nnU-Net parity spike, segmentation evaluation metrics (Dice, surface Dice, HD95), uncertainty maps, and attribution/occlusion controls with sanity checks.
 - **v0.3 — Radiomics & Multimodal Outcomes**
   - Feature-table contracts, optional PyRadiomics integration, leakage checks, and survival/classification task adapters.
 - **v0.4 — Dose & Longitudinal Analytics**

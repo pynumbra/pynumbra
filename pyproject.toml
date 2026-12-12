@@ -43,6 +43,9 @@ nifti = [
 tcia = [
     "tcia-data-retriever>=0.1",
 ]
+torch = [
+    "torch>=2.4",
+]
 
 [project.urls]
 Homepage = "https://github.com/pynumbra/pynumbra"

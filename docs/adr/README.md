@@ -10,12 +10,13 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0004](0004-provenance-and-case-manifest.md) | Provenance and reproducible case manifest strategy | Accepted (store Proposed) |
 | [0005](0005-reuse-vs-custom-implementation.md) | Reuse vs. custom implementation for DICOM CT loading | Accepted |
 | [0006](0006-scientific-testing-philosophy.md) | Scientific testing philosophy | Accepted |
-| [0007](0007-model-and-task-adapter-boundaries.md) | Model and task adapter boundaries with capability negotiation | Proposed |
+| [0007](0007-model-and-task-adapter-boundaries.md) | Model and task adapter boundaries with capability negotiation | Accepted |
 | [0008](0008-ui-independence.md) | User-interface independence | Accepted |
 | [0009](0009-research-use-only-scope.md) | Research-use-only scope | Accepted |
 | [0010](0010-institutional-integration-boundaries.md) | Institutional integration boundaries | Accepted (review pending) |
 | [0011](0011-contracts-as-stdlib-dataclasses.md) | Core contracts as stdlib frozen dataclasses | Accepted (revisit) |
 | [0012](0012-optional-tcia-manifest-retrieval.md) | Optional TCIA manifest retrieval (`tcia` extra) | Accepted |
 | [0013](0013-spatial-resampling-and-optional-nifti.md) | Core spatial resampling and optional NIfTI interchange (`nifti` extra) | Accepted |
+| [0014](0014-optional-pytorch-adapter-and-introspection.md) | Optional PyTorch adapter, hook introspection, and patient splits (`torch` extra) | Accepted |
 
 See [template.md](template.md) for adding new ADRs.
