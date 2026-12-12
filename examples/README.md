@@ -1,22 +1,62 @@
-# PyNumbra Examples & Interactive Vignettes
+# PyNumbra Examples & Interactive Curriculum Notebooks
 
-Self-contained examples and Jupyter notebooks using deterministic synthetic DICOM CT / RT data only (no patient data).
+Self-contained examples and Jupyter notebooks using deterministic synthetic DICOM CT / RT data only (no patient data). Every notebook runs offline on CPU.
 
-## Interactive Curriculum Notebooks (Phase 1)
+## Interactive Curriculum Notebooks
 
-Open in VS Code, JupyterLab, or Colab (`matplotlib` and `SimpleITK` are optional; notebooks fall back cleanly to ASCII/text tables if unavailable):
-
-- [`notebooks/01_dicom_ct_geometry.ipynb`](notebooks/01_dicom_ct_geometry.ipynb) — **Week 1:** RT clinical workflow, CT/MRI/PET physics & HU calibration, raw `pydicom` tags, shuffled CT loading, `("slice", "row", "column")` LPS affines, LPS ↔ RAS conversion, SimpleITK parity, failure experiments, CT windowing, and `CaseManifest` export (with textbook & ESTRO/AAPM reading roadmap).
-- [`notebooks/02_dicom_rt_and_dvh.ipynb`](notebooks/02_dicom_rt_and_dvh.ipynb) — **Week 2:** ICRU 50/62/83 volumes, AAPM TG-263 nomenclature checker, `RTDOSE` / `RTSTRUCT` / `RTPLAN` loading, XOR hole rasterization, analytical DVH metrics (`D98`, `D95`, `D50`, `D2`, HI, `V30Gy`), BED/EQD2 radiobiology bridge, and safety rejections.
-- [`notebooks/03_registration_resampling_and_overlays.ipynb`](notebooks/03_registration_resampling_and_overlays.ipynb) — **Week 3:** Rigid/affine/deformable registration (AAPM TG-132), `AffineTransform`, `resample_image` pull-mapping & interpolation guardrails, Jacobian folding checks, and SimpleITK resampling parity.
-- [`notebooks/04_slicer_interchange_and_rt_pipeline.ipynb`](notebooks/04_slicer_interchange_and_rt_pipeline.ipynb) — **Week 4:** End-to-end `align_rt_case` (coarser `RTDOSE` resampled to CT grid + rasterized `RTSTRUCT` + DVHs), `export_for_slicer` NIfTI-1 bundle + SimpleITK RAS→LPS verification, and Phase 2 dataset-selection checklist.
+| Week | Notebook | What It Shows |
+| --- | --- | --- |
+| **1** | [`notebooks/01_dicom_ct_geometry.ipynb`](notebooks/01_dicom_ct_geometry.ipynb) | RT clinical workflow (`Simulation -> Contouring -> Planning -> QA -> Delivery`), CT/MRI/PET physics & HU calibration, raw `pydicom` inspection, shuffled-slice physical sorting, anisotropic & double-oblique LPS affines, LPS ↔ RAS conversion, SimpleITK parity, intentional failure labs, CT windowing, and `CaseManifest` export. |
+| **2** | [`notebooks/02_dicom_rt_and_dvh.ipynb`](notebooks/02_dicom_rt_and_dvh.ipynb) | ICRU 50/62/83 volume concepts, interactive AAPM TG-263 naming checker, `RTDOSE` / `RTSTRUCT` / `RTPLAN` loading, XOR hole rasterization, analytical DVH metrics (`D98`, `D95`, `D50`, `D2`, HI, `V30Gy`, `V50Gy`), BED/EQD2 radiobiology bridge, and cumulative DVH curves. |
+| **3** | [`notebooks/03_registration_resampling_and_overlays.ipynb`](notebooks/03_registration_resampling_and_overlays.ipynb) | Rigid/affine/deformable registration (AAPM TG-132), pull-mapping resampling with `AffineTransform` and `resample_image`, nearest-neighbor vs. trilinear interpolation guardrails on masks vs. dose, Jacobian folding checks, and `SimpleITK.Resample` parity. |
+| **4** | [`notebooks/04_slicer_interchange_and_rt_pipeline.ipynb`](notebooks/04_slicer_interchange_and_rt_pipeline.ipynb) | End-to-end `align_rt_case` (coarser `RTDOSE` resampled onto the planning CT grid + rasterized `RTSTRUCT` + DVHs), `export_for_slicer` NIfTI-1 bundle + SimpleITK RAS→LPS verification, and a Phase 2 dataset-selection checklist. |
+| **5** | [`notebooks/05_model_contracts_splits_and_pytorch.ipynb`](notebooks/05_model_contracts_splits_and_pytorch.ipynb) | Patient-grouped stratified splits (`group_split_cases` vs. scan-level leakage), preprocessing lineage, explicit capability negotiation (`CallableModelAdapter` vs. `PyTorchModelAdapter`, `CapabilityError`), logit/probability guardrails, and native PyTorch forward parity. |
+| **6** | [`notebooks/06_unet3d_activation_capture.ipynb`](notebooks/06_unet3d_activation_capture.ipynb) | Compact `TinyUNet3D` architecture & memory math, Soft Dice + Cross-Entropy loss on a synthetic 3D OAR phantom, selective forward-hook `inspect()` with memory budgeting & hook cleanup guarantees, and target-specific ROI `input_gradient()` via `TargetSpec`. |
 
 ## Standalone Python Script
 
 - [`inspect_synthetic_ct.py`](inspect_synthetic_ct.py): writes a shuffled synthetic CT series, loads and validates its 3D Hounsfield Unit volume and LPS geometry, cross-checks a voxel coordinate by hand, converts LPS to RAS, and exports a reproducible case manifest.
 
-Run with:
-
 ```sh
 uv run python examples/inspect_synthetic_ct.py
 ```
+
+## How to View and Run Notebooks
+
+### 1. Prepare Optional Extras (Recommended)
+
+From the repository root, ensure the `reference` group (for SimpleITK parity cells), `nifti` extra (for Week 4 Slicer export), and `torch` extra (for Weeks 5–6 deep learning labs) are synced:
+
+```sh
+uv sync --group reference --extra nifti --extra torch
+```
+
+*(Note: `matplotlib`, `SimpleITK`, and `torch` are optional—every notebook falls back cleanly when optional packages are not installed.)*
+
+### 2. Launch JupyterLab Ephemerally (Without Modifying `pyproject.toml`)
+
+`jupyterlab` and `matplotlib` are intentionally excluded from project dependencies. Launch them ephemerally with `uv run --with`:
+
+```sh
+uv run --with jupyterlab --with matplotlib jupyter lab examples/notebooks
+```
+
+### 3. Keep the Repository Clean While Experimenting
+
+All notebooks write temporary DICOM/NIfTI files into `tempfile.TemporaryDirectory()`, so no `.dcm` or `.nii.gz` files are left behind. However, executing cells in Jupyter saves output metadata inside `.ipynb` files.
+
+- **Option A — Run in a scratch copy:**
+  ```sh
+  cp -r ~/Projects/pynumbra/examples/notebooks /tmp/pynumbra_study
+  cd /tmp/pynumbra_study
+  uv --project ~/Projects/pynumbra run --with jupyterlab --with matplotlib jupyter lab
+  ```
+- **Option B — Run in place and reset outputs afterwards:**
+  ```sh
+  git checkout -- examples/notebooks/
+  ```
+- **Option C — VS Code:** Open any `.ipynb` file directly in VS Code and select `.venv/bin/python` as the kernel.
+
+## Automated Verification
+
+Every code cell in all six notebooks is executed automatically during CI and local test runs via [`tests/integration/test_notebooks.py`](../tests/integration/test_notebooks.py).

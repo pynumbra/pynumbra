@@ -15,9 +15,9 @@
   - [DICOM CT Series Loading](methods/dicom-ct-series-loading.md) — Supported subset, algorithm, tolerances, rejection rules, and validation evidence.
   - [DICOM-RT Loading & Analytical DVH](methods/dicom-rt-and-dvh.md) — `RTDOSE`, `RTSTRUCT` rasterization, `RTPLAN`, and DVH equations/limitations.
   - [Spatial Resampling & NIfTI Interchange](methods/spatial-resampling-and-nifti.md) — Pull-mapping resampling, `AffineTransform`, and 3D Slicer NIfTI-1 mapping.
-- **Tutorials & Interactive Curriculum Notebooks**
-  - [Interactive Vignettes Guide](tutorials/vignettes.md) — How to view/run the Phase 1 Jupyter notebooks (`01`–`04`) with summaries and links.
-  - [01 — DICOM CT Geometry](tutorials/01-dicom-ct-geometry.md) — Biomedical informatics reference guide and independent learning exercise.
+  - [Model Contracts, Splits & Introspection](methods/model-contracts-and-introspection.md) — Patient-grouped splits, capability negotiation, hook inspection, and target gradients.
+- **Examples & Interactive Curriculum Notebooks**
+  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Weeks 1–6 Jupyter notebooks (`01`–`06`), standalone script, and execution instructions.
 - **Project Governance & Release**
   - [IP & Institutional Boundaries](project/ip-and-boundaries.md) — Separation of public core from institutional assets and pending legal reviews.
   - [Private Records Checklist](project/private-records-checklist.md) — Private provenance records for maintainer upkeep.

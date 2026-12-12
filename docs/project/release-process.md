@@ -4,7 +4,7 @@
 
 ## Pre-Release Checklist (Owner Approval Required)
 
-- [ ] Owner reviews full code diff, architecture docs, and completes the Week 1 learning exercise (`docs/tutorials/01-dicom-ct-geometry.md`).
+- [ ] Owner reviews full code diff, architecture docs, and completes the Week 1 learning exercise (`examples/notebooks/01_dicom_ct_geometry.ipynb`).
 - [ ] Ownership, institutional IP disclosure, author email (`pyproject.toml`), and Apache-2.0 license clearance completed (`docs/project/ip-and-boundaries.md`).
 - [ ] All CI checks pass on `main` (lint, format, Pyright, unit/scientific/contract/integration matrix, SimpleITK reference parity, min-versions, clean wheel install).
 - [ ] Bump version in `pyproject.toml` from `0.1.0.dev0` to `0.1.0`, update `uv.lock` (`uv lock`), and move `[Unreleased]` entries in `CHANGELOG.md` into `[0.1.0] - YYYY-MM-DD`.
