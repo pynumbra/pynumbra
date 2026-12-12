@@ -10,8 +10,9 @@ from pathlib import Path
 from pydicom.errors import InvalidDicomError
 from pydicom.uid import UID
 
-from pynumbra.errors import InputError, SeriesSelectionError
+from pynumbra.errors import InputError, SeriesSelectionError, UnsupportedInputError
 from pynumbra.imaging._tags import optional_int, optional_str, read_dicom_file
+from pynumbra.imaging.tcia import is_tcia_manifest
 
 __all__ = [
     "CT_IMAGE_STORAGE_UID",
@@ -174,6 +175,12 @@ def discover_dicom_series(
     if not root.exists():
         raise InputError(f"Directory does not exist: {root}")
     if not root.is_dir():
+        if root.is_file() and is_tcia_manifest(root):
+            raise UnsupportedInputError(
+                f"'{root.name}' looks like a TCIA manifest file, not a DICOM directory. "
+                "Download it first with `download_tcia_manifest(...)` or run "
+                "`pynumbra discover <manifest>` / `pynumbra tcia download <manifest>`."
+            )
         raise InputError(f"Path is not a directory: {root}")
 
     candidates = sorted(

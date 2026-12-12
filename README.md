@@ -13,7 +13,7 @@ PyNumbra separates framework-independent spatial data contracts, validated medic
 - **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, and `lps_to_ras_points` with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
 - **Artifact provenance (`pynumbra.artifacts`):** Canonical SHA-256 file and array hashing, runtime environment capture, and deterministic, identifier-free `CaseManifest` JSON export with atomic writes.
 - **DICOM CT vertical slice (`pynumbra.imaging`):** Directory series discovery (`discover_dicom_series`), physical slice ordering along the slice normal, strict geometry/metadata validation (`load_ct_series`), Hounsfield Unit rescaling, and deterministic synthetic CT phantoms (`SyntheticCTSpec`, `write_synthetic_ct_series`).
-- **CLI (`pynumbra`):** `discover`, `ct inspect`, and `ct phantom`.
+- **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, and `tcia download` (optional `tcia` extra for `.tcia` manifests).
 
 ### Supported DICOM CT Subset & Explicit Exclusions
 
@@ -27,8 +27,10 @@ PyNumbra targets Python 3.11+ and is managed with [`uv`](https://docs.astral.sh/
 ```sh
 git clone https://github.com/pynumbra/pynumbra.git
 cd pynumbra
-uv sync --group reference
+uv sync --group reference --extra tcia
 ```
+
+(`--extra tcia` installs the optional `tcia-data-retriever` package for `.tcia` manifest downloads.)
 
 ## Functional Quickstart
 
@@ -38,6 +40,9 @@ uv sync --group reference
 uv run pynumbra ct phantom /tmp/pynumbra_demo
 uv run pynumbra discover /tmp/pynumbra_demo
 uv run pynumbra ct inspect /tmp/pynumbra_demo --case-id DEMO-001 --manifest /tmp/demo.manifest.json
+
+# Or work directly with a TCIA manifest (.tcia, .csv, .tsv, .xlsx, .s5cmd, .json/.jsonld):
+uv run pynumbra discover /path/to/cohort_manifest.csv
 ```
 
 ### Python API Example

@@ -22,10 +22,15 @@ from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.manifest import write_manifest
 from pynumbra.core.geometry import GeometryTolerance
 from pynumbra.core.identity import CaseRef
-from pynumbra.errors import PyNumbraError
+from pynumbra.errors import InputError, PyNumbraError
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
 from pynumbra.imaging.synthetic import SyntheticCTSpec, write_synthetic_ct_series
+from pynumbra.imaging.tcia import (
+    TCIA_DATA_POLICY_URL,
+    download_tcia_manifest,
+    is_tcia_manifest,
+)
 
 __all__ = ["main"]
 
@@ -47,9 +52,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     discover_p = subparsers.add_parser(
         "discover",
-        help="Scan a directory for DICOM Part-10 series without leaking identifiers.",
+        help="Scan a directory or TCIA manifest (.tcia/.csv/.tsv/.xlsx/.s5cmd/.json) for series.",
     )
-    discover_p.add_argument("directory", type=Path, help="Directory containing DICOM files.")
+    discover_p.add_argument(
+        "directory",
+        type=Path,
+        help="Directory containing DICOM files, or a TCIA manifest file (.tcia, .csv, etc.).",
+    )
     discover_p.add_argument(
         "--recursive",
         action="store_true",
@@ -60,15 +69,20 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit sanitized JSON output instead of a human-readable table.",
     )
+    _add_tcia_input_options(discover_p)
 
     ct_p = subparsers.add_parser("ct", help="DICOM CT series inspection and synthetic phantoms.")
     ct_sub = ct_p.add_subparsers(dest="ct_command", required=True)
 
     inspect_p = ct_sub.add_parser(
         "inspect",
-        help="Validate and summarize a DICOM CT series and optionally export a manifest.",
+        help="Validate and summarize a DICOM CT series (or TCIA manifest) and export a manifest.",
     )
-    inspect_p.add_argument("directory", type=Path, help="Directory containing DICOM CT files.")
+    inspect_p.add_argument(
+        "directory",
+        type=Path,
+        help="Directory containing DICOM CT files, or a TCIA manifest file (.tcia, .csv, etc.).",
+    )
     inspect_p.add_argument(
         "--series",
         default=None,
@@ -117,6 +131,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=1e-4,
         help="Direction cosine orthonormality/consistency tolerance (default: 1e-4).",
     )
+    _add_tcia_input_options(inspect_p)
 
     phantom_p = ct_sub.add_parser(
         "phantom",
@@ -129,11 +144,129 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Use a double-oblique slice orientation instead of axial identity.",
     )
 
+    tcia_p = subparsers.add_parser(
+        "tcia",
+        help="Download DICOM series from TCIA manifests (.tcia, .csv, .tsv, .xlsx, .s5cmd, .json).",
+    )
+    tcia_sub = tcia_p.add_subparsers(dest="tcia_command", required=True)
+    tcia_dl = tcia_sub.add_parser(
+        "download",
+        help="Download DICOM series listed in a local TCIA manifest.",
+    )
+    tcia_dl.add_argument(
+        "manifest",
+        type=Path,
+        help="Path to local TCIA manifest file (.tcia, .csv, .tsv, .xlsx, .s5cmd, .json, .jsonld).",
+    )
+    tcia_dl.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output directory for downloaded DICOM files (default: <manifest>_dicom).",
+    )
+    tcia_dl.add_argument(
+        "--accept-data-policy",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=f"Accept the TCIA Data Usage Policy ({TCIA_DATA_POLICY_URL}) (default: true).",
+    )
+    tcia_dl.add_argument(
+        "--credential-file",
+        type=Path,
+        default=None,
+        help="Optional TCIA JSON credential file for restricted collections.",
+    )
+    tcia_dl.add_argument(
+        "--processes",
+        type=int,
+        default=8,
+        help="Parallel download workers (default: 8).",
+    )
+    tcia_dl.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Maximum retry attempts per item (default: 3).",
+    )
+    tcia_dl.add_argument(
+        "--no-skip-existing",
+        action="store_true",
+        help="Re-download files even if they already exist in --out.",
+    )
+    tcia_dl.add_argument(
+        "--directory-mode",
+        choices=("descriptive", "classic"),
+        default="descriptive",
+        help="Output directory layout (default: descriptive).",
+    )
+    tcia_dl.add_argument(
+        "--progress",
+        choices=("auto", "plain", "terminal"),
+        default="auto",
+        help="Progress display mode (default: auto).",
+    )
+    tcia_dl.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit sanitized JSON download summary.",
+    )
+
     return parser
 
 
+def _add_tcia_input_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--accept-data-policy",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Accept the TCIA Data Usage Policy when downloading a .tcia manifest "
+            f"({TCIA_DATA_POLICY_URL}) (default: true; pass --no-accept-data-policy to block)."
+        ),
+    )
+    parser.add_argument(
+        "--download-dir",
+        type=Path,
+        default=None,
+        help="Output directory when downloading a .tcia manifest (default: <manifest>_dicom).",
+    )
+    parser.add_argument(
+        "--credential-file",
+        type=Path,
+        default=None,
+        help="Optional TCIA JSON credential file for restricted collections.",
+    )
+    parser.add_argument(
+        "--processes",
+        type=int,
+        default=8,
+        help="Parallel download workers when downloading a .tcia manifest (default: 8).",
+    )
+
+
+def _resolve_input_directory(target: Path, args: argparse.Namespace) -> tuple[Path, bool]:
+    if target.is_file() and is_tcia_manifest(target):
+        if not args.accept_data_policy:
+            raise InputError(
+                f"'{target.name}' is a TCIA manifest file and --no-accept-data-policy was set. "
+                "Re-run without --no-accept-data-policy to download its DICOM series "
+                f"(TCIA Data Usage Policy: {TCIA_DATA_POLICY_URL})."
+            )
+        result = download_tcia_manifest(
+            target,
+            args.download_dir,
+            accept_data_policy=True,
+            credential_file=args.credential_file,
+            processes=args.processes,
+            skip_existing=True,
+        )
+        return result.output_directory, True
+    return target, bool(args.recursive)
+
+
 def _handle_discover(args: argparse.Namespace) -> int:
-    discovery = discover_dicom_series(args.directory, recursive=args.recursive)
+    target_dir, recursive = _resolve_input_directory(args.directory, args)
+    discovery = discover_dicom_series(target_dir, recursive=recursive)
     skipped_counts = dict(sorted(Counter(reason for _, reason in discovery.skipped).items()))
 
     if args.json:
@@ -226,10 +359,11 @@ def _handle_ct_inspect(args: argparse.Namespace) -> int:
         position_mm=args.position_tolerance_mm,
         orientation=args.orientation_tolerance,
     )
+    target_dir, recursive = _resolve_input_directory(args.directory, args)
     ct = load_ct_series(
-        args.directory,
+        target_dir,
         series=args.series,
-        recursive=args.recursive,
+        recursive=recursive,
         tolerance=tolerance,
     )
 
@@ -257,6 +391,28 @@ def _handle_ct_phantom(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_tcia_download(args: argparse.Namespace) -> int:
+    result = download_tcia_manifest(
+        args.manifest,
+        args.out,
+        accept_data_policy=args.accept_data_policy,
+        credential_file=args.credential_file,
+        processes=args.processes,
+        max_retries=args.max_retries,
+        skip_existing=not args.no_skip_existing,
+        directory_mode=args.directory_mode,
+        progress=args.progress,
+    )
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True, ensure_ascii=True))
+    else:
+        print(
+            f"TCIA download {result.status}: {result.downloaded}/{result.total} series "
+            f"(failed={result.failed}) -> {result.output_directory}"
+        )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the PyNumbra command-line interface and return an integer exit status."""
     parser = _build_parser()
@@ -270,6 +426,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _handle_ct_inspect(args)
             if args.ct_command == "phantom":
                 return _handle_ct_phantom(args)
+        if args.command == "tcia" and args.tcia_command == "download":
+            return _handle_tcia_download(args)
     except PyNumbraError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3

@@ -11,6 +11,7 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 ## Current Runtime & Dev License Inventory (Verified 2026-12-11)
 
 - **Runtime (`dependencies`):** `numpy>=2.0` (`2.4.6` on Python 3.11 / `2.5.5` on 3.12+: `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`), `pydicom>=3.0` (`3.0.2`: MIT per installed `LICENSE`).
+- **Optional extras (`[project.optional-dependencies]`):** `tcia`: `tcia-data-retriever>=0.1` (`0.1.0`: `Apache-2.0`, zero Python dependencies, ~91 MB platform wheels for macOS arm64/x86_64, manylinux x86_64, Windows x86_64).
 - **Reference test group (`reference`):** `simpleitk>=2.5` (`2.5.8`: `Apache-2.0`).
 - **Dev transitive note:** `twine` -> `keyring` -> `importlib-metadata 10.2.0` pulls `lazy-importer 0.1.0` (`Apache-2.0`, verified from PyPI and installed metadata). It is dev-only and not part of runtime distributions.
 
@@ -20,6 +21,7 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 | --- | --- | --- | --- | --- | --- | --- |
 | **NumPy** | N-D arrays & linear algebra | `BSD-3-Clause` + permissive (PyPI) | 2.4.6 (py3.11) / 2.5.5 (py>=3.12) | Core | **Depend** | Universal scientific array substrate; note 2.5+ dropped py3.11 |
 | **pydicom** | DICOM Part-10 parsing & pixels | MIT (installed `LICENSE`) | 3.0.2 | Light | **Depend** | Pure-Python standard DICOM parser with `apply_modality_lut` |
+| **tcia-data-retriever** | TCIA `.tcia` manifest downloads | `Apache-2.0` (PyPI) | 0.1.0 | Heavy (~91 MB bin) | **Optional extra (`tcia`)** | Official headless Go TDR core; lazy import keeps core lightweight (ADR-0012) |
 | **SimpleITK** | Reference DICOM IO & resampling | `Apache-2.0` (PyPI) | 2.5.8 | Medium-heavy | **Reference test** | Ideal independent oracle for DICOM geometry & resampling; optional later |
 | **SciPy** | Spatial metrics, stats, signal | BSD (PyPI) | 1.18.1 (`>=3.12`) | Medium | **Optional later** | Needed for HD95/distance transforms and calibration |
 | **nibabel** | NIfTI / neuroimaging I/O | `MIT` (PyPI) | 5.5.0 | Light | **Optional later** | Clean NIfTI interchange when Slicer/NIfTI export is added |

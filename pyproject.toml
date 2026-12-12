@@ -36,6 +36,11 @@ dependencies = [
     "pydicom>=3.0",
 ]
 
+[project.optional-dependencies]
+tcia = [
+    "tcia-data-retriever>=0.1",
+]
+
 [project.urls]
 Homepage = "https://github.com/pynumbra/pynumbra"
 Source = "https://github.com/pynumbra/pynumbra"

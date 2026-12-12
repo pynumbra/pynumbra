@@ -15,5 +15,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0009](0009-research-use-only-scope.md) | Research-use-only scope | Accepted |
 | [0010](0010-institutional-integration-boundaries.md) | Institutional integration boundaries | Accepted (review pending) |
 | [0011](0011-contracts-as-stdlib-dataclasses.md) | Core contracts as stdlib frozen dataclasses | Accepted (revisit) |
+| [0012](0012-optional-tcia-manifest-retrieval.md) | Optional TCIA manifest retrieval (`tcia` extra) | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

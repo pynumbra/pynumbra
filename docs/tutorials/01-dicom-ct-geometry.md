@@ -65,8 +65,10 @@ Three DICOM tags in the Image Plane Module ([C.7.6.2](https://dicom.nema.org/med
    - Compute the LPS world coordinates of voxel `(k=2, j=1, i=3)` and its RAS coordinates.
    - Verify your hand calculation against `pynumbra` (`examples/inspect_synthetic_ct.py` or a Python snippet).
 2. **Public CT inspection in PyNumbra and 3D Slicer:**
-   - Download one public de-identified CT series (e.g., from The Cancer Imaging Archive) into a directory **outside** this repository.
-   - Inspect it with `uv run pynumbra discover <DIR>` and `uv run pynumbra ct inspect <DIR> --manifest /tmp/ct.manifest.json`.
+   - Download one public de-identified CT series (e.g., a `.tcia` manifest from The Cancer Imaging Archive) into a directory **outside** this repository.
+   - If you have a `.tcia` manifest and installed the optional extra (`uv sync --extra tcia`), you can download and discover directly via PyNumbra (downloads into `<manifest>_dicom` by default, or pass `--download-dir`):
+     `uv run pynumbra discover /path/to/cohort.tcia`
+   - Inspect a discovered CT series with `uv run pynumbra ct inspect /path/to/cohort_dicom --recursive --manifest /tmp/ct.manifest.json`.
    - Load the same directory in **3D Slicer**, hover over a landmark voxel, and compare Slicer's displayed **RAS** coordinates against `ct.image.geometry.to_coordinate_system("RAS").index_to_world(...)`.
 3. **Failure experiment (swap `PixelSpacing`):**
    - Temporarily swap `pixel_spacing[0]` and `pixel_spacing[1]` in `stack_affine` in a scratch branch/edit, run `uv run pytest`, and observe which scientific and SimpleITK parity tests catch the bug. Revert immediately afterwards.

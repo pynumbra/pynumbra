@@ -861,6 +861,11 @@ dependencies = [
     { name = "pydicom" },
 ]
 
+[package.optional-dependencies]
+tcia = [
+    { name = "tcia-data-retriever" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "build" },
@@ -878,7 +883,9 @@ reference = [
 requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
     { name = "pydicom", specifier = ">=3.0" },
+    { name = "tcia-data-retriever", marker = "extra == 'tcia'", specifier = ">=0.1" },
 ]
+provides-extras = ["tcia"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1072,6 +1079,17 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/db/c9/0a8083721bcc18276bcd52f7fd93033f9acedda9318136f83fb9a70801a9/simpleitk-2.5.8-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:63d0dfeac3ed392542ab1156e91e651d02a0d33ccbdd521bf9536e3e3d62547b", size = 38239063, upload-time = "2026-11-19T01:17:59.281Z" },
     { url = "https://files.pythonhosted.org/packages/50/15/817320913110ab30b19cedd473a77cea5075fb7395de330773323739abd9/simpleitk-2.5.8-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:758aebcfeec8f1cc0e9bda2266f0f5b5bbf3a1eacbcc66e2cbe16c2a28bf8005", size = 47947725, upload-time = "2026-11-19T01:18:04.2Z" },
     { url = "https://files.pythonhosted.org/packages/86/91/6b201df83ed5941bd604355b1fb27f58a4432542678d892971da9ed0c830/simpleitk-2.5.8-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:436a555a83bc37f7cf5a8544b9ad940ec161086e972902b460ea602bbc14b95c", size = 52655706, upload-time = "2026-11-19T01:18:09.375Z" },
+]
+
+[[package]]
+name = "tcia-data-retriever"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/5c/a523e7e0ba6c3d10ca8976309078d47973ba052d738c662a73d49129742c/tcia_data_retriever-0.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:37f75b435d34146c6d7e0a5bea24ba31d1e192eaa30cc8520c1bfa690a8e55da", size = 90800445, upload-time = "2026-11-23T19:58:44.957Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/cb/af88973e92c072bdb132d0a7aa52730483641907d41272c1da58ebfa74ab/tcia_data_retriever-0.1.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:24dfe5d8c36ea050106c4f339f552e0ed43e8fe829efece0a2a8bc8a2b4c677b", size = 91615591, upload-time = "2026-11-23T19:58:55.542Z" },
+    { url = "https://files.pythonhosted.org/packages/20/88/b071171fb0b19ec6794a5c5612520afca7c15a48ffcbf58ddf347b4be06e/tcia_data_retriever-0.1.0-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:8564953f3075159208bf10d319acf027693130b2f9db3c35317cbb47f8c3bc93", size = 91340137, upload-time = "2026-11-23T19:59:04.754Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/2c/16b8dce4843a6ba8bc22d362ae44c41c3aba64d00ea968af0a18b9791686/tcia_data_retriever-0.1.0-py3-none-win_amd64.whl", hash = "sha256:a4302291f7e8449fd84fc992aef6db36f31c958d7589730879906f144b5672f7", size = 91625745, upload-time = "2026-11-23T19:59:14.67Z" },
 ]
 
 [[package]]

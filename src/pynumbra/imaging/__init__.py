@@ -22,16 +22,30 @@ from pynumbra.imaging.synthetic import (
     phantom_stored_values,
     write_synthetic_ct_series,
 )
+from pynumbra.imaging.tcia import (
+    TCIA_DATA_POLICY_URL,
+    TciaDirectoryMode,
+    TciaDownloadResult,
+    TciaProgressMode,
+    download_tcia_manifest,
+    is_tcia_manifest,
+)
 
 __all__ = [
     "CT_IMAGE_STORAGE_UID",
+    "TCIA_DATA_POLICY_URL",
     "CTSeries",
     "DicomSeriesSummary",
     "SeriesDiscovery",
     "SyntheticCTSpec",
+    "TciaDirectoryMode",
+    "TciaDownloadResult",
+    "TciaProgressMode",
     "build_case_manifest",
     "build_synthetic_ct_datasets",
     "discover_dicom_series",
+    "download_tcia_manifest",
+    "is_tcia_manifest",
     "load_ct_series",
     "phantom_stored_values",
     "slice_normal",

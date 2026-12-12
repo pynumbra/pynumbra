@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implemented framework-independent core contracts: `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, `lps_to_ras_points`, and `pynumbra.errors`.
 - Implemented reproducible artifact utilities: `sha256_file`, `sha256_array`, `aggregate_sha256`, `software_environment`, `CaseManifest`, and atomic `write_manifest`.
 - Implemented the first vertical slice for conventional DICOM CT Image Storage: `discover_dicom_series`, physical slice ordering and affine geometry (`dicom_geometry`), `load_ct_series`, `CTSeries`, `build_case_manifest`, and deterministic `SyntheticCTSpec` phantom generation.
-- Added `pynumbra` CLI (`--version`, `discover`, `ct inspect`, `ct phantom`) with documented exit codes.
+- Added `pynumbra` CLI (`--version`, `discover`, `ct inspect`, `ct phantom`, `tcia download`) with documented exit codes.
+- Added optional `tcia` extra (`tcia-data-retriever>=0.1`, ADR-0012) and `download_tcia_manifest` so `pynumbra tcia download`, `pynumbra discover`, and `pynumbra ct inspect` can retrieve `.tcia` manifests directly (defaulting to `<manifest>_dicom` and `--accept-data-policy`).
 - Added unit, scientific known-answer, rejection contract, integration/privacy, and SimpleITK reference-parity test suites, plus wheel verification scripts and GitHub Actions CI/release workflows.
 - Added Architecture Decision Records (`docs/adr/`), requirements and dependency-strategy documentation (`docs/architecture/`), method documentation (`docs/methods/`), and DICOM CT geometry learning guide (`docs/tutorials/01-dicom-ct-geometry.md`).
