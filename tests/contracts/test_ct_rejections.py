@@ -382,7 +382,7 @@ def test_discovery_edge_cases_and_additional_findings(tmp_path) -> None:
     # Unreadable file during discovery triggers InputError rather than silent slice drop
     import os
 
-    if os.geteuid() != 0:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
         d_perm = tmp_path / "perm"
         written_p = write_mutated_ct_series(d_perm)
         written_p[0].chmod(0o000)

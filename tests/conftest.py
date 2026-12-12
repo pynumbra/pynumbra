@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import importlib
 import os
 from pathlib import Path
 
@@ -18,7 +19,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     _ = config
     if os.environ.get("PYNUMBRA_REQUIRE_REFERENCE") == "1":
         try:
-            import SimpleITK  # noqa: F401
+            importlib.import_module("SimpleITK")
         except ImportError as exc:
             for item in items:
                 if "reference" in item.keywords:

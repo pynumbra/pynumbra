@@ -88,20 +88,25 @@ def main(argv: list[str] | None = None) -> int:
 
         # Install pytest and run repository test suite against the installed wheel
         _run(["uv", "pip", "install", "--python", str(py_exe), "pytest>=8"])
+        pytest_env = os.environ.copy()
+        tests_dir = str(repo_root / "tests")
+        existing_pythonpath = pytest_env.get("PYTHONPATH")
+        pytest_env["PYTHONPATH"] = (
+            f"{tests_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else tests_dir
+        )
         res = subprocess.run(
             [
                 str(py_exe),
                 "-m",
                 "pytest",
-                str(repo_root / "tests"),
+                tests_dir,
                 "-c",
                 str(repo_root / "pyproject.toml"),
-                "-o",
-                f"pythonpath={repo_root / 'tests'}",
                 "--ignore",
                 str(repo_root / "tests" / "reference"),
             ],
             cwd=work_dir,
+            env=pytest_env,
             text=True,
             capture_output=False,
             check=False,

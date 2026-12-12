@@ -118,7 +118,10 @@ testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
 xfail_strict = true
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    "ignore:'collections\\.abc\\.ByteString' is deprecated:DeprecationWarning:pydicom\\..*",
+]
 markers = [
     "reference: cross-validation tests against SimpleITK reference implementation",
 ]
