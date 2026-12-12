@@ -52,7 +52,7 @@ Homepage = "https://github.com/pynumbra/pynumbra"
 Source = "https://github.com/pynumbra/pynumbra"
 Issues = "https://github.com/pynumbra/pynumbra/issues"
 Changelog = "https://github.com/pynumbra/pynumbra/blob/main/CHANGELOG.md"
-Documentation = "https://github.com/pynumbra/pynumbra/tree/main/docs"
+Documentation = "https://docs.pynumbra.org/"
 
 [project.scripts]
 pynumbra = "pynumbra.cli:main"
@@ -69,6 +69,12 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
     "twine>=7.0.0",
+]
+docs = [
+    "myst-nb>=1.2",
+    "sphinx>=8.0",
+    "sphinx-book-theme>=1.1",
+    "sphinx-copybutton>=0.5",
 ]
 reference = [
     "simpleitk>=2.5",
@@ -90,6 +96,7 @@ source-exclude = [
 target-version = "py311"
 line-length = 100
 src = ["src", "tests"]
+extend-exclude = ["docs/_build", "docs/_generated"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "NPY", "PT", "RUF", "D", "N"]
@@ -101,6 +108,7 @@ convention = "numpy"
 "tests/**" = ["D"]
 "examples/**" = ["D"]
 "scripts/**" = ["D"]
+"docs/**" = ["D"]
 
 [tool.ruff.format]
 quote-style = "double"

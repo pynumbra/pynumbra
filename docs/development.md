@@ -49,3 +49,12 @@ uv run twine check --strict dist/*
 uv run python scripts/check_dist.py dist
 python3 scripts/verify_wheel.py --dist dist --python 3.11
 ```
+
+## Building Documentation Locally
+
+To render the Sphinx documentation site (including the API reference and interactive notebooks):
+
+```sh
+uv sync --group docs
+uv run sphinx-build -b html docs docs/_build/html
+```

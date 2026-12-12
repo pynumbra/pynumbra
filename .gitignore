@@ -32,6 +32,8 @@ wheels/
 .coverage.*
 htmlcov/
 coverage.xml
+docs/_build/
+docs/_generated/
 
 # OS and editors
 .DS_Store

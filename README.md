@@ -1,5 +1,12 @@
 # PyNumbra
 
+[![CI](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml/badge.svg)](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-docs.pynumbra.org-0A7EA4?logo=readthedocs&logoColor=white)](https://docs.pynumbra.org/)
+[![Version](https://img.shields.io/badge/version-0.1.0.dev0%20(pre--release)-orange)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+[Licences and notices](docs/architecture/dependency-strategy.md)
+
 **Model-agnostic scientific software infrastructure for biomedical AI research.**
 
 > **Research Use Only — Pre-Alpha (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, and is **not** validated for clinical use. It has not yet been published to PyPI.
@@ -91,6 +98,7 @@ PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference
 
 ## Documentation & Contributing
 
+- [Documentation Site (Sphinx)](https://docs.pynumbra.org/)
 - [Documentation Index](docs/README.md)
 - [Examples & Interactive Notebooks](examples/README.md)
 - [Roadmap](ROADMAP.md)

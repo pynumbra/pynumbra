@@ -1,0 +1,70 @@
+# PyNumbra Documentation
+
+[![CI](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml/badge.svg)](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-docs.pynumbra.org-0A7EA4?logo=readthedocs&logoColor=white)](https://docs.pynumbra.org/)
+[![Version](https://img.shields.io/badge/version-0.1.0.dev0%20(pre--release)-orange)](https://github.com/pynumbra/pynumbra/blob/main/CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://github.com/pynumbra/pynumbra/blob/main/pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/pynumbra/pynumbra/blob/main/LICENSE)
+[Licences and notices](architecture/dependency-strategy.md)
+
+**Model-agnostic scientific software infrastructure for biomedical AI research.**
+
+> **Research Use Only (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, and is **not** validated for clinical use.
+
+## Overview
+
+PyNumbra provides framework-independent spatial data contracts, validated DICOM CT and DICOM-RT ingestion, spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped dataset splitting, capability-negotiated model adapters, and reproducible provenance manifests.
+
+```{toctree}
+:maxdepth: 2
+:caption: Getting Started
+
+development
+api
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Interactive Curriculum Notebooks
+
+_generated/notebooks/01_dicom_ct_geometry
+_generated/notebooks/02_dicom_rt_and_dvh
+_generated/notebooks/03_registration_resampling_and_overlays
+_generated/notebooks/04_slicer_interchange_and_rt_pipeline
+_generated/notebooks/05_model_contracts_splits_and_pytorch
+_generated/notebooks/06_unet3d_activation_capture
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Scientific Methods
+
+methods/README
+methods/dicom-ct-series-loading
+methods/dicom-rt-and-dvh
+methods/spatial-resampling-and-nifti
+methods/model-contracts-and-introspection
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Architecture & Decisions
+
+architecture/overview
+architecture/requirements
+architecture/coordinate-conventions
+architecture/case-manifest
+architecture/dependency-strategy
+architecture/provenance-conventions
+adr/README
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Governance, Licensing & Reports
+
+project/ip-and-boundaries
+project/private-records-checklist
+project/release-process
+reports/2026-12-11-foundation-pass
+```
