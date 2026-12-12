@@ -1,0 +1,23 @@
+# PyNumbra Documentation
+
+- [Development Guide](development.md) — Local environment setup, checks, multi-Python runs, and wheel verification.
+- **Architecture**
+  - [Architecture Overview](architecture/overview.md) — Layering, dependency rules, public API boundaries, and future capability negotiation.
+  - [Requirements Specification](architecture/requirements.md) — Authoritative sanitized requirements distilled from the project specification.
+  - [Coordinate Conventions](architecture/coordinate-conventions.md) — Canonical `("slice", "row", "column")` arrays, DICOM LPS affines, and RAS conversions.
+  - [Case Manifest Specification](architecture/case-manifest.md) — Deterministic JSON manifest schema, privacy guarantees, and limitations.
+  - [Dependency & Reuse Strategy](architecture/dependency-strategy.md) — Open-source component audit, license verification, and dependency policy.
+  - [Provenance Conventions](architecture/provenance-conventions.md) — Dataset cards, model cards, checksums, and third-party license attribution.
+- **Architecture Decision Records**
+  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0011`).
+- **Scientific Methods**
+  - [Method Documentation Conventions](methods/README.md) — Standards and template for documenting scientific methods.
+  - [DICOM CT Series Loading](methods/dicom-ct-series-loading.md) — Supported subset, algorithm, tolerances, rejection rules, and validation evidence.
+- **Tutorials**
+  - [01 — DICOM CT Geometry](tutorials/01-dicom-ct-geometry.md) — Biomedical informatics guide and independent learning exercise.
+- **Project Governance & Release**
+  - [IP & Institutional Boundaries](project/ip-and-boundaries.md) — Separation of public core from institutional assets and pending legal reviews.
+  - [Private Records Checklist](project/private-records-checklist.md) — Private provenance records for maintainer upkeep.
+  - [Release Process](project/release-process.md) — Pre-release gates and Trusted Publishing workflow setup.
+- **Reports**
+  - [Foundation Pass Report (2026-12-11)](reports/2026-12-11-foundation-pass.md) — Initial audit, verification results, and handoff.

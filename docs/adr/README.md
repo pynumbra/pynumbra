@@ -1,0 +1,19 @@
+# Architecture Decision Records
+
+Decisions are recorded here before major structural or dependency commitments. Statuses: **Proposed**, **Accepted**, **Superseded**, **Deprecated**.
+
+| ADR | Title | Status |
+| --- | --- | --- |
+| [0001](0001-python-first-modular-architecture.md) | Python-first modular local-first architecture | Accepted |
+| [0002](0002-core-vs-optional-dependencies.md) | Core vs. optional dependencies and `uv` tooling | Accepted |
+| [0003](0003-spatial-representation-and-coordinates.md) | Spatial data representation and coordinate conventions | Accepted |
+| [0004](0004-provenance-and-case-manifest.md) | Provenance and reproducible case manifest strategy | Accepted (store Proposed) |
+| [0005](0005-reuse-vs-custom-implementation.md) | Reuse vs. custom implementation for DICOM CT loading | Accepted |
+| [0006](0006-scientific-testing-philosophy.md) | Scientific testing philosophy | Accepted |
+| [0007](0007-model-and-task-adapter-boundaries.md) | Model and task adapter boundaries with capability negotiation | Proposed |
+| [0008](0008-ui-independence.md) | User-interface independence | Accepted |
+| [0009](0009-research-use-only-scope.md) | Research-use-only scope | Accepted |
+| [0010](0010-institutional-integration-boundaries.md) | Institutional integration boundaries | Accepted (review pending) |
+| [0011](0011-contracts-as-stdlib-dataclasses.md) | Core contracts as stdlib frozen dataclasses | Accepted (revisit) |
+
+See [template.md](template.md) for adding new ADRs.

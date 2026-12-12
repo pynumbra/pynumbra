@@ -1,0 +1,47 @@
+# Dependency and Open-Source Reuse Strategy
+
+PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, permissively licensed scientific packages via optional extras rather than reinventing imaging or ML primitives, while keeping core contracts free of heavy dependencies.
+
+## Policy Rules
+
+- Required runtime dependencies must be Apache-2.0-compatible (MIT, BSD, Apache-2.0) and justified by an ADR.
+- Copyleft packages (GPL, AGPL) must **never** be added as required dependencies; optional extras with copyleft constraints (e.g., `scikit-survival`, `pylibjpeg-libjpeg`) require explicit user opt-in and notice.
+- No third-party source code may be copied into PyNumbra without verified provenance, license compatibility, and attribution.
+
+## Current Runtime & Dev License Inventory (Verified 2026-12-11)
+
+- **Runtime (`dependencies`):** `numpy>=2.0` (`2.4.6` on Python 3.11 / `2.5.5` on 3.12+: `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`), `pydicom>=3.0` (`3.0.2`: MIT per installed `LICENSE`).
+- **Reference test group (`reference`):** `simpleitk>=2.5` (`2.5.8`: `Apache-2.0`).
+- **Dev transitive note:** `twine` -> `keyring` -> `importlib-metadata 10.2.0` pulls `lazy-importer 0.1.0` (`Apache-2.0`, verified from PyPI and installed metadata). It is dev-only and not part of runtime distributions.
+
+## Open-Source Candidate Assessment (2026-12-11)
+
+| Component | Purpose | License (Verified 2026-12-11) | Latest / Status | Weight | Decision | Rationale |
+| --- | --- | --- | --- | --- | --- | --- |
+| **NumPy** | N-D arrays & linear algebra | `BSD-3-Clause` + permissive (PyPI) | 2.4.6 (py3.11) / 2.5.5 (py>=3.12) | Core | **Depend** | Universal scientific array substrate; note 2.5+ dropped py3.11 |
+| **pydicom** | DICOM Part-10 parsing & pixels | MIT (installed `LICENSE`) | 3.0.2 | Light | **Depend** | Pure-Python standard DICOM parser with `apply_modality_lut` |
+| **SimpleITK** | Reference DICOM IO & resampling | `Apache-2.0` (PyPI) | 2.5.8 | Medium-heavy | **Reference test** | Ideal independent oracle for DICOM geometry & resampling; optional later |
+| **SciPy** | Spatial metrics, stats, signal | BSD (PyPI) | 1.18.1 (`>=3.12`) | Medium | **Optional later** | Needed for HD95/distance transforms and calibration |
+| **nibabel** | NIfTI / neuroimaging I/O | `MIT` (PyPI) | 5.5.0 | Light | **Optional later** | Clean NIfTI interchange when Slicer/NIfTI export is added |
+| **highdicom** | DICOM SEG / SR / RT encoding | `MIT` (PyPI) | 0.29.1 | Light-med | **Optional later** | Strong candidate for DICOM SEG interoperability |
+| **PyMedPhys** | RT Dose, DVH, gamma | `Apache-2.0` (PyPI) | 0.41.0 (`<3.13`) | Heavy | **Optional / Cross-check** | Useful DVH oracle; `<3.13` constraint blocks core adoption |
+| **PyRadiomics** | IBSI radiomic features | `3-Clause BSD` (PyPI) | 3.1.0 | Medium-heavy | **Optional later** | Wrap in radiomics milestone; legacy build constraints |
+| **PyTorch** | Tensor DL & autograd | `Apache-2.0` + BSD/MIT (PyPI) | 2.15.0 | Very heavy | **Optional later** | Target of future `ModelAdapter`, never required in core |
+| **MONAI** | Medical 3D transforms & nets | `Apache-2.0` (PyPI) | 1.6.2 | Heavy | **Optional later** | Strong medical DL ecosystem; keep behind optional adapter |
+| **nnU-Net v2** | Self-configuring 3D seg | `Apache-2.0` (PyPI) | 2.8.1 | Heavy | **Optional later** | Wrap inference predictor via adapter contract |
+| **TorchIO** | 3D medical augmentations | `Apache-2.0` (PyPI) | 1.2.1 | Heavy | **Defer** | Evaluate alongside MONAI transforms later |
+| **Captum** | PyTorch attribution methods | `BSD-3-Clause` (PyPI) | 0.9.0 | Heavy | **Optional later** | Wrap IG/Grad-CAM with capability checks |
+| **SHAP** | Tabular/model attribution | `MIT` (PyPI) | 0.54.1 (`>=3.12`) | Medium | **Optional later** | Wrap for tabular/radiomics models |
+| **Quantus** | Attribution evaluation | Unverified (`NOASSERTION` GitHub) | Active (PyPI check failed) | Medium | **Defer** | Verify license and 3D volumetric support before use |
+| **scikit-learn** | Classical ML & metrics | `BSD-3-Clause` (PyPI) | 1.10.0 (`>=3.12`) | Medium | **Optional later** | Standard tabular baseline & evaluation metrics |
+| **scikit-survival** | Survival models & C-index | `GPL-3.0-or-later` (PyPI) | 0.28.0 (`>=3.11`) | Medium | **Optional / Isolate** | **GPL-3.0**; never require in Apache-2.0 core |
+| **Metrics Reloaded** | Reference segmentation metrics | `Apache-2.0` (GitHub) | Active (2026-07) | Light | **Evaluate** | Strong reference for segmentation/classification metrics |
+| **3D Slicer / SlicerRT** | Desktop 3D/RT viewer | Slicer BSD-like (`NOASSERTION`); SlicerRT `MIT` (GitHub) | Active | External app | **Integrate (files)** | Primary desktop viewer via NIfTI/DICOM interchange |
+| **OHIF / Cornerstone3D** | Web DICOM viewer | `MIT` (GitHub) | Active | External JS | **Defer** | Re-evaluate only after Python core & contracts stabilize |
+| **Netron** | Static model graph viewer | `MIT` (GitHub) | Active | External app | **Reference** | Design inspiration only; do not embed |
+| **FiftyOne** | Dataset/failure curation | `Apache-2.0` (PyPI) | 1.22.1 | Heavy | **Defer** | Compare against simple Parquet/manifest stores later |
+| **MLflow** | Experiment tracking | Apache-2.0 (PyPI classifier) | 3.18.1 | Heavy | **Optional later** | Optional sink; core uses plain JSON manifests |
+| **Zarr** | Chunked N-D storage | `MIT` (PyPI) | 3.4.2 (`>=3.12`) | Light-med | **Optional later** | Candidate for large activation/volume caches |
+| **Pydantic** | Schema validation | `MIT` (PyPI) | 2.14.4 | Light | **Defer (ADR-0011)** | Stdlib frozen dataclasses suffice for v0.1 |
+| **pylibjpeg / openjpeg / gdcm** | Compressed DICOM pixels | `pylibjpeg` MIT; `openjpeg` MIT; `python-gdcm` Apache-2.0; **`pylibjpeg-libjpeg` GPLv3** | Active | Light | **Optional later** | Exclude GPL `pylibjpeg-libjpeg` from default extras |
+| **dcm2niix / Plastimatch** | CLI DICOM/RT converters | `dcm2niix` BSD (`NOASSERTION`); `plastimatch` BSD-like (`null`, 2021) | External CLI | External bin | **Defer** | Reference comparison only; Plastimatch less active |
