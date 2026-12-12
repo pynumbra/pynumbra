@@ -33,7 +33,7 @@ PyNumbra separates framework-independent spatial data contracts, validated medic
 
 ## Installation (From Source)
 
-PyNumbra targets Python 3.11+ and is managed with [`uv`](https://docs.astral.sh/uv/) (PyPI release pending owner review):
+PyNumbra targets Python 3.11+ and is managed with [`uv`](https://docs.astral.sh/uv/) (PyPI release pending):
 
 ```sh
 git clone https://github.com/pynumbra/pynumbra.git

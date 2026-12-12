@@ -33,6 +33,8 @@ _generated/notebooks/03_registration_resampling_and_overlays
 _generated/notebooks/04_slicer_interchange_and_rt_pipeline
 _generated/notebooks/05_model_contracts_splits_and_pytorch
 _generated/notebooks/06_unet3d_activation_capture
+_generated/notebooks/07_segmentation_metrics_and_cohort_evaluation
+_generated/notebooks/08_attribution_interventions_and_uncertainty
 ```
 
 ```{toctree}
@@ -44,6 +46,8 @@ methods/dicom-ct-series-loading
 methods/dicom-rt-and-dvh
 methods/spatial-resampling-and-nifti
 methods/model-contracts-and-introspection
+methods/segmentation-metrics-and-cohort-evaluation
+methods/attribution-interventions-and-uncertainty
 ```
 
 ```{toctree}

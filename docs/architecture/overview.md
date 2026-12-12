@@ -2,15 +2,15 @@
 
 PyNumbra is organized as a modular, Python-first, local-first scientific library with strict dependency layering and thin presentation interfaces.
 
-## Intended Research Workflow
+## Intended Research Workflow & Pillars
 
 ```text
-Data ingestion -> canonical data contracts -> preprocessing with transform lineage
-  -> model adapter -> typed prediction bundle -> task semantics
-  -> scientific analysis / interventions -> cohort evaluation -> reproducible artifacts
+Ingest & align (imaging + core.geometry) -> Execute (models) -> Inspect (hooks)
+  -> Explain (analysis.attribution) -> Intervene (analysis.interventions)
+  -> Quantify (evaluation + analysis.uncertainty) -> Provenance (artifacts.RunManifest)
 ```
 
-PyNumbra now covers Phase 1 (medical imaging, DICOM-RT/DVH, spatial resampling, NIfTI/3D Slicer interchange) and the initial Phase 2 model/split contracts (`core.splits`, `models.contracts`, `CallableModelAdapter`, and optional `PyTorchModelAdapter`). Additional subpackages are introduced only when concrete requirements and tests warrant them.
+Dependencies always point inward toward `core/` contracts, never from `core/` toward frameworks, viewers, or UI toolkits.
 
 ## Implemented Package Layout & Layering
 
@@ -19,7 +19,7 @@ src/pynumbra/
   __init__.py          # Public API re-exports and __version__
   __main__.py          # python -m pynumbra entry point
   py.typed             # PEP 561 marker
-  errors.py            # PyNumbraError exception hierarchy
+  errors.py            # PyNumbraError exception hierarchy (incl. CapabilityError)
   core/                # Framework-independent data contracts (stdlib + numpy + errors)
     identity.py        # CaseRef (pseudonymous identifiers)
     splits.py          # CaseRecord, SplitAssignment, group_split_cases (patient-level splits)
@@ -32,7 +32,8 @@ src/pynumbra/
   artifacts/           # Provenance & manifests (core + errors + stdlib + numpy)
     hashing.py         # sha256_file, sha256_array, aggregate_sha256
     environment.py     # software_environment, package_version
-    manifest.py        # CaseManifest, write_manifest
+    manifest.py        # CaseManifest, write_json_atomic, write_manifest
+    run_manifest.py    # RunManifest, cache_key, build_run_manifest, write_run_manifest
   imaging/             # DICOM CT/RT ingestion & interchange (core + artifacts + pydicom)
     _tags.py           # Private validated DICOM tag accessors
     dicom_discovery.py # discover_dicom_series, SeriesDiscovery, DicomSeriesSummary
@@ -47,28 +48,42 @@ src/pynumbra/
     contracts.py       # ModelSpec, ModelCapability, PredictionBundle, TargetSpec, summaries
     callable.py        # CallableModelAdapter (pure-Python prediction-only)
     pytorch.py         # PyTorchModelAdapter (lazy torch extra; hooks & autograd)
+  evaluation/          # Task evaluation & cohort stats (core + artifacts + models + errors + numpy)
+    segmentation.py    # SegmentationMetrics, evaluate_segmentation, build_error_map
+    cohort.py          # CaseMetricRecord, MetricSummary, CohortResult, aggregate_cohort_metrics
+  analysis/            # Capability-negotiated analysis plugins (core + artifacts + models + numpy)
+    contracts.py       # AnalysisRequest, AnalysisResult, AnalysisPlugin
+    attribution.py     # integrated_gradients, IntegratedGradientsPlugin
+    interventions.py   # run_occlusion_intervention, OcclusionInterventionPlugin
+    uncertainty.py     # predictive_entropy, ensemble_uncertainty, calibration_metrics, risk_coverage_curve
   cli/                 # Thin argparse CLI (may import all internal modules)
     main.py
 ```
+
+### Component Responsibility Matrix
+
+| Component | Owns | Must Not Own |
+| --- | --- | --- |
+| `core/` | Data contracts, splits, coordinate transforms, DVHs, errors | Framework tensors, DICOM I/O, GUI |
+| `imaging/` | DICOM CT/RT discovery, geometry validation, NIfTI/TCIA extras | Disease-specific labels or ML model logic |
+| `models/` | Adapter contracts, capability declarations, execution, hooks, autograd | Cohort metrics or clinical thresholds |
+| `evaluation/` | Volumetric segmentation metrics, error maps, clustered bootstrap CIs | Model training or DICOM parsing |
+| `analysis/` | Attributions, controlled interventions, uncertainty & calibration | Causal clinical claims without evidence |
+| `artifacts/` | Deterministic `CaseManifest` / `RunManifest`, SHA-256 cache keys | Raw PHI, paths, or framework state |
+| `cli/` | CLI argument formatting and exit codes | Reimplementation of scientific math |
 
 ### Enforced Dependency Rules
 
 Verified automatically by [`tests/unit/test_architecture.py`](../../tests/unit/test_architecture.py):
 
-- `core/` must not import `pydicom`, `artifacts/`, `imaging/`, `cli/`, ML frameworks, or UI libraries.
-- `artifacts/` must not import `pydicom`, `imaging/`, `cli/`, ML frameworks, or UI libraries.
+- `core/` must not import `pydicom`, `artifacts/`, `imaging/`, `models/`, `evaluation/`, `analysis/`, `cli/`, ML frameworks, or UI libraries.
+- `artifacts/` must not import `pydicom`, `imaging/`, `models/`, `evaluation/`, `analysis/`, `cli/`, ML frameworks, or UI libraries.
 - `imaging/` may import `core/`, `artifacts/`, `errors`, `numpy`, and `pydicom`.
 - `models/` may import `core/`, `artifacts/`, `errors`, and `numpy`; must not import `pydicom` or `imaging/`.
+- `evaluation/` and `analysis/` may import `core/`, `artifacts/`, `models/`, `errors`, and `numpy`; must not import `pydicom`, `imaging/`, or `cli/`.
 - No module in `src/pynumbra/` may have top-level or static imports of PyTorch, MONAI, TensorFlow, SimpleITK, nibabel, or GUI/web frameworks (optional extras load lazily inside functions via `importlib`).
 
 ## Public vs. Private API
 
-- **Public API:** Symbols listed in `__all__` of `pynumbra` and its subpackages (`pynumbra.core`, `pynumbra.artifacts`, `pynumbra.imaging`, `pynumbra.cli`, `pynumbra.errors`).
+- **Public API:** Symbols listed in `__all__` of `pynumbra` and its subpackages (`pynumbra.core`, `pynumbra.artifacts`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.cli`, `pynumbra.errors`).
 - **Internal implementation details:** Modules or helpers prefixed with `_` (such as `pynumbra.imaging._tags`). Optional configuration arguments use keyword-only parameters (`*, ...`).
-
-## Future Extension Boundaries & Capability Negotiation (Proposed)
-
-As curriculum milestones progress, new modules (`rt`, `data`, `models`, `tasks`, `inspect`, `explain`, `intervene`, `uncertainty`, `evaluate`, `discover`, `plugins`) will sit outside `core/` and depend on core contracts and optional extras.
-
-- **Capability negotiation (ADR-0007):** "Model-agnostic" means sharing a common contract with explicit capability declarations rather than assuming every model supports introspection. A prediction-only adapter (e.g., black-box callable or ONNX) will explicitly reject requests for gradients or internal activations instead of fabricating outputs.
-- **Criteria for introducing new packages:** Add a new subpackage only when two concrete adapters/tasks or a verified curriculum milestone require it, backed by an ADR and independent tests.

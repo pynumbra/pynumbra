@@ -8,6 +8,7 @@ from pydicom.valuerep import DSfloat
 from fixtures.dicom import index_encoded_stored_values, save_datasets, write_mutated_ct_series
 from fixtures.rt import build_synthetic_rtdose, save_rt_dataset
 from pynumbra.core import SpatialGeometry, SpatialImage, resample_image
+from pynumbra.evaluation import evaluate_segmentation
 from pynumbra.imaging import (
     SyntheticCTSpec,
     build_synthetic_ct_datasets,
@@ -164,3 +165,33 @@ def test_sitk_parity_nifti_export_double_oblique(tmp_path) -> None:
     sitk_dir = np.asarray(sitk_img.GetDirection(), dtype=np.float64).reshape(3, 3)
     np.testing.assert_allclose(sitk_dir[:, ::-1], geom.direction, atol=1e-5, rtol=0.0)
     np.testing.assert_allclose(sitk.GetArrayFromImage(sitk_img), ct.image.array, atol=1e-4)
+
+
+def test_sitk_parity_segmentation_hausdorff() -> None:
+    geom = SpatialGeometry(
+        shape=(10, 12, 14),
+        affine=np.diag([2.5, 1.2, 0.8, 1.0]),
+        coordinate_system="LPS",
+    )
+    ref_arr = np.zeros((10, 12, 14), dtype=bool)
+    ref_arr[2:6, 3:8, 3:9] = True
+    pred_arr = np.zeros((10, 12, 14), dtype=bool)
+    pred_arr[3:8, 4:9, 3:11] = True
+
+    ref_img = SpatialImage(array=ref_arr, geometry=geom, intensity_unit="mask")
+    pred_img = SpatialImage(array=pred_arr, geometry=geom, intensity_unit="mask")
+    pn_metrics = evaluate_segmentation(pred_img, ref_img, tolerance_mm=2.0)
+
+    sitk_ref = sitk.GetImageFromArray(ref_arr.astype(np.uint8))
+    sitk_pred = sitk.GetImageFromArray(pred_arr.astype(np.uint8))
+    for img in (sitk_ref, sitk_pred):
+        img.SetSpacing(geom.spacing[::-1])
+        img.SetOrigin(tuple(float(v) for v in geom.origin))
+
+    overlap = sitk.LabelOverlapMeasuresImageFilter()
+    overlap.Execute(sitk_ref, sitk_pred)
+    assert pn_metrics.dice == pytest.approx(overlap.GetDiceCoefficient(), abs=1e-6)
+
+    hd_filter = sitk.HausdorffDistanceImageFilter()
+    hd_filter.Execute(sitk_ref, sitk_pred)
+    assert pn_metrics.max_hausdorff_mm == pytest.approx(hd_filter.GetHausdorffDistance(), abs=1e-5)

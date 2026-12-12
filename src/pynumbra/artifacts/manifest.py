@@ -19,6 +19,7 @@ __all__ = [
     "MANIFEST_SCHEMA",
     "MANIFEST_SCHEMA_VERSION",
     "CaseManifest",
+    "write_json_atomic",
     "write_manifest",
 ]
 
@@ -84,6 +85,39 @@ class CaseManifest:
         )
 
 
+def write_json_atomic(payload: str, path: str | Path, *, overwrite: bool = False) -> Path:
+    """Atomically write UTF-8 JSON text to ``path`` using ``os.fsync`` and ``os.replace``."""
+    target = Path(path)
+    if target.exists():
+        if target.is_dir():
+            raise InputError(f"Manifest destination is a directory: {target}")
+        if not overwrite:
+            raise InputError(f"Manifest file already exists (pass overwrite=True): {target}")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def write_manifest(manifest: CaseManifest, path: str | Path, *, overwrite: bool = False) -> Path:
     """Atomically write a :class:`CaseManifest` as UTF-8 JSON.
 
@@ -107,34 +141,4 @@ def write_manifest(manifest: CaseManifest, path: str | Path, *, overwrite: bool 
         If ``path`` already exists and ``overwrite`` is ``False``, or if ``path``
         is a directory.
     """
-    target = Path(path)
-    if target.exists():
-        if target.is_dir():
-            raise InputError(f"Manifest destination is a directory: {target}")
-        if not overwrite:
-            raise InputError(f"Manifest file already exists (pass overwrite=True): {target}")
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = manifest.to_json()
-
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, target)
-    except Exception:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
-    return target
+    return write_json_atomic(manifest.to_json(), path, overwrite=overwrite)

@@ -18,5 +18,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0012](0012-optional-tcia-manifest-retrieval.md) | Optional TCIA manifest retrieval (`tcia` extra) | Accepted |
 | [0013](0013-spatial-resampling-and-optional-nifti.md) | Core spatial resampling and optional NIfTI interchange (`nifti` extra) | Accepted |
 | [0014](0014-optional-pytorch-adapter-and-introspection.md) | Optional PyTorch adapter, hook introspection, and patient splits (`torch` extra) | Accepted |
+| [0015](0015-evaluation-analysis-and-run-manifest.md) | Segmentation evaluation, capability-negotiated analysis plugins, and RunManifest | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

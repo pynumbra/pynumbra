@@ -12,6 +12,8 @@ Self-contained examples and Jupyter notebooks using deterministic synthetic DICO
 | **04** | [`notebooks/04_slicer_interchange_and_rt_pipeline.ipynb`](notebooks/04_slicer_interchange_and_rt_pipeline.ipynb) | End-to-end `align_rt_case` (coarser `RTDOSE` resampled onto the planning CT grid + rasterized `RTSTRUCT` + DVHs), `export_for_slicer` NIfTI-1 bundle + SimpleITK RAS→LPS verification, and a dataset-selection checklist. |
 | **05** | [`notebooks/05_model_contracts_splits_and_pytorch.ipynb`](notebooks/05_model_contracts_splits_and_pytorch.ipynb) | Patient-grouped stratified splits (`group_split_cases` vs. scan-level leakage), preprocessing lineage, explicit capability negotiation (`CallableModelAdapter` vs. `PyTorchModelAdapter`, `CapabilityError`), logit/probability guardrails, and native PyTorch forward parity. |
 | **06** | [`notebooks/06_unet3d_activation_capture.ipynb`](notebooks/06_unet3d_activation_capture.ipynb) | Compact `TinyUNet3D` architecture & memory math, Soft Dice + Cross-Entropy loss on a synthetic 3D OAR phantom, selective forward-hook `inspect()` with memory budgeting & hook cleanup guarantees, and target-specific ROI `input_gradient()` via `TargetSpec`. |
+| **07** | [`notebooks/07_segmentation_metrics_and_cohort_evaluation.ipynb`](notebooks/07_segmentation_metrics_and_cohort_evaluation.ipynb) | 3D Volumetric Dice vs. physical-area-weighted Surface Dice (mm) vs. HD95, empty-mask handling, spatial TP/FP/FN error maps (`build_error_map`), SimpleITK Hausdorff cross-validation, patient-clustered bootstrap CIs (`aggregate_cohort_metrics`), and worst-case ranking. |
+| **08** | [`notebooks/08_attribution_interventions_and_uncertainty.ipynb`](notebooks/08_attribution_interventions_and_uncertainty.ipynb) | Capability-negotiated `integrated_gradients` with completeness checks, Adebayo parameter-randomization sanity check, `run_occlusion_intervention` with matched random controls, BALD ensemble uncertainty & calibration/risk-coverage curves, and `RunManifest` provenance. |
 
 ## Standalone Python Script
 
@@ -59,4 +61,4 @@ All notebooks write temporary DICOM/NIfTI files into `tempfile.TemporaryDirector
 
 ## Automated Verification
 
-Every code cell in all six notebooks is executed automatically during CI and local test runs via [`tests/integration/test_notebooks.py`](../tests/integration/test_notebooks.py).
+Every code cell in all eight notebooks is executed automatically during CI and local test runs via [`tests/integration/test_notebooks.py`](../tests/integration/test_notebooks.py).

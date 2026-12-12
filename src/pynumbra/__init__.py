@@ -4,8 +4,25 @@
 from __future__ import annotations
 
 from pynumbra import errors
+from pynumbra.analysis import (
+    AnalysisPlugin,
+    AnalysisRequest,
+    AnalysisResult,
+    CalibrationResult,
+    EnsembleUncertainty,
+    IntegratedGradientsPlugin,
+    OcclusionInterventionPlugin,
+    RiskCoverageResult,
+    calibration_metrics,
+    ensemble_uncertainty,
+    integrated_gradients,
+    predictive_entropy,
+    risk_coverage_curve,
+    run_occlusion_intervention,
+)
 from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.manifest import write_manifest
+from pynumbra.artifacts.run_manifest import RunManifest, build_run_manifest, write_run_manifest
 from pynumbra.core.dvh import DVHResult, compute_dvh
 from pynumbra.core.geometry import GeometryTolerance, SpatialGeometry
 from pynumbra.core.identity import CaseRef
@@ -13,6 +30,15 @@ from pynumbra.core.image import SpatialImage
 from pynumbra.core.resampling import resample_image
 from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
 from pynumbra.core.transforms import AffineTransform
+from pynumbra.evaluation import (
+    CaseMetricRecord,
+    CohortResult,
+    MetricSummary,
+    SegmentationMetrics,
+    aggregate_cohort_metrics,
+    build_error_map,
+    evaluate_segmentation,
+)
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
 from pynumbra.imaging.nifti import load_nifti, save_nifti
@@ -46,43 +72,67 @@ __all__ = [
     "ActivationSummary",
     "AffineTransform",
     "AlignedRTCase",
+    "AnalysisPlugin",
+    "AnalysisRequest",
+    "AnalysisResult",
     "CTSeries",
+    "CalibrationResult",
     "CallableModelAdapter",
+    "CaseMetricRecord",
     "CaseRecord",
     "CaseRef",
+    "CohortResult",
     "DVHResult",
+    "EnsembleUncertainty",
     "GeometryTolerance",
     "GradientResult",
     "InspectionResult",
+    "IntegratedGradientsPlugin",
+    "MetricSummary",
     "ModelAdapter",
     "ModelCapability",
     "ModelSpec",
     "ModelTask",
+    "OcclusionInterventionPlugin",
     "PredictionBundle",
     "PyTorchModelAdapter",
     "RTDose",
     "RTPlan",
     "RTStruct",
+    "RiskCoverageResult",
+    "RunManifest",
+    "SegmentationMetrics",
     "SpatialGeometry",
     "SpatialImage",
     "SplitAssignment",
     "TargetSpec",
     "TciaDownloadResult",
     "__version__",
+    "aggregate_cohort_metrics",
     "align_rt_case",
     "build_case_manifest",
+    "build_error_map",
+    "build_run_manifest",
+    "calibration_metrics",
     "compute_dvh",
     "discover_dicom_series",
     "download_tcia_manifest",
+    "ensemble_uncertainty",
     "errors",
+    "evaluate_segmentation",
     "export_for_slicer",
     "group_split_cases",
+    "integrated_gradients",
     "load_ct_series",
     "load_nifti",
     "load_rtdose",
     "load_rtplan",
     "load_rtstruct",
+    "predictive_entropy",
     "resample_image",
+    "risk_coverage_curve",
+    "run_occlusion_intervention",
     "save_nifti",
     "write_manifest",
+    "write_run_manifest",
 ]

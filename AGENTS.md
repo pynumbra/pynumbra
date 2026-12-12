@@ -12,6 +12,8 @@ Package layering under `src/pynumbra/` is strictly enforced (tested in `tests/un
 - `artifacts/` — Deterministic hashing, runtime environment capture, and JSON case manifests. Imports `core/`, `pynumbra.errors`, stdlib, and `numpy`. Never imports `pydicom`.
 - `imaging/` — DICOM discovery, physical geometry validation, CT series loading, and synthetic test phantoms. Imports `core/`, `artifacts/`, `pynumbra.errors`, `numpy`, and `pydicom`.
 - `models/` — Model contracts (`ModelSpec`, `PredictionBundle`, `TargetSpec`) and framework adapters (`CallableModelAdapter`, optional `PyTorchModelAdapter`). Imports `core/`, `artifacts/`, `pynumbra.errors`, and `numpy`. Never imports `pydicom` or `imaging/`.
+- `evaluation/` — Segmentation evaluation (`evaluate_segmentation`, `build_error_map`) and patient-clustered cohort aggregation (`CohortResult`, `aggregate_cohort_metrics`). Imports `core/`, `artifacts/`, `models/`, `pynumbra.errors`, and `numpy`. Never imports `pydicom` or `imaging/`.
+- `analysis/` — Capability-negotiated attribution (`integrated_gradients`), controlled interventions (`run_occlusion_intervention`), and uncertainty/calibration (`ensemble_uncertainty`, `calibration_metrics`, `risk_coverage_curve`). Imports `core/`, `artifacts/`, `models/`, `pynumbra.errors`, and `numpy`. Never imports `pydicom` or `imaging/`.
 - `cli/` — Thin `argparse` presentation layer (`pynumbra` entry point). May import all internal subpackages.
 - `errors.py` — Shared `PyNumbraError` exception hierarchy.
 

@@ -41,6 +41,24 @@ Public modules and contracts exported by PyNumbra. Internal helpers prefixed wit
    :show-inheritance:
 ```
 
+## Evaluation & Cohort Metrics (`pynumbra.evaluation`)
+
+```{eval-rst}
+.. automodule:: pynumbra.evaluation
+   :members:
+   :undoc-members:
+   :show-inheritance:
+```
+
+## Analysis, Attribution & Uncertainty (`pynumbra.analysis`)
+
+```{eval-rst}
+.. automodule:: pynumbra.analysis
+   :members:
+   :undoc-members:
+   :show-inheritance:
+```
+
 ## Artifacts & Provenance (`pynumbra.artifacts`)
 
 ```{eval-rst}
