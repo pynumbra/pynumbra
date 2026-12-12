@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write_manifest(manifest, Path(tmp) / "case.manifest.json")
 ```
 
-See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or explore the interactive Phase 1 curriculum notebooks (Weeks 1–4) in [`examples/notebooks/`](examples/README.md).
+See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or follow the [Interactive Vignettes Guide](docs/tutorials/vignettes.md) to run the Phase 1 Jupyter notebooks.
 
 ## Architecture Overview
 
@@ -92,6 +92,7 @@ PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference
 ## Documentation & Contributing
 
 - [Documentation Index](docs/README.md)
+- [Interactive Vignettes (Jupyter Notebooks)](docs/tutorials/vignettes.md)
 - [Tutorial 01: DICOM CT Geometry](docs/tutorials/01-dicom-ct-geometry.md)
 - [Roadmap](ROADMAP.md)
 - [Contributing Guidelines](CONTRIBUTING.md)
