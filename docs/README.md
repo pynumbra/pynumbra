@@ -13,8 +13,10 @@
 - **Scientific Methods**
   - [Method Documentation Conventions](methods/README.md) — Standards and template for documenting scientific methods.
   - [DICOM CT Series Loading](methods/dicom-ct-series-loading.md) — Supported subset, algorithm, tolerances, rejection rules, and validation evidence.
-- **Tutorials**
+  - [DICOM-RT Loading & Analytical DVH](methods/dicom-rt-and-dvh.md) — `RTDOSE`, `RTSTRUCT` rasterization, `RTPLAN`, and DVH equations/limitations.
+- **Tutorials & Interactive Vignettes**
   - [01 — DICOM CT Geometry](tutorials/01-dicom-ct-geometry.md) — Biomedical informatics guide and independent learning exercise.
+  - [Interactive Jupyter Vignettes](../examples/README.md) — `01_dicom_ct_geometry.ipynb` and `02_dicom_rt_and_dvh.ipynb`.
 - **Project Governance & Release**
   - [IP & Institutional Boundaries](project/ip-and-boundaries.md) — Separation of public core from institutional assets and pending legal reviews.
   - [Private Records Checklist](project/private-records-checklist.md) — Private provenance records for maintainer upkeep.

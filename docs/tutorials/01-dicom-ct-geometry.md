@@ -1,5 +1,7 @@
 # Tutorial 01: DICOM CT Geometry and Hounsfield Units
 
+> **Interactive notebook:** Prefer running code cell-by-cell? Open [`examples/notebooks/01_dicom_ct_geometry.ipynb`](../../examples/notebooks/01_dicom_ct_geometry.ipynb) in JupyterLab or VS Code.
+>
 > **Note for learners:** Reading this guide and the agent-generated implementation does **not** complete the Week 1 learning exercise. Complete the independent exercise at the bottom yourself and record your own calculations and viewer checks.
 
 ## 1. DICOM Study, Series, and Instance Hierarchy

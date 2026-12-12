@@ -10,10 +10,10 @@ PyNumbra separates framework-independent spatial data contracts, validated medic
 
 ### Currently Implemented (`0.1.0.dev0`)
 
-- **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, and `lps_to_ras_points` with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
+- **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, `lps_to_ras_points`, and `compute_dvh` / `DVHResult` with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
 - **Artifact provenance (`pynumbra.artifacts`):** Canonical SHA-256 file and array hashing, runtime environment capture, and deterministic, identifier-free `CaseManifest` JSON export with atomic writes.
-- **DICOM CT vertical slice (`pynumbra.imaging`):** Directory series discovery (`discover_dicom_series`), physical slice ordering along the slice normal, strict geometry/metadata validation (`load_ct_series`), Hounsfield Unit rescaling, and deterministic synthetic CT phantoms (`SyntheticCTSpec`, `write_synthetic_ct_series`).
-- **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, and `tcia download` (optional `tcia` extra for `.tcia` manifests).
+- **DICOM CT & RT ingestion (`pynumbra.imaging`):** Directory series discovery (`discover_dicom_series`), physical CT slice ordering and HU rescaling (`load_ct_series`), DICOM-RT loaders (`load_rtdose`, `load_rtstruct` with reference-grid rasterization, `load_rtplan`), optional TCIA/IDC manifest download (`download_tcia_manifest`), and deterministic synthetic CT phantoms.
+- **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, `rt inspect-dose`, `rt inspect-struct`, `rt inspect-plan`, `rt dvh`, and `tcia download`.
 
 ### Supported DICOM CT Subset & Explicit Exclusions
 
@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write_manifest(manifest, Path(tmp) / "case.manifest.json")
 ```
 
-See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a full geometry walkthrough.
+See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or explore the interactive Jupyter vignettes in [`examples/notebooks/`](examples/README.md) (`01_dicom_ct_geometry.ipynb` and `02_dicom_rt_and_dvh.ipynb`).
 
 ## Architecture Overview
 
