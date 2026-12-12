@@ -87,3 +87,12 @@ Verified automatically by [`tests/unit/test_architecture.py`](../../tests/unit/t
 
 - **Public API:** Symbols listed in `__all__` of `pynumbra` and its subpackages (`pynumbra.core`, `pynumbra.artifacts`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.cli`, `pynumbra.errors`).
 - **Internal implementation details:** Modules or helpers prefixed with `_` (such as `pynumbra.imaging._tags`). Optional configuration arguments use keyword-only parameters (`*, ...`).
+
+## Planned Architectural Extensions (Multi-Omics, Multi-Axis Fusion & PyNumbra Studio)
+
+To ensure PyNumbra scales seamlessly beyond single-modality 3D imaging without rewriting `core/`, planned modules will attach strictly inward onto `core/` contracts:
+
+- **`core/` multi-omic & multi-modal contracts (`v0.3`):** `FeatureTable` and `MultimodalCase` dataclasses pairing `CaseRef`/timepoint identity with arbitrary named axes (volumetric `SpatialImage`, IBSI radiomics, clinical tabular covariates, RNA-seq/mutation/CNV/methylation matrices, or clinical text) while treating missing modalities as first-class (`None` / explicit missingness masks, never silent zeros).
+- **Extended `models/` & `tasks/` (`v0.3`–`v0.5`):** Optional lazy adapters for `scikit-learn`, `XGBoost`, survival estimators, `MONAI`, `nnU-Net v2`, `Transformers`/LLMs, and multi-head/multi-omic fusion architectures exposing per-head `TargetSpec` selectors and calibration semantics.
+- **Extended `evaluation/` & `analysis/` (`v0.3`–`v0.5`):** Classification (`AUROC`, `AUPRC`), censored survival (`C-index`, time-dependent AUC, IPCW Brier), regional dose/DVH error, longitudinal registration QC, LLM evidence-span auditing, `SHAP`, Grad-CAM, and representation geometry (`PCA`/`UMAP`/`CKA` fit strictly on reference cohorts) + stability-checked failure discovery.
+- **Deep model exploration & optional `PyNumbra Studio` (`v0.6`):** Executed computation graph builders (`torch.fx` + runtime forward-hook fallback handling control flow and reused modules), channel diagnostics/ablations, and an optional local UI layer consuming Python engine outputs and `RunManifest` artifacts without reimplementing any scientific computation in frontend code.

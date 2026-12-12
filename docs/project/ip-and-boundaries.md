@@ -14,13 +14,17 @@ Core PyNumbra must never depend on private clinical infrastructure, institutiona
 
 ## Licensing
 
-- **Provisional project license:** Apache License 2.0 (`LICENSE` in repository root), pending formal ownership, employment/appointment term, and dependency review.
-- **No legal ownership assertion:** Nothing in this repository asserts legal copyright ownership on behalf of any institution or individual beyond the provisional `LICENSE` and verified commit metadata.
+- **Project license:** Apache License 2.0 (`LICENSE` in repository root), confirmed by the project owner for the public core repository.
+- **No institutional ownership assertion:** Nothing in this repository asserts legal copyright ownership on behalf of any institution or individual beyond `LICENSE` and verified commit metadata.
 
-## Unresolved Items Requiring Owner / Legal / Institutional Review
+## Cleared Items (Owner-Confirmed 2026-12-12)
 
-1. **Ownership & appointment review:** Review current and upcoming institutional IP, invention-disclosure, and outside-activity policies; disclose pre-existing software through applicable channels and obtain written guidance before commercial use or formal claims.
-2. **License clearance:** Confirm Apache-2.0 compatibility across all planned optional dependencies before releasing `0.1.0` to PyPI.
-3. **Author email in `pyproject.toml`:** `pyproject.toml` currently retains the owner's institutional email (`amm500@pitt.edu`) copied from local Git config during `uv init`. Confirm whether to switch to a personal or GitHub noreply address before public PyPI publication.
-4. **Name & trademark clearance:** Broader name clearance for `PyNumbra` / `pynumbra.org` remains pending.
-5. **Contribution policy:** Decide whether to require a Developer Certificate of Origin (`Signed-off-by`) or rely strictly on Apache-2.0 Section 5 inbound = outbound (`CONTRIBUTING.md`).
+- [x] **Five-tier separation policy approved:** Confirmed keeping the public core decoupled from institutional datasets, clinical infrastructure, and proprietary models.
+- [x] **Apache-2.0 license confirmed:** Approved for the general-purpose `pynumbra` public core repository.
+- [x] **Author contact email updated:** Personal email (`amirminaa@gmail.com`) configured in `pyproject.toml`.
+
+## Ongoing Governance & Good-Practice Notes (Non-Blocking for `0.1.0`)
+
+1. **Third-party dependency license review:** Verify Apache-2.0 compatibility whenever adding new optional extras (`docs/architecture/dependency-strategy.md`); never require GPL/AGPL dependencies in core `dependencies`.
+2. **Institutional disclosures & approvals:** Complete applicable institutional disclosure and authorization processes before building any Tier 4 datasets or Tier 5 institutional integrations.
+3. **Optional future governance decisions:** Broader trademark clearance for `PyNumbra` / `pynumbra.org` and deciding whether to adopt a Developer Certificate of Origin (`Signed-off-by`) vs. relying on Apache-2.0 Section 5 inbound = outbound (`CONTRIBUTING.md`).

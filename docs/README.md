@@ -8,6 +8,7 @@
   - [Case Manifest Specification](architecture/case-manifest.md) — Deterministic JSON manifest schema, privacy guarantees, and limitations.
   - [Dependency & Reuse Strategy](architecture/dependency-strategy.md) — Open-source component audit, license verification, and dependency policy.
   - [Provenance Conventions](architecture/provenance-conventions.md) — Dataset cards, model cards, checksums, and third-party license attribution.
+  - [Public Validation Corpus](architecture/public-validation-corpus.md) — Local de-identified public dataset stress-test harness (`CT`/`RT`/`MR`/`SEG` + multi-omic tables).
 - **Architecture Decision Records**
   - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0015`).
 - **Scientific Methods**

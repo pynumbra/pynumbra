@@ -13,7 +13,7 @@
 
 ## Overview
 
-PyNumbra provides framework-independent spatial data contracts, validated DICOM CT and DICOM-RT ingestion, spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped dataset splitting, capability-negotiated model adapters, and reproducible provenance manifests.
+PyNumbra provides framework-independent spatial data contracts, validated DICOM CT and DICOM-RT ingestion, spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped dataset splitting, capability-negotiated model adapters, 3D segmentation & cohort evaluation, target-specific attribution & controlled interventions, uncertainty/calibration diagnostics, and reproducible provenance manifests — with a roadmap extending to genomics/multi-omics, multi-axis fusion, and the optional **PyNumbra Studio** model explorer.
 
 ```{toctree}
 :maxdepth: 2
@@ -60,6 +60,7 @@ architecture/coordinate-conventions
 architecture/case-manifest
 architecture/dependency-strategy
 architecture/provenance-conventions
+architecture/public-validation-corpus
 adr/README
 ```
 

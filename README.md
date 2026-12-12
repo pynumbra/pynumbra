@@ -17,14 +17,24 @@
 
 ## Scientific Purpose & Scope
 
-PyNumbra separates framework-independent spatial data contracts, validated medical image ingestion, and reproducible provenance manifests from downstream ML frameworks and viewers. Its design philosophy emphasizes mathematical correctness, explicit coordinate conventions, failing loudly on invalid/unsupported geometry, and privacy-conscious artifact tracking.
+PyNumbra separates framework-independent spatial data contracts, validated medical image ingestion, capability-negotiated model execution, controlled scientific interventions, cohort evaluation, and reproducible provenance manifests from downstream ML frameworks and viewers. Its design philosophy emphasizes mathematical correctness, explicit coordinate conventions, failing loudly on invalid/unsupported geometry or capabilities, and privacy-conscious artifact tracking.
 
 ### Currently Implemented (`0.1.0.dev0`)
 
-- **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, `lps_to_ras_points`, `compute_dvh` / `DVHResult`, `AffineTransform`, and `resample_image` with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
-- **Artifact provenance (`pynumbra.artifacts`):** Canonical SHA-256 file and array hashing, runtime environment capture, and deterministic, identifier-free `CaseManifest` JSON export with atomic writes.
+- **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, `CaseRecord`, `SplitAssignment`, `group_split_cases`, `lps_to_ras_points`, `compute_dvh` / `DVHResult`, `AffineTransform`, and `resample_image` with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
+- **Artifact provenance (`pynumbra.artifacts`):** Canonical SHA-256 file and array hashing, runtime environment capture, deterministic identifier-free `CaseManifest` and `RunManifest` (`cache_key()`, status tracking) JSON export with atomic writes.
 - **DICOM CT, RT & Slicer interchange (`pynumbra.imaging`):** Directory series discovery (`discover_dicom_series`), physical CT loading (`load_ct_series`), DICOM-RT loaders (`load_rtdose`, `load_rtstruct`, `load_rtplan`), reusable RT alignment (`align_rt_case`, `export_for_slicer`), optional NIfTI-1 I/O (`save_nifti`, `load_nifti`, `[nifti]` extra), optional TCIA/IDC manifest download (`[tcia]` extra), and deterministic synthetic CT phantoms.
+- **Model contracts & introspection (`pynumbra.models`):** `ModelSpec`, `ModelCapability`, `PredictionBundle`, `TargetSpec`, capability negotiation (`CapabilityError`), `CallableModelAdapter`, and optional `PyTorchModelAdapter` (`[torch]` extra) with selective forward hooks and target gradients.
+- **Evaluation & scientific analysis (`pynumbra.evaluation`, `pynumbra.analysis`):** 3D segmentation metrics (Dice, Surface Dice, HD95, ASD, volume error, spatial error maps), patient-clustered bootstrap `CohortResult`, Integrated Gradients, controlled spatial occlusion with matched random controls, BALD ensemble uncertainty, ECE/Brier calibration, and AURC risk-coverage curves.
 - **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, `ct export-nifti`, `rt inspect-dose`, `rt inspect-struct`, `rt inspect-plan`, `rt dvh`, and `tcia download`.
+
+### Long-Term Scope & Planned Ecosystem (Roadmap Highlights)
+
+While radiation oncology and volumetric CT/RT represent the first implemented vertical, PyNumbra is architected to support biomedical AI research broadly (see [Roadmap](ROADMAP.md) and [Requirements](docs/architecture/requirements.md)):
+
+- **Additional Modalities & Multi-Omics (*Planned*):** Multi-parametric MRI, PET (SUV), CBCT, longitudinal/4D studies, clinical/tabular EHR variables, IBSI radiomics, **genomics & multi-omics** (transcriptomics, mutations, CNV, methylation, radiogenomics), clinical text/LLMs, and future digital pathology (WSI) and physiological time series (EEG/ECG) with first-class missing modalities.
+- **Multi-Family & Multi-Axis Models (*Planned*):** `MONAI`, `nnU-Net v2`, `scikit-learn`, `XGBoost`, survival frameworks, `Transformers`/LLMs, `ONNX`/remote callables, and multi-head / multi-omic fusion adapters.
+- **Deep Model Exploration & PyNumbra Studio (*Planned `v0.6`*):** Executed computation graph inspection (`torch.fx`/hook traces), channel diagnostics/ablations, and an optional local interactive browser workbench over the Python engine (`CaseManifest`/`RunManifest` parity, zero browser-side scientific reimplementation).
 
 ### Supported DICOM CT Subset & Explicit Exclusions
 
@@ -74,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write_manifest(manifest, Path(tmp) / "case.manifest.json")
 ```
 
-See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](examples/README.md) to run the curriculum Jupyter notebooks (`01`–`06`).
+See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](examples/README.md) to run the self-paced curriculum Jupyter notebooks (`01`–`08`).
 
 ## Architecture Overview
 
@@ -83,9 +93,12 @@ core (stdlib + numpy + errors)
   ^
 artifacts (core + stdlib + numpy)
   ^
-imaging (core + artifacts + pydicom)
-  ^
-cli (argparse presentation layer)
+imaging (core + artifacts + pydicom)     models (core + artifacts + lazy ML)
+  |                                        ^
+  |                                      evaluation & analysis (core + artifacts + models)
+  +----------------------------------------+
+                      ^
+                cli (argparse presentation layer)
 ```
 
 `core` and `artifacts` never import `pydicom`, ML frameworks, or GUI toolkits. See [Architecture Overview](docs/architecture/overview.md), [Coordinate Conventions](docs/architecture/coordinate-conventions.md), and [ADRs](docs/adr/README.md).
@@ -110,4 +123,4 @@ PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference
 - [Security Policy](SECURITY.md)
 - [Citation Metadata](CITATION.cff)
 
-Licensed provisionally under [Apache-2.0](LICENSE) (see [IP & Institutional Boundaries](docs/project/ip-and-boundaries.md)).
+Licensed under [Apache-2.0](LICENSE) (see [IP & Institutional Boundaries](docs/project/ip-and-boundaries.md)).
