@@ -23,7 +23,10 @@ def _http_get(url: str) -> tuple[int, str, bytes]:
         with urllib.request.urlopen(url, timeout=5) as resp:
             return int(resp.status), str(resp.headers.get("Content-Type", "")), resp.read()
     except urllib.error.HTTPError as err:
-        return int(err.code), str(err.headers.get("Content-Type", "")), err.read()
+        try:
+            return int(err.code), str(err.headers.get("Content-Type", "")), err.read()
+        finally:
+            err.close()
 
 
 def test_studio_demo_session_save_and_load_roundtrip(tmp_path: Path) -> None:
