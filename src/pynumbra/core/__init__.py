@@ -15,6 +15,7 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
 from pynumbra.core.resampling import InterpolationMethod, resample_image
 from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
+from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.core.transforms import AffineTransform
 
 __all__ = [
@@ -23,11 +24,13 @@ __all__ = [
     "CaseRef",
     "CoordinateSystem",
     "DVHResult",
+    "FeatureTable",
     "Finding",
     "FindingSeverity",
     "GeometryTolerance",
     "InterpolationMethod",
     "JSONValue",
+    "MultimodalCase",
     "ProcessingStep",
     "SpatialGeometry",
     "SpatialImage",

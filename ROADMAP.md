@@ -51,11 +51,9 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 
 ### Upcoming Planned Milestones
 
-- **`v0.3` — Tabular, Radiomics, Genomics / Multi-Omics & Multi-Axis Fusion:**
-  - Framework-independent `FeatureTable` and `MultimodalCase` contracts representing clinical covariates, IBSI radiomic features, and genomic/transcriptomic/epigenetic matrices alongside spatial imaging — with **first-class missing modalities** (never silently imputing zeros for missing assays or sequences).
-  - Leakage-proof feature scaling/harmonization lineage (fit on training folds only), optional `scikit-learn`, `XGBoost`, `PyRadiomics`, and `SHAP` adapters.
-  - Classification (`AUROC`, `AUPRC`, threshold-locked sensitivity/specificity/PPV/NPV) and survival evaluation (`C-index`, time-dependent AUC, IPCW Brier, competing risks).
-  - Multi-head joint task contracts (e.g., lesion segmentation + diagnostic classification) and systematic modality/omic ablation workflows (clinical-only vs. imaging-only vs. omic-only vs. fused).
+- **`v0.3` — Tabular, Radiomics, Genomics / Multi-Omics & Multi-Axis Fusion (Core Implemented on `main`; Optional Adapters Next):**
+  - **Implemented:** Framework-independent `FeatureTable` and `MultimodalCase` contracts representing clinical covariates, radiomic features, and genomic/transcriptomic matrices alongside spatial imaging — with **first-class missing modalities** (`NaN`/absent rather than silent zeros) and training-index-only leakage-free standardization; analytical binary classification (`evaluate_classification`: tie-aware AUROC, AUPRC, confusion/operating-point metrics), right-censored survival evaluation (`evaluate_survival`: Harrell's C-index & Graf IPCW Brier score), controlled `run_modality_ablation`, ADR-0016, and **Notebook 09**.
+  - **Remaining:** Optional lazy `scikit-learn`, `XGBoost`, `PyRadiomics`, and `SHAP` adapters, multi-head joint segmentation + classification task wrappers, and IBSI feature-stability benchmarks.
 - **`v0.4` — Radiotherapy Dose Prediction & Longitudinal / Adaptive Analytics:**
   - Spatial dose prediction contracts, region-of-interest error metrics (MAE, `Dmean`, `D95`, DVH comparisons) explicitly separated from clinical deliverability claims.
   - Multi-timepoint longitudinal case graphs, inter-scan registration QC, and longitudinal anatomical/dose change tracking.

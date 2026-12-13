@@ -11,6 +11,8 @@ from pynumbra.analysis import (
     CalibrationResult,
     EnsembleUncertainty,
     IntegratedGradientsPlugin,
+    ModalityAblationEntry,
+    ModalityAblationResult,
     OcclusionInterventionPlugin,
     RiskCoverageResult,
     calibration_metrics,
@@ -18,6 +20,7 @@ from pynumbra.analysis import (
     integrated_gradients,
     predictive_entropy,
     risk_coverage_curve,
+    run_modality_ablation,
     run_occlusion_intervention,
 )
 from pynumbra.artifacts.environment import package_version
@@ -29,15 +32,20 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import SpatialImage
 from pynumbra.core.resampling import resample_image
 from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
+from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.core.transforms import AffineTransform
 from pynumbra.evaluation import (
     CaseMetricRecord,
+    ClassificationMetrics,
     CohortResult,
     MetricSummary,
     SegmentationMetrics,
+    SurvivalMetrics,
     aggregate_cohort_metrics,
     build_error_map,
+    evaluate_classification,
     evaluate_segmentation,
+    evaluate_survival,
 )
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
@@ -81,18 +89,23 @@ __all__ = [
     "CaseMetricRecord",
     "CaseRecord",
     "CaseRef",
+    "ClassificationMetrics",
     "CohortResult",
     "DVHResult",
     "EnsembleUncertainty",
+    "FeatureTable",
     "GeometryTolerance",
     "GradientResult",
     "InspectionResult",
     "IntegratedGradientsPlugin",
     "MetricSummary",
+    "ModalityAblationEntry",
+    "ModalityAblationResult",
     "ModelAdapter",
     "ModelCapability",
     "ModelSpec",
     "ModelTask",
+    "MultimodalCase",
     "OcclusionInterventionPlugin",
     "PredictionBundle",
     "PyTorchModelAdapter",
@@ -105,6 +118,7 @@ __all__ = [
     "SpatialGeometry",
     "SpatialImage",
     "SplitAssignment",
+    "SurvivalMetrics",
     "TargetSpec",
     "TciaDownloadResult",
     "__version__",
@@ -119,7 +133,9 @@ __all__ = [
     "download_tcia_manifest",
     "ensemble_uncertainty",
     "errors",
+    "evaluate_classification",
     "evaluate_segmentation",
+    "evaluate_survival",
     "export_for_slicer",
     "group_split_cases",
     "integrated_gradients",
@@ -131,6 +147,7 @@ __all__ = [
     "predictive_entropy",
     "resample_image",
     "risk_coverage_curve",
+    "run_modality_ablation",
     "run_occlusion_intervention",
     "save_nifti",
     "write_manifest",

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fetch and stress-test an eclectic local public validation corpus.
+"""Fetch and stress-test an eclectic local public validation corpus across all PyNumbra layers.
 
 All downloaded datasets are stored under gitignored ``data/public_validation/``
 and are never committed to the repository.
@@ -12,23 +12,51 @@ Run from the repository root::
 from __future__ import annotations
 
 import argparse
+import importlib
 import io
 import json
 import shutil
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from pynumbra import (
+    CaseMetricRecord,
+    CaseRecord,
     CaseRef,
+    FeatureTable,
+    ModelTask,
+    MultimodalCase,
+    PyTorchModelAdapter,
+    SpatialGeometry,
+    SpatialImage,
+    TargetSpec,
+    aggregate_cohort_metrics,
     align_rt_case,
     build_case_manifest,
+    build_error_map,
+    build_run_manifest,
+    calibration_metrics,
     discover_dicom_series,
+    ensemble_uncertainty,
+    evaluate_classification,
+    evaluate_segmentation,
+    evaluate_survival,
+    export_for_slicer,
+    group_split_cases,
+    integrated_gradients,
     load_ct_series,
+    load_nifti,
     load_rtdose,
     load_rtplan,
     load_rtstruct,
+    risk_coverage_curve,
+    run_modality_ablation,
+    run_occlusion_intervention,
 )
 from pynumbra.errors import PyNumbraError
 
@@ -93,6 +121,15 @@ def _extract_referenced_series_uids(rtstruct_path: Path) -> set[str]:
 
 def _fetch_pancreatic_rt_case(base_dir: Path, *, force: bool) -> Path:
     case_dir = base_dir / "tcia_pancreatic_ct_rt"
+    required = ("CT", "RTSTRUCT", "RTDOSE")
+    if (
+        not force
+        and case_dir.exists()
+        and all(any((case_dir / m).glob("*.dcm")) for m in required if (case_dir / m).exists())
+        and all((case_dir / m).exists() for m in required)
+    ):
+        return case_dir
+
     series = _http_get_json(f"{_NBIA_BASE}/getSeries?Collection=Pancreatic-CT-CBCT-SEG")
     by_study: dict[str, list[dict[str, Any]]] = {}
     for s in series:
@@ -127,6 +164,14 @@ def _fetch_pancreatic_rt_case(base_dir: Path, *, force: bool) -> Path:
 
 def _fetch_vestibular_schwannoma_case(base_dir: Path, *, force: bool) -> Path:
     case_dir = base_dir / "tcia_vestibular_mr_rt"
+    required = ("MR", "RTSTRUCT", "RTDOSE", "RTPLAN")
+    if (
+        not force
+        and case_dir.exists()
+        and all((case_dir / m).exists() and any((case_dir / m).glob("*.dcm")) for m in required)
+    ):
+        return case_dir
+
     series = _http_get_json(f"{_NBIA_BASE}/getSeries?Collection=Vestibular-Schwannoma-SEG")
     by_study: dict[str, list[dict[str, Any]]] = {}
     for s in series:
@@ -148,7 +193,7 @@ def _fetch_vestibular_schwannoma_case(base_dir: Path, *, force: bool) -> Path:
     if best_items is None:
         raise RuntimeError("No matching MR+RT study found in Vestibular-Schwannoma-SEG.")
 
-    for mod in ("MR", "RTSTRUCT", "RTDOSE", "RTPLAN"):
+    for mod in required:
         chosen = min(
             [x for x in best_items if x.get("Modality") == mod],
             key=lambda x: int(x.get("FileSize", 0)),
@@ -159,6 +204,14 @@ def _fetch_vestibular_schwannoma_case(base_dir: Path, *, force: bool) -> Path:
 
 def _fetch_nsclc_seg_case(base_dir: Path, *, force: bool) -> Path:
     case_dir = base_dir / "tcia_nsclc_ct_seg"
+    required = ("CT", "RTSTRUCT", "SEG")
+    if (
+        not force
+        and case_dir.exists()
+        and all((case_dir / m).exists() and any((case_dir / m).glob("*.dcm")) for m in required)
+    ):
+        return case_dir
+
     series = _http_get_json(f"{_NBIA_BASE}/getSeries?Collection=NSCLC-Radiomics")
     by_study: dict[str, list[dict[str, Any]]] = {}
     for s in series:
@@ -180,7 +233,7 @@ def _fetch_nsclc_seg_case(base_dir: Path, *, force: bool) -> Path:
     if best_items is None:
         raise RuntimeError("No matching CT+RTSTRUCT+SEG study found in NSCLC-Radiomics.")
 
-    for mod in ("CT", "RTSTRUCT", "SEG"):
+    for mod in required:
         chosen = min(
             [x for x in best_items if x.get("Modality") == mod],
             key=lambda x: int(x.get("FileSize", 0)),
@@ -194,17 +247,25 @@ def _fetch_cbioportal_multiomics(base_dir: Path, *, force: bool) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     bundle_path = out_dir / "hnsc_tcga_sample.json"
     if bundle_path.exists() and not force:
-        return bundle_path
+        existing = json.loads(bundle_path.read_text(encoding="utf-8"))
+        if int(existing.get("n_patients", 0)) >= 100:
+            return bundle_path
 
-    patients = _http_get_json(f"{_CBIOPORTAL_BASE}/studies/hnsc_tcga/patients?pageSize=60")
-    patient_id_set = {str(p["patientId"]) for p in patients}
-    samples = _http_get_json(f"{_CBIOPORTAL_BASE}/studies/hnsc_tcga/samples?pageSize=120")
-    sample_ids = [str(s["sampleId"]) for s in samples if str(s["patientId"]) in patient_id_set]
+    patients = _http_get_json(f"{_CBIOPORTAL_BASE}/studies/hnsc_tcga/patients?pageSize=120")
+    patient_ids = [str(p["patientId"]) for p in patients]
+    patient_id_set = set(patient_ids)
+    samples = _http_get_json(f"{_CBIOPORTAL_BASE}/studies/hnsc_tcga/samples?pageSize=250")
+    sample_by_patient: dict[str, str] = {}
+    for row in samples:
+        pid = str(row["patientId"])
+        if pid in patient_id_set and pid not in sample_by_patient:
+            sample_by_patient[pid] = str(row["sampleId"])
+    sample_ids = [sample_by_patient[pid] for pid in patient_ids if pid in sample_by_patient]
 
-    all_clinical = _http_get_json(
-        f"{_CBIOPORTAL_BASE}/studies/hnsc_tcga/clinical-data?clinicalDataType=PATIENT&pageSize=2000"
+    clinical = _http_post_json(
+        f"{_CBIOPORTAL_BASE}/studies/hnsc_tcga/clinical-data/fetch?clinicalDataType=PATIENT",
+        {"ids": patient_ids},
     )
-    clinical = [row for row in all_clinical if str(row.get("patientId")) in patient_id_set]
     # TP53 (7157), PIK3CA (5290), CDKN2A (1029), NOTCH1 (4851), EGFR (1956), CD274 (29126)
     entrez_genes = [7157, 5290, 1029, 4851, 1956, 29126]
     mutations = _http_post_json(
@@ -221,7 +282,9 @@ def _fetch_cbioportal_multiomics(base_dir: Path, *, force: bool) -> Path:
 
     payload = {
         "study_id": "hnsc_tcga",
-        "n_patients": len(patient_id_set),
+        "patient_ids": patient_ids,
+        "sample_by_patient": sample_by_patient,
+        "n_patients": len(patient_ids),
         "n_samples": len(sample_ids),
         "clinical": clinical,
         "mutations": mutations,
@@ -235,7 +298,13 @@ def _check_manifest_privacy(manifest_json: str) -> list[str]:
     return [term for term in _FORBIDDEN_MANIFEST_TERMS if term in manifest_json]
 
 
-def _validate_imaging_case(name: str, case_dir: Path, *, expect_ct_error: bool = False) -> None:
+def _validate_imaging_case(
+    name: str,
+    case_dir: Path,
+    *,
+    expect_ct_error: bool = False,
+    verify_nifti_roundtrip: bool = False,
+) -> tuple[Any, Any]:
     print(f"\n=== Validating {name} ===")
     disc = discover_dicom_series(case_dir, recursive=True)
     mods = [
@@ -300,6 +369,7 @@ def _validate_imaging_case(name: str, case_dir: Path, *, expect_ct_error: bool =
         except PyNumbraError as exc:
             print(f"  [RTPLAN ERROR] {type(exc).__name__}: {exc}")
 
+    aligned = None
     if ct_obj is not None and (rtstruct_obj is not None or rtdose_obj is not None):
         candidate_rois = (
             [s.name for s in rtstruct_obj.structures if s.contours][:5]
@@ -324,46 +394,351 @@ def _validate_imaging_case(name: str, case_dir: Path, *, expect_ct_error: bool =
                 )
         except PyNumbraError as exc:
             print(f"  [ALIGN RT ERROR] {type(exc).__name__}: {exc}")
-            if rtstruct_obj is not None and rtdose_obj is not None:
-                # Probe individual ROIs so one edge-case contour does not hide valid ROIs.
-                for roi_name in candidate_rois:
-                    try:
-                        aligned_one = align_rt_case(
-                            ct_obj, rtstruct=rtstruct_obj, rtdose=rtdose_obj, rois=[roi_name]
-                        )
-                        for r_name, dvh in aligned_one.dvhs.items():
-                            print(
-                                f"    DVH {r_name}: vol={dvh.volume_cc:.2f}cc "
-                                f"mean={dvh.mean_gy:.2f}Gy D95={dvh.d95_gy:.2f}Gy"
-                            )
-                    except PyNumbraError as roi_exc:
-                        print(f"    [ROI {roi_name}] {type(roi_exc).__name__}: {roi_exc}")
+
+    if verify_nifti_roundtrip and aligned is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = export_for_slicer(aligned, tmp, case=CaseRef(case_id=name))
+            ct_rt = load_nifti(bundle["ct"], intensity_unit="HU")
+            ct_max_diff = float(np.max(np.abs(ct_rt.array - aligned.ct.image.array)))
+            affine_diff = float(
+                np.max(np.abs(ct_rt.geometry.affine - aligned.ct.image.geometry.affine))
+            )
+            print(
+                f"  Slicer/NIfTI roundtrip: files={len(bundle)} "
+                f"ct_max_diff={ct_max_diff:.2e} affine_max_diff={affine_diff:.2e}"
+            )
+    return ct_obj, aligned
+
+
+def _validate_pytorch_eval_and_analysis_on_real_ct(aligned: Any) -> None:
+    print("\n=== Validating PyTorch, Segmentation, Attribution, Uncertainty & RunManifest ===")
+    torch = importlib.import_module("torch")
+    nn = importlib.import_module("torch.nn")
+
+    nonempty = [(k, v) for k, v in aligned.masks.items() if int(np.count_nonzero(v.array)) > 0]
+    if not nonempty:
+        print("  Skipped: no non-empty masks available.")
+        return
+
+    roi_name, full_mask = nonempty[-1]
+    coords = np.argwhere(full_mask.array)
+    center = np.round(np.mean(coords, axis=0)).astype(int)
+    full_shape = aligned.ct.image.geometry.shape
+    patch_shape = (16, 64, 64)
+    slices: list[slice] = []
+    for axis in range(3):
+        half = patch_shape[axis] // 2
+        start = max(0, min(int(center[axis]) - half, full_shape[axis] - patch_shape[axis]))
+        slices.append(slice(start, start + patch_shape[axis]))
+
+    ct_crop = aligned.ct.image.array[slices[0], slices[1], slices[2]].astype(np.float32)
+    ref_crop = full_mask.array[slices[0], slices[1], slices[2]].astype(np.bool_)
+
+    # Shift patch origin accurately to preserve real physical LPS geometry
+    orig_aff = aligned.ct.image.geometry.affine
+    offset_idx = np.array(
+        [slices[0].start, slices[1].start, slices[2].start, 1.0], dtype=np.float64
+    )
+    patch_aff = orig_aff.copy()
+    patch_aff[:3, 3] = (orig_aff @ offset_idx)[:3]
+    patch_geom = SpatialGeometry(shape=patch_shape, affine=patch_aff)
+    patch_img = SpatialImage(array=ct_crop, geometry=patch_geom, intensity_unit="HU")
+    ref_img = SpatialImage(array=ref_crop, geometry=patch_geom, intensity_unit="mask")
+
+    class _SimpleSegNet(nn.Module):  # type: ignore[misc]
+        def __init__(self, bias_fg: float = -0.2) -> None:
+            super().__init__()
+            self.conv = nn.Conv3d(1, 2, kernel_size=3, padding=1)
+            with torch.no_grad():
+                self.conv.weight.zero_()
+                self.conv.weight[0, 0, 1, 1, 1] = -0.004
+                self.conv.weight[1, 0, 1, 1, 1] = 0.004
+                self.conv.bias.copy_(torch.tensor([0.0, bias_fg], dtype=torch.float32))
+
+        def forward(self, x: Any) -> Any:
+            return self.conv(x)
+
+    torch.manual_seed(0)
+    adapter = PyTorchModelAdapter(
+        _SimpleSegNet(),
+        name="real-ct-seg-probe",
+        task=ModelTask.SEGMENTATION,
+        class_names=("bg", "fg"),
+        apply_softmax=True,
+    )
+    insp = adapter.inspect(
+        patch_img, layers=("conv",), retain_arrays=True, max_retained_bytes=2_000_000
+    )
+    probs = insp.prediction.probabilities["output"]
+    pred_mask = SpatialImage(array=(probs[0, 1] >= 0.5), geometry=patch_geom, intensity_unit="mask")
+    seg_metrics = evaluate_segmentation(pred_mask, ref_img, structure_name=roi_name)
+    err_map = build_error_map(pred_mask, ref_img)
+
+    fg_roi_target = TargetSpec(
+        output_name="output",
+        source="logits",
+        class_index=1,
+        reduction="mean",
+        roi_mask=ref_crop,
+        roi_source="ground_truth",
+    )
+    ig_res = integrated_gradients(adapter, patch_img, fg_roi_target, steps=8)
+
+    occ_mask = np.zeros(patch_shape, dtype=np.bool_)
+    occ_mask[6:10, 28:36, 28:36] = True
+    occ_res = run_occlusion_intervention(
+        adapter,
+        patch_img,
+        fg_roi_target,
+        occlusion_mask=occ_mask,
+        fill_value=-1000.0,
+        matched_random_controls=2,
+    )
+
+    member2 = PyTorchModelAdapter(
+        _SimpleSegNet(bias_fg=0.2),
+        name="real-ct-seg-probe-m2",
+        task=ModelTask.SEGMENTATION,
+        class_names=("bg", "fg"),
+        apply_softmax=True,
+    )
+    probs2 = member2.predict(patch_img).probabilities["output"]
+    unc = ensemble_uncertainty([probs, probs2], class_axis=1)
+    flat_p = unc.mean_probabilities[0, 1].ravel()
+    flat_y = ref_crop.ravel().astype(np.int64)
+    cal = calibration_metrics(flat_p, flat_y, n_bins=10)
+    rc = risk_coverage_curve(unc.mutual_information[0].ravel(), (flat_p >= 0.5) != (flat_y == 1))
+
+    run_m = build_run_manifest(
+        run_id="real-nsclc-probe",
+        workflow="pynumbra.public_validation",
+        status="completed",
+        model=adapter.spec.to_dict(),
+        seed=0,
+        input_digests={"ct_patch": aligned.ct.source_files_sha256},
+        outputs={"dice": seg_metrics.dice, "ece": cal.expected_calibration_error},
+    )
+    print(
+        f"  ROI={roi_name} patch={patch_shape} Dice={seg_metrics.dice:.3f} "
+        f"SurfDice={seg_metrics.surface_dice:.3f} TP={int(np.count_nonzero(err_map.array == 1))}"
+    )
+    ig_conv_delta = ig_res.metrics["convergence_delta"]
+    print(
+        f"  Hook layer={insp.activations[0].layer_name} IG conv_delta={ig_conv_delta:.2e} "
+        f"Occ delta={occ_res.metrics['target_delta']:.3f}"
+    )
+    print(
+        f"  BALD max_MI={float(unc.mutual_information.max()):.4f} "
+        f"ECE={cal.expected_calibration_error:.4f} AURC={rc.aurc:.4f} "
+        f"cache_key={run_m.cache_key()[:12]}"
+    )
 
 
 def _validate_cbioportal_multiomics(bundle_path: Path) -> None:
-    print("\n=== Validating cBioPortal hnsc_tcga Multi-Omics Sample ===")
+    print("\n=== Validating cBioPortal hnsc_tcga Multi-Omics, Survival & Ablation ===")
     data = json.loads(bundle_path.read_text(encoding="utf-8"))
-    clinical = data["clinical"]
-    mutations = data["mutations"]
-    mrna = data["mrna_zscores"]
+    patient_ids: list[str] = list(data["patient_ids"])
 
-    attrs: dict[str, int] = {}
-    for row in clinical:
-        attrs[row["clinicalAttributeId"]] = attrs.get(row["clinicalAttributeId"], 0) + 1
-    gene_muts: dict[str, int] = {}
-    for row in mutations:
-        sym = row.get("gene", {}).get("hugoGeneSymbol", str(row.get("entrezGeneId")))
-        gene_muts[sym] = gene_muts.get(sym, 0) + 1
-    mrna_vals = [float(r["value"]) for r in mrna if r.get("value") is not None]
+    clin_map: dict[str, dict[str, str]] = {pid: {} for pid in patient_ids}
+    for row in data["clinical"]:
+        pid = str(row["patientId"])
+        if pid in clin_map:
+            clin_map[pid][str(row["clinicalAttributeId"])] = str(row["value"])
+
+    mut_counts: dict[str, dict[str, int]] = {pid: {} for pid in patient_ids}
+    for row in data["mutations"]:
+        pid = str(row["patientId"])
+        gene = str(row.get("gene", {}).get("hugoGeneSymbol", row.get("entrezGeneId")))
+        if pid in mut_counts:
+            mut_counts[pid][gene] = mut_counts[pid].get(gene, 0) + 1
+
+    entrez_to_sym = {
+        7157: "TP53",
+        5290: "PIK3CA",
+        1029: "CDKN2A",
+        4851: "NOTCH1",
+        1956: "EGFR",
+        29126: "CD274",
+    }
+    rna_map: dict[str, dict[str, float]] = {pid: {} for pid in patient_ids}
+    for row in data["mrna_zscores"]:
+        pid = str(row["patientId"])
+        sym = entrez_to_sym.get(int(row["entrezGeneId"]))
+        val = row.get("value")
+        if pid in rna_map and sym is not None and val is not None:
+            rna_map[pid][sym] = float(val)
+
+    # Keep patients with valid follow-up time > 0 and binary vital status
+    cohort_pids: list[str] = []
+    os_months: list[float] = []
+    os_events: list[int] = []
+    for pid in patient_ids:
+        cm = clin_map[pid]
+        raw_t = cm.get("OS_MONTHS")
+        raw_e = cm.get("OS_STATUS")
+        if not raw_t or not raw_e or raw_t in {"NA", "[Not Available]"}:
+            continue
+        t_val = float(raw_t)
+        if t_val <= 0.0:
+            continue
+        ev = 1 if raw_e.startswith("1:") else 0
+        cohort_pids.append(pid)
+        os_months.append(t_val)
+        os_events.append(ev)
+
+    sample_ids = tuple(f"HNSC_{i:03d}" for i in range(len(cohort_pids)))
+    anon_pids = tuple(f"PAT_{i:03d}" for i in range(len(cohort_pids)))
+
+    def _flt(val: str | None) -> float:
+        if val is None or val in {"NA", "[Not Available]", "[Discrepancy]"}:
+            return float("nan")
+        try:
+            return float(val)
+        except ValueError:
+            return float("nan")
+
+    clin_arr = np.array(
+        [
+            [
+                _flt(clin_map[pid].get("AGE")),
+                1.0
+                if clin_map[pid].get("SEX") == "Male"
+                else (0.0 if clin_map[pid].get("SEX") == "Female" else float("nan")),
+                _flt(clin_map[pid].get("DFS_MONTHS")),
+            ]
+            for pid in cohort_pids
+        ],
+        dtype=np.float64,
+    )
+    mut_genes = ("TP53", "CDKN2A", "PIK3CA", "NOTCH1")
+    mut_arr = np.array(
+        [[1.0 if mut_counts[pid].get(g, 0) > 0 else 0.0 for g in mut_genes] for pid in cohort_pids],
+        dtype=np.float64,
+    )
+    rna_genes = ("EGFR", "CD274", "TP53", "CDKN2A")
+    rna_arr = np.array(
+        [[rna_map[pid].get(g, float("nan")) for g in rna_genes] for pid in cohort_pids],
+        dtype=np.float64,
+    )
+
+    clin_tbl = FeatureTable(
+        "clinical", sample_ids, anon_pids, ("age", "is_male", "dfs_months"), clin_arr
+    )
+    mut_tbl = FeatureTable("mutations", sample_ids, anon_pids, mut_genes, mut_arr)
+    rna_tbl = FeatureTable("transcriptomics", sample_ids, anon_pids, rna_genes, rna_arr)
+
+    records = [
+        CaseRecord(case_id=sid, patient_id=pid, label=int(ev))
+        for sid, pid, ev in zip(sample_ids, anon_pids, os_events, strict=True)
+    ]
+    split = group_split_cases(
+        records, train_fraction=0.6, val_fraction=0.2, test_fraction=0.2, seed=42
+    )
+    train_ids = {rec.case_id for rec in split.train}
+    test_ids = {rec.case_id for rec in split.test}
+    train_idx = [i for i, sid in enumerate(sample_ids) if sid in train_ids]
+    test_idx = [i for i, sid in enumerate(sample_ids) if sid in test_ids]
+
+    clin_std, _, _ = clin_tbl.standardize(fit_indices=train_idx)
+    rna_std, _, _ = rna_tbl.standardize(fit_indices=train_idx)
+
+    # Fit pure-NumPy ridge prognostic regressor on training cohort (NaN -> 0 after std)
+    x_all = np.column_stack(
+        [
+            np.nan_to_num(clin_std.values, nan=0.0),
+            mut_tbl.values,
+            np.nan_to_num(rna_std.values, nan=0.0),
+        ]
+    )
+    x_tr = x_all[train_idx]
+    y_tr = np.array([1.0 if os_events[i] == 1 and os_months[i] <= 24.0 else 0.0 for i in train_idx])
+    w = np.linalg.solve(
+        x_tr.T @ x_tr + 10.0 * np.eye(x_all.shape[1]), x_tr.T @ (y_tr - y_tr.mean())
+    )
+    risk_scores = x_all @ w
+
+    t_te = np.array([os_months[i] for i in test_idx], dtype=np.float64)
+    e_te = np.array([os_events[i] for i in test_idx], dtype=np.int64)
+    r_te = risk_scores[test_idx]
+    s12_te = 1.0 / (1.0 + np.exp(r_te - 0.5))
+    s24_te = 1.0 / (1.0 + np.exp(r_te))
+
+    surv = evaluate_survival(
+        t_te, e_te, r_te, survival_probs_by_horizon={12.0: s12_te, 24.0: s24_te}
+    )
+    known_24 = ((t_te <= 24.0) & (e_te == 1)) | (t_te > 24.0)
+    y_24 = ((t_te[known_24] <= 24.0) & (e_te[known_24] == 1)).astype(np.int64)
+    clf = evaluate_classification(y_24, 1.0 - s24_te[known_24], threshold=0.5)
+
+    # Cohort aggregation across clinical subgroups (present vs missing RNA)
+    cohort_recs = [
+        CaseMetricRecord(
+            case_ref=CaseRef(case_id=sample_ids[i]),
+            patient_id=anon_pids[i],
+            metrics={"risk_score": float(risk_scores[i])},
+            subgroup="has_rna" if rna_map.get(pid) else "missing_rna",
+        )
+        for i, pid in enumerate(cohort_pids)
+    ]
+    cohort_res = aggregate_cohort_metrics(cohort_recs, n_bootstrap=200, seed=42)
+
+    # Demonstrate MultimodalCase & ablation on one real patient with missing RNA and one with RNA
+    idx_with_rna = next(i for i, pid in enumerate(cohort_pids) if rna_map[pid])
+    idx_no_rna = next((i for i, pid in enumerate(cohort_pids) if not rna_map[pid]), idx_with_rna)
+
+    def _make_case(idx: int) -> MultimodalCase:
+        sid = sample_ids[idx]
+        tables: dict[str, FeatureTable] = {
+            "clinical": clin_std.subset_samples((sid,)),
+            "mutations": mut_tbl.subset_samples((sid,)),
+        }
+        if rna_map[cohort_pids[idx]]:
+            tables["transcriptomics"] = rna_std.subset_samples((sid,))
+        return MultimodalCase(
+            case=CaseRef(case_id=sid),
+            expected_modalities=("clinical", "mutations", "transcriptomics"),
+            tables=tables,
+        )
+
+    def _fusion_predict(mc: MultimodalCase) -> float:
+        score = 0.0
+        if mc.has_modality("clinical"):
+            score += float(np.nan_to_num(mc.tables["clinical"].values[0], nan=0.0) @ w[:3])
+        if mc.has_modality("mutations"):
+            score += float(mc.tables["mutations"].values[0] @ w[3:7])
+        if mc.has_modality("transcriptomics"):
+            score += float(np.nan_to_num(mc.tables["transcriptomics"].values[0], nan=0.0) @ w[7:])
+        return score
+
+    ab_full = run_modality_ablation(_make_case(idx_with_rna), _fusion_predict)
+    ab_miss = run_modality_ablation(_make_case(idx_no_rna), _fusion_predict)
 
     print(
-        f"Study={data['study_id']} patients={data['n_patients']} samples={data['n_samples']} "
-        f"clinical_attrs={len(attrs)} mutations={len(mutations)} mrna_rows={len(mrna)}"
+        f"Study={data['study_id']} usable_patients={len(cohort_pids)}/{data['n_patients']} "
+        f"(split train={len(train_idx)} test={len(test_idx)}) events={sum(os_events)}"
     )
-    print(f"  Top clinical attrs populated: {sorted(attrs.items(), key=lambda kv: -kv[1])[:5]}")
-    print(f"  Mutation counts (6-gene panel): {gene_muts}")
-    if mrna_vals:
-        print(f"  mRNA Z-score min={min(mrna_vals):.2f} max={max(mrna_vals):.2f}")
+    print(f"  Clinical missingness={clin_tbl.missing_fraction_by_feature()}")
+    print(f"  RNA missingness={rna_tbl.missing_fraction_by_feature()}")
+    print(
+        f"  Held-out Survival C-index={surv.c_index} comparable={surv.n_comparable_pairs} "
+        f"IPCW_Brier@12m={surv.ipcw_brier_by_horizon.get(12.0)} "
+        f"@24m={surv.ipcw_brier_by_horizon.get(24.0)}"
+    )
+    print(f"  Held-out 24m Binary (n={clf.n_samples}) AUROC={clf.auroc} AUPRC={clf.auprc}")
+    print(
+        f"  Cohort risk_score mean={cohort_res.overall['risk_score'].mean:.4f} "
+        f"subgroups={sorted(cohort_res.by_subgroup.keys())}"
+    )
+    ab_full_summary = [
+        (e.modality, e.status, round(e.delta, 4) if e.delta is not None else None)
+        for e in ab_full.entries
+    ]
+    ab_miss_summary = [
+        (e.modality, e.status, round(e.delta, 4) if e.delta is not None else None)
+        for e in ab_miss.entries
+    ]
+    print(f"  Ablation (full patient): {ab_full_summary}")
+    print(f"  Ablation (missing RNA patient): {ab_miss_summary}")
 
 
 def main() -> int:
@@ -384,9 +759,11 @@ def main() -> int:
     nsclc_dir = _fetch_nsclc_seg_case(corpus_dir, force=args.force)
     cbio_path = _fetch_cbioportal_multiomics(corpus_dir, force=args.force)
 
-    _validate_imaging_case("pancreatic_ct_rt", pancreatic_dir)
+    _validate_imaging_case("pancreatic_ct_rt", pancreatic_dir, verify_nifti_roundtrip=True)
     _validate_imaging_case("vestibular_mr_rt", vestibular_dir, expect_ct_error=True)
-    _validate_imaging_case("nsclc_ct_seg", nsclc_dir)
+    _, nsclc_aligned = _validate_imaging_case("nsclc_ct_seg", nsclc_dir)
+    if nsclc_aligned is not None:
+        _validate_pytorch_eval_and_analysis_on_real_ct(nsclc_aligned)
     _validate_cbioportal_multiomics(cbio_path)
     return 0
 

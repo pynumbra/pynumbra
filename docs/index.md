@@ -35,6 +35,7 @@ _generated/notebooks/05_model_contracts_splits_and_pytorch
 _generated/notebooks/06_unet3d_activation_capture
 _generated/notebooks/07_segmentation_metrics_and_cohort_evaluation
 _generated/notebooks/08_attribution_interventions_and_uncertainty
+_generated/notebooks/09_multiomics_classification_and_survival
 ```
 
 ```{toctree}
@@ -48,6 +49,7 @@ methods/spatial-resampling-and-nifti
 methods/model-contracts-and-introspection
 methods/segmentation-metrics-and-cohort-evaluation
 methods/attribution-interventions-and-uncertainty
+methods/multiomics-classification-and-survival
 ```
 
 ```{toctree}
