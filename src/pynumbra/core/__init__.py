@@ -23,14 +23,26 @@ from pynumbra.core.longitudinal import (
 from pynumbra.core.resampling import InterpolationMethod, resample_image
 from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
+from pynumbra.core.text import (
+    ClaimValue,
+    ClinicalDocument,
+    EvidenceSpan,
+    ExtractedClaim,
+    ExtractionRecord,
+)
 from pynumbra.core.transforms import AffineTransform
 
 __all__ = [
     "AffineTransform",
     "CaseRecord",
     "CaseRef",
+    "ClaimValue",
+    "ClinicalDocument",
     "CoordinateSystem",
     "DVHResult",
+    "EvidenceSpan",
+    "ExtractedClaim",
+    "ExtractionRecord",
     "FeatureTable",
     "Finding",
     "FindingSeverity",

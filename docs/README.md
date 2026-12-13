@@ -10,7 +10,7 @@
   - [Provenance Conventions](architecture/provenance-conventions.md) — Dataset cards, model cards, checksums, and third-party license attribution.
   - [Public Validation Corpus](architecture/public-validation-corpus.md) — Local de-identified public dataset stress-test harness (`CT`/`RT`/`MR`/`SEG` + multi-omic tables).
 - **Architecture Decision Records**
-  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0018`).
+  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0019`).
 - **Scientific Methods**
   - [Method Documentation Conventions](methods/README.md) — Standards and template for documenting scientific methods.
   - [DICOM CT Series Loading](methods/dicom-ct-series-loading.md) — Supported subset, algorithm, tolerances, rejection rules, and validation evidence.
@@ -21,8 +21,9 @@
   - [Attribution, Interventions & Uncertainty](methods/attribution-interventions-and-uncertainty.md) — Integrated Gradients, controlled occlusion, BALD uncertainty, calibration, and risk-coverage.
   - [Multi-Omic Contracts, Classification & Survival](methods/multiomics-classification-and-survival.md) — Leakage-free `FeatureTable`, `MultimodalCase`, AUROC/AUPRC, Harrell's C, Graf IPCW Brier, and modality ablation.
   - [Dose Prediction & Longitudinal Registration QC](methods/dose-prediction-and-longitudinal-qc.md) — Grid-locked dose error maps, DVH endpoint errors, deformation Jacobian folding checks, and QC-gated longitudinal change analysis.
+  - [Clinical NLP, Representation & Failure Discovery](methods/clinical-nlp-representation-and-failure-discovery.md) — Evidence-span provenance auditing, freeze-fitted reference PCA, debiased CKA, bootstrap ARI failure discovery, and external multi-site validation.
 - **Examples & Interactive Curriculum Notebooks**
-  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Self-paced Jupyter notebooks (`01`–`11`), standalone script, and execution instructions.
+  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Self-paced Jupyter notebooks (`01`–`12`), standalone script, and execution instructions.
 - **Project Governance & Release**
   - [IP & Institutional Boundaries](project/ip-and-boundaries.md) — Separation of public core from institutional assets and pending legal reviews.
   - [Private Records Checklist](project/private-records-checklist.md) — Private provenance records for maintainer upkeep.

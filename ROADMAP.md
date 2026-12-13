@@ -27,7 +27,7 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 | **Longitudinal / 4D Imaging** | **Planned** | Explicitly ordered multi-timepoint `CaseRef` graphs, registration QA before voxel deltas |
 | **Clinical Tabular & Radiomics (IBSI)** | **Planned (`v0.3`)** | Typed `FeatureTable` with training-only fit lineage and preprocessing leakage checks |
 | **Genomics & Multi-Omics** | **Planned (`v0.3`)** | Transcriptomics, somatic mutations, copy-number alterations, methylation, radiogenomics, multi-axis fusion |
-| **Clinical Text & Structured EHR** | **Planned (`v0.5`)** | Evidence-span grounded extraction, ontology mapping, retrieval provenance |
+| **Clinical Text & Structured EHR** | **Implemented (`v0.5` Core)** | Evidence-span grounded extraction (`ClinicalDocument`, `EvidenceSpan`, `evaluate_structured_extraction`) without assuming unverified rationales prove reasoning |
 | **Digital Pathology (WSI) & Physiological Time Series (EEG/ECG)** | **Future Extension** | Coordinate/time-axis adapters plugged into `core/` contracts without assuming 3D volumes |
 
 ### Model Families & Tasks
@@ -57,9 +57,9 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 - **`v0.4` — Radiotherapy Dose Prediction & Longitudinal / Adaptive Analytics (Core Implemented on `main`; Public Benchmarks Next):**
   - **Implemented:** Spatial dose difference maps (`build_dose_difference_map`), ROI DVH & voxelwise error contracts (`evaluate_dose_prediction`, explicit `deliverability_not_inferred` caveat), pseudonymous `TimepointRecord` & `LongitudinalSeries`, deformable Jacobian folding & landmark TRE QC (`compute_displacement_jacobian`, `evaluate_registration_qc`), QC-gated `evaluate_longitudinal_change`, ADR-0018, and **Notebook 11**.
   - **Remaining:** OpenKBP / public multi-timepoint adaptive RT dataset recipes and deformable wrapper spikes.
-- **`v0.5` — Clinical NLP, Evidence-Grounded LLM Auditing & Failure Discovery:**
-  - Structured extraction schemas and retrieval/evidence-span provenance auditing (without assuming chain-of-thought or attention explains clinical reasoning).
-  - Cross-task external validation, representation geometry analysis (PCA, UMAP, CKA fit strictly on reference cohorts), and stability-checked failure discovery workflows.
+- **`v0.5` — Clinical NLP, Representation Geometry, Failure Discovery & External Validation (Core Implemented on `main`; Optional NLP Adapters Next):**
+  - **Implemented:** Privacy-preserving clinical text & citation provenance (`ClinicalDocument`, `EvidenceSpan`, `ExtractedClaim`, `ExtractionRecord`, `evaluate_structured_extraction`), reference-fit PCA (`fit_reference_pca`), debiased linear/RBF CKA (`linear_cka`, `rbf_cka`), patient-clustered bootstrap ARI stability-checked failure discovery (`discover_failure_modes`, `adjusted_rand_index`), cross-site `evaluate_external_validation`, ADR-0019, method card, and **Notebook 12**.
+  - **Remaining:** Optional Hugging Face `Transformers` / retrieval adapters and UMAP / external benchmark extensions.
 - **`v0.6` — Deep Model Exploration & Optional Interactive Workbench ("PyNumbra Studio"):**
   - **Executed computation graph inspection:** `torch.fx` and forward-hook trace builders that distinguish static model definition from actual executed control flow, handle reused modules, and render expandable hierarchical blocks.
   - **Deep representation & channel diagnostics:** Interactive layer/channel activation distributions, dead/saturated unit detection, and controlled channel ablations under explicit memory budgets.

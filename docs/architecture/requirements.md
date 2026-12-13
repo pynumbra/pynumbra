@@ -89,7 +89,8 @@ To support interactive exploration of deep and multi-modal models without coupli
 | `FeatureTable` / `MultimodalCase` | **Implemented** | `pynumbra.core.tabular` (clinical, radiomic & multi-omic tables, leakage-free standardization, first-class missingness) |
 | `ClassificationMetrics` / `SurvivalMetrics` | **Implemented** | `pynumbra.evaluation.classification`, `pynumbra.evaluation.survival` (AUROC/AUPRC, Harrell C, Graf IPCW Brier) |
 | `DoseEvaluationResult` / `LongitudinalSeries` | **Implemented** | `pynumbra.evaluation.dose`, `pynumbra.core.longitudinal`, `pynumbra.evaluation.longitudinal` |
-| Clinical Text / Evidence Extraction contracts | **Planned (`v0.5`)** | Evidence-span provenance auditing and severity-weighted extraction evaluation |
+| `ClinicalDocument` / `EvidenceSpan` / `ExtractionAuditResult` | **Implemented** | `pynumbra.core.text`, `pynumbra.evaluation.extraction` (provenance & severity-weighted audit) |
+| `ReferencePCA` / `linear_cka` / `discover_failure_modes` / `evaluate_external_validation` | **Implemented** | `pynumbra.analysis.representation`, `pynumbra.analysis.discovery`, `pynumbra.evaluation.external` |
 | Executed Graph & Studio Session schemas | **Planned (`v0.6`)** | Hierarchical execution graph (`torch.fx`/hooks) and thin local Studio API |
 
 ## Decision Status Summary

@@ -16,6 +16,16 @@ from pynumbra.evaluation.dose import (
     build_dose_difference_map,
     evaluate_dose_prediction,
 )
+from pynumbra.evaluation.external import (
+    ExternalValidationReport,
+    SiteMetricComparison,
+    evaluate_external_validation,
+)
+from pynumbra.evaluation.extraction import (
+    ExtractionAuditResult,
+    FieldAuditMetrics,
+    evaluate_structured_extraction,
+)
 from pynumbra.evaluation.longitudinal import (
     LongitudinalChangeReport,
     ROIChangeSummary,
@@ -35,18 +45,24 @@ __all__ = [
     "CohortResult",
     "DoseEvaluationResult",
     "EmptyCaseStatus",
+    "ExternalValidationReport",
+    "ExtractionAuditResult",
+    "FieldAuditMetrics",
     "LongitudinalChangeReport",
     "MetricSummary",
     "ROIChangeSummary",
     "ROIGridDoseError",
     "SegmentationMetrics",
+    "SiteMetricComparison",
     "SurvivalMetrics",
     "aggregate_cohort_metrics",
     "build_dose_difference_map",
     "build_error_map",
     "evaluate_classification",
     "evaluate_dose_prediction",
+    "evaluate_external_validation",
     "evaluate_longitudinal_change",
     "evaluate_segmentation",
+    "evaluate_structured_extraction",
     "evaluate_survival",
 ]

@@ -22,5 +22,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0016](0016-multiomics-tabular-classification-and-survival.md) | Multi-omic tabular contracts, classification/survival metrics, and modality ablation | Accepted |
 | [0017](0017-optional-sklearn-and-monai-adapters.md) | Optional scikit-learn and MONAI sliding-window adapters | Accepted |
 | [0018](0018-dose-evaluation-and-longitudinal-qc.md) | Dose prediction evaluation and longitudinal registration QC gates | Accepted |
+| [0019](0019-clinical-nlp-representation-and-failure-discovery.md) | Clinical NLP provenance auditing, representation geometry, and failure discovery | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

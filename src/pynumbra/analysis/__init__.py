@@ -10,9 +10,23 @@ from pynumbra.analysis.ablation import (
 )
 from pynumbra.analysis.attribution import IntegratedGradientsPlugin, integrated_gradients
 from pynumbra.analysis.contracts import AnalysisPlugin, AnalysisRequest, AnalysisResult
+from pynumbra.analysis.discovery import (
+    FactorEnrichment,
+    FailureCluster,
+    FailureDiscoveryResult,
+    adjusted_rand_index,
+    discover_failure_modes,
+)
 from pynumbra.analysis.interventions import (
     OcclusionInterventionPlugin,
     run_occlusion_intervention,
+)
+from pynumbra.analysis.representation import (
+    CKAResult,
+    ReferencePCA,
+    fit_reference_pca,
+    linear_cka,
+    rbf_cka,
 )
 from pynumbra.analysis.uncertainty import (
     CalibrationResult,
@@ -28,17 +42,27 @@ __all__ = [
     "AnalysisPlugin",
     "AnalysisRequest",
     "AnalysisResult",
+    "CKAResult",
     "CalibrationResult",
     "EnsembleUncertainty",
+    "FactorEnrichment",
+    "FailureCluster",
+    "FailureDiscoveryResult",
     "IntegratedGradientsPlugin",
     "ModalityAblationEntry",
     "ModalityAblationResult",
     "OcclusionInterventionPlugin",
+    "ReferencePCA",
     "RiskCoverageResult",
+    "adjusted_rand_index",
     "calibration_metrics",
+    "discover_failure_modes",
     "ensemble_uncertainty",
+    "fit_reference_pca",
     "integrated_gradients",
+    "linear_cka",
     "predictive_entropy",
+    "rbf_cka",
     "risk_coverage_curve",
     "run_modality_ablation",
     "run_occlusion_intervention",

@@ -30,6 +30,7 @@ src/pynumbra/
     resampling.py      # resample_image (mask NN guardrail + lineage)
     dvh.py             # DVHResult, compute_dvh
     tabular.py         # FeatureTable, MultimodalCase (missingness & leak-free standardization)
+    text.py            # ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
     longitudinal.py    # TimepointRecord, LongitudinalSeries, Jacobian & registration QC
   artifacts/           # Provenance & manifests (core + errors + stdlib + numpy)
     hashing.py         # sha256_file, sha256_array, aggregate_sha256
@@ -58,12 +59,16 @@ src/pynumbra/
     longitudinal.py    # LongitudinalChangeReport, ROIChangeSummary, evaluate_longitudinal_change
     classification.py  # ClassificationMetrics, evaluate_classification (tie-aware AUROC/AUPRC)
     survival.py        # SurvivalMetrics, evaluate_survival (Harrell C & Graf IPCW Brier)
+    external.py        # ExternalValidationReport, evaluate_external_validation (multi-site CIs)
+    extraction.py      # ExtractionAuditResult, evaluate_structured_extraction (span provenance)
     cohort.py          # CaseMetricRecord, MetricSummary, CohortResult, aggregate_cohort_metrics
   analysis/            # Capability-negotiated analysis plugins (core + artifacts + models + numpy)
     contracts.py       # AnalysisRequest, AnalysisResult, AnalysisPlugin
     attribution.py     # integrated_gradients, IntegratedGradientsPlugin
+    discovery.py       # FailureCluster, discover_failure_modes, adjusted_rand_index
     interventions.py   # run_occlusion_intervention, OcclusionInterventionPlugin
     ablation.py        # run_modality_ablation (leave-one-modality-out sensitivity)
+    representation.py  # ReferencePCA, fit_reference_pca, linear_cka, rbf_cka
     uncertainty.py     # predictive_entropy, ensemble_uncertainty, calibration_metrics, risk_coverage_curve
   cli/                 # Thin argparse CLI (may import all internal modules)
     main.py

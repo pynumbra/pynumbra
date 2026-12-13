@@ -29,6 +29,10 @@ from pynumbra import (
     CaseMetricRecord,
     CaseRecord,
     CaseRef,
+    ClinicalDocument,
+    EvidenceSpan,
+    ExtractedClaim,
+    ExtractionRecord,
     FeatureTable,
     LongitudinalSeries,
     ModelTask,
@@ -49,16 +53,21 @@ from pynumbra import (
     calibration_metrics,
     compute_displacement_jacobian,
     discover_dicom_series,
+    discover_failure_modes,
     ensemble_uncertainty,
     evaluate_classification,
     evaluate_dose_prediction,
+    evaluate_external_validation,
     evaluate_longitudinal_change,
     evaluate_registration_qc,
     evaluate_segmentation,
+    evaluate_structured_extraction,
     evaluate_survival,
     export_for_slicer,
+    fit_reference_pca,
     group_split_cases,
     integrated_gradients,
+    linear_cka,
     load_ct_series,
     load_nifti,
     load_rtdose,
@@ -982,6 +991,67 @@ def _validate_cbioportal_multiomics(bundle_path: Path) -> None:
         f"  ScikitLearnAdapter (n={sk_clf.n_samples}) parity_diff={sk_diff:.2e} "
         f"AUROC={sk_clf.auroc:.3f} AUPRC={sk_clf.auprc:.3f} Brier={sk_cal.brier_score:.3f} "
         f"perm_rejected={perm_rejected} inspect_rejected={sk_cap_rejected}"
+    )
+
+    # Validate v0.5 representation geometry, discovery, external validation & extraction audit
+    ref_pca = fit_reference_pca(x_all[train_idx], n_components=4)
+    shift_te = ref_pca.reconstruction_error(x_all[test_idx])
+    cka_score = linear_cka(x_all[test_idx], x_all[test_idx, :4], debiased=True).score
+
+    has_rna_flags = ["present" if rna_map.get(p) else "missing" for p in cohort_pids]
+    disc = discover_failure_modes(
+        sample_ids,
+        anon_pids,
+        x_all,
+        np.abs(risk_scores),
+        metadata_factors={"rna_assay": has_rna_flags},
+        failure_quantile=0.7,
+        n_clusters=2,
+        n_resamples=25,
+        n_permutations=100,
+        seed=42,
+    )
+    has_rna_recs = [r for r in cohort_recs if r.subgroup == "has_rna"]
+    miss_rna_recs = [r for r in cohort_recs if r.subgroup == "missing_rna"]
+    ext_rep = evaluate_external_validation(
+        has_rna_recs,
+        {"missing_rna_cohort": miss_rna_recs or has_rna_recs},
+        reference_site_name="has_rna",
+        n_bootstrap=150,
+        seed=42,
+    )
+    doc = ClinicalDocument(
+        doc_id="HNSC-NOTE-01",
+        text="Pathology: Oral cavity SCC, HPV p16 negative, margin 3 mm.",
+        case=CaseRef(case_id="HNSC-NLP-01"),
+    )
+    q = "HPV p16 negative"
+    rec_nlp = ExtractionRecord(
+        case=CaseRef(case_id="HNSC-NLP-01"),
+        model_name="v05-audit-demo",
+        claims=(
+            ExtractedClaim(
+                field_name="hpv_status",
+                value="negative",
+                evidence=(
+                    EvidenceSpan(
+                        doc_id="HNSC-NOTE-01",
+                        start=doc.text.index(q),
+                        end=doc.text.index(q) + len(q),
+                        quoted_text=q,
+                    ),
+                ),
+            ),
+        ),
+    )
+    audit = evaluate_structured_extraction(
+        [rec_nlp], {"HNSC-NLP-01": {"hpv_status": "negative"}}, {"HNSC-NOTE-01": doc}
+    )
+    delta_r = ext_rep.comparisons["missing_rna_cohort"]["risk_score"].delta_mean
+    print(
+        f"  v0.5 TCGA checks: PCA_shift_mean={float(np.mean(shift_te)):.3f} "
+        f"debiased_CKA={cka_score:.3f} discovery_ARI={disc.mean_bootstrap_ari:.3f} "
+        f"ext_delta={delta_r:+.3f} nlp_grounded={audit.evidence_grounding_rate:.2f}"
     )
 
 

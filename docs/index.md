@@ -38,6 +38,7 @@ _generated/notebooks/08_attribution_interventions_and_uncertainty
 _generated/notebooks/09_multiomics_classification_and_survival
 _generated/notebooks/10_optional_sklearn_and_monai_adapters
 _generated/notebooks/11_dose_evaluation_and_longitudinal_qc
+_generated/notebooks/12_clinical_nlp_representation_and_failure_discovery
 ```
 
 ```{toctree}
@@ -53,6 +54,7 @@ methods/segmentation-metrics-and-cohort-evaluation
 methods/attribution-interventions-and-uncertainty
 methods/multiomics-classification-and-survival
 methods/dose-prediction-and-longitudinal-qc
+methods/clinical-nlp-representation-and-failure-discovery
 ```
 
 ```{toctree}
