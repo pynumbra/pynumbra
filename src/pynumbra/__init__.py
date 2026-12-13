@@ -69,8 +69,10 @@ from pynumbra.models import (
     ModelCapability,
     ModelSpec,
     ModelTask,
+    MonaiSlidingWindowAdapter,
     PredictionBundle,
     PyTorchModelAdapter,
+    ScikitLearnModelAdapter,
     TargetSpec,
 )
 
@@ -105,6 +107,7 @@ __all__ = [
     "ModelCapability",
     "ModelSpec",
     "ModelTask",
+    "MonaiSlidingWindowAdapter",
     "MultimodalCase",
     "OcclusionInterventionPlugin",
     "PredictionBundle",
@@ -114,6 +117,7 @@ __all__ = [
     "RTStruct",
     "RiskCoverageResult",
     "RunManifest",
+    "ScikitLearnModelAdapter",
     "SegmentationMetrics",
     "SpatialGeometry",
     "SpatialImage",

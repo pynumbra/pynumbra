@@ -37,8 +37,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+monai = [
+    "monai>=1.4",
+    "torch>=2.4",
+]
 nifti = [
     "nibabel>=5.0",
+]
+sklearn = [
+    "scikit-learn>=1.5",
 ]
 tcia = [
     "tcia-data-retriever>=0.1",

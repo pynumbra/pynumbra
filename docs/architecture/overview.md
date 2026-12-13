@@ -29,6 +29,7 @@ src/pynumbra/
     transforms.py      # AffineTransform
     resampling.py      # resample_image (mask NN guardrail + lineage)
     dvh.py             # DVHResult, compute_dvh
+    tabular.py         # FeatureTable, MultimodalCase (missingness & leak-free standardization)
   artifacts/           # Provenance & manifests (core + errors + stdlib + numpy)
     hashing.py         # sha256_file, sha256_array, aggregate_sha256
     environment.py     # software_environment, package_version
@@ -48,13 +49,18 @@ src/pynumbra/
     contracts.py       # ModelSpec, ModelCapability, PredictionBundle, TargetSpec, summaries
     callable.py        # CallableModelAdapter (pure-Python prediction-only)
     pytorch.py         # PyTorchModelAdapter (lazy torch extra; hooks & autograd)
+    sklearn.py         # ScikitLearnModelAdapter (lazy sklearn extra; FeatureTable/MultimodalCase)
+    monai.py           # MonaiSlidingWindowAdapter (lazy monai extra; tiled 3D inference)
   evaluation/          # Task evaluation & cohort stats (core + artifacts + models + errors + numpy)
     segmentation.py    # SegmentationMetrics, evaluate_segmentation, build_error_map
+    classification.py  # ClassificationMetrics, evaluate_classification (tie-aware AUROC/AUPRC)
+    survival.py        # SurvivalMetrics, evaluate_survival (Harrell C & Graf IPCW Brier)
     cohort.py          # CaseMetricRecord, MetricSummary, CohortResult, aggregate_cohort_metrics
   analysis/            # Capability-negotiated analysis plugins (core + artifacts + models + numpy)
     contracts.py       # AnalysisRequest, AnalysisResult, AnalysisPlugin
     attribution.py     # integrated_gradients, IntegratedGradientsPlugin
     interventions.py   # run_occlusion_intervention, OcclusionInterventionPlugin
+    ablation.py        # run_modality_ablation (leave-one-modality-out sensitivity)
     uncertainty.py     # predictive_entropy, ensemble_uncertainty, calibration_metrics, risk_coverage_curve
   cli/                 # Thin argparse CLI (may import all internal modules)
     main.py

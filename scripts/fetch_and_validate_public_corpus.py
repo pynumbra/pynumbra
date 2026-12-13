@@ -30,8 +30,10 @@ from pynumbra import (
     CaseRef,
     FeatureTable,
     ModelTask,
+    MonaiSlidingWindowAdapter,
     MultimodalCase,
     PyTorchModelAdapter,
+    ScikitLearnModelAdapter,
     SpatialGeometry,
     SpatialImage,
     TargetSpec,
@@ -58,7 +60,7 @@ from pynumbra import (
     run_modality_ablation,
     run_occlusion_intervention,
 )
-from pynumbra.errors import PyNumbraError
+from pynumbra.errors import CapabilityError, ContractViolationError, PyNumbraError
 
 _NBIA_BASE = "https://services.cancerimagingarchive.net/nbia-api/services/v1"
 _CBIOPORTAL_BASE = "https://www.cbioportal.org/api"
@@ -533,6 +535,72 @@ def _validate_pytorch_eval_and_analysis_on_real_ct(aligned: Any) -> None:
         f"cache_key={run_m.cache_key()[:12]}"
     )
 
+    # Also test MonaiSlidingWindowAdapter over a larger (32, 96, 96) real NSCLC CT crop
+    monai_nets = importlib.import_module("monai.networks.nets")
+    monai_inferers = importlib.import_module("monai.inferers")
+    sw_shape = (32, 96, 96)
+    sw_slices: list[slice] = []
+    for axis in range(3):
+        half = sw_shape[axis] // 2
+        start = max(0, min(int(center[axis]) - half, full_shape[axis] - sw_shape[axis]))
+        sw_slices.append(slice(start, start + sw_shape[axis]))
+    sw_crop = aligned.ct.image.array[sw_slices[0], sw_slices[1], sw_slices[2]].astype(np.float32)
+    sw_ref = full_mask.array[sw_slices[0], sw_slices[1], sw_slices[2]].astype(np.bool_)
+    sw_off = np.array([sw_slices[0].start, sw_slices[1].start, sw_slices[2].start, 1.0])
+    sw_aff = orig_aff.copy()
+    sw_aff[:3, 3] = (orig_aff @ sw_off)[:3]
+    sw_geom = SpatialGeometry(shape=sw_shape, affine=sw_aff)
+    sw_img = SpatialImage(array=sw_crop, geometry=sw_geom, intensity_unit="HU")
+    sw_ref_img = SpatialImage(array=sw_ref, geometry=sw_geom, intensity_unit="mask")
+
+    torch.manual_seed(0)
+    monai_unet = monai_nets.UNet(
+        spatial_dims=3,
+        in_channels=1,
+        out_channels=2,
+        channels=(4, 8),
+        strides=(2,),
+        num_res_units=1,
+    )
+    sw_adapter = MonaiSlidingWindowAdapter(
+        monai_unet,
+        name="real-ct-monai-unet",
+        roi_size=(16, 64, 64),
+        sw_batch_size=2,
+        overlap=0.25,
+        mode="gaussian",
+        class_names=("bg", "fg"),
+        apply_softmax=True,
+    )
+    sw_bundle = sw_adapter.predict(sw_img, case_ref=CaseRef(case_id="NSCLC-SW"))
+    monai_unet.eval()
+    with torch.no_grad():
+        x_t: Any = torch.from_numpy(sw_crop[np.newaxis, np.newaxis, ...])
+        native_logits = monai_inferers.sliding_window_inference(
+            inputs=x_t,
+            roi_size=(16, 64, 64),
+            sw_batch_size=2,
+            predictor=monai_unet,
+            overlap=0.25,
+            mode="gaussian",
+        ).numpy()
+    sw_max_diff = float(np.max(np.abs(sw_bundle.logits["output"] - native_logits)))
+    sw_pred = SpatialImage(
+        array=(sw_bundle.probabilities["output"][0, 1] >= 0.5),
+        geometry=sw_geom,
+        intensity_unit="mask",
+    )
+    sw_seg = evaluate_segmentation(sw_pred, sw_ref_img, structure_name=roi_name)
+    try:
+        sw_adapter.inspect(sw_img, ("model",))
+        sw_cap_rejected = False
+    except CapabilityError:
+        sw_cap_rejected = True
+    print(
+        f"  MONAI SlidingWindow crop={sw_shape} native_max_diff={sw_max_diff:.2e} "
+        f"Dice={sw_seg.dice:.3f} inspect_rejected={sw_cap_rejected}"
+    )
+
 
 def _validate_cbioportal_multiomics(bundle_path: Path) -> None:
     print("\n=== Validating cBioPortal hnsc_tcga Multi-Omics, Survival & Ablation ===")
@@ -739,6 +807,74 @@ def _validate_cbioportal_multiomics(bundle_path: Path) -> None:
     ]
     print(f"  Ablation (full patient): {ab_full_summary}")
     print(f"  Ablation (missing RNA patient): {ab_miss_summary}")
+
+    # Validate ScikitLearnModelAdapter on real 120-patient multi-omic FeatureTable (with real NaNs)
+    sk_impute = importlib.import_module("sklearn.impute")
+    sk_linear = importlib.import_module("sklearn.linear_model")
+    sk_pipe = importlib.import_module("sklearn.pipeline")
+
+    multi_names = (
+        tuple(f"clin.{f}" for f in clin_std.feature_names)
+        + tuple(f"mut.{g}" for g in mut_tbl.feature_names)
+        + tuple(f"rna.{g}" for g in rna_std.feature_names)
+    )
+    multi_vals = np.column_stack([clin_std.values, mut_tbl.values, rna_std.values])
+    multi_tbl = FeatureTable(
+        modality="multiomic",
+        sample_ids=sample_ids,
+        patient_ids=anon_pids,
+        feature_names=multi_names,
+        values=multi_vals,
+    )
+    train_known = [
+        i
+        for i in train_idx
+        if ((os_months[i] <= 24.0 and os_events[i] == 1) or os_months[i] > 24.0)
+    ]
+    x_sk_tr = multi_tbl.values[train_known]
+    y_sk_tr = np.array(
+        [1 if (os_months[i] <= 24.0 and os_events[i] == 1) else 0 for i in train_known],
+        dtype=np.int64,
+    )
+    pipe = sk_pipe.make_pipeline(
+        sk_impute.SimpleImputer(strategy="median"),
+        sk_linear.LogisticRegression(C=0.5, max_iter=500),
+    ).fit(x_sk_tr, y_sk_tr)
+    sk_adapter = ScikitLearnModelAdapter(
+        pipe,
+        name="hnsc-multiomic-lr",
+        task=ModelTask.CLASSIFICATION,
+        feature_names=multi_names,
+    )
+    test_known_sids = tuple(
+        sample_ids[i]
+        for i in test_idx
+        if ((os_months[i] <= 24.0 and os_events[i] == 1) or os_months[i] > 24.0)
+    )
+    te_multi_tbl = multi_tbl.subset_samples(test_known_sids)
+    sk_bundle = sk_adapter.predict(te_multi_tbl, case_ref=CaseRef(case_id="HNSC-TEST"))
+    sk_diff = float(
+        np.max(np.abs(sk_bundle.probabilities["output"] - pipe.predict_proba(te_multi_tbl.values)))
+    )
+    try:
+        sk_adapter.predict(te_multi_tbl.select_features(tuple(reversed(multi_names))))
+        perm_rejected = False
+    except ContractViolationError:
+        perm_rejected = True
+    try:
+        sk_adapter.inspect(te_multi_tbl, ("logisticregression",))
+        sk_cap_rejected = False
+    except CapabilityError:
+        sk_cap_rejected = True
+
+    sk_pos = sk_bundle.probabilities["output"][:, 1]
+    sk_clf = evaluate_classification(y_24, sk_pos, threshold=0.5, probabilities_calibrated=True)
+    sk_cal = calibration_metrics(sk_pos, y_24, n_bins=5)
+    print(
+        f"  ScikitLearnAdapter (n={sk_clf.n_samples}) parity_diff={sk_diff:.2e} "
+        f"AUROC={sk_clf.auroc:.3f} AUPRC={sk_clf.auprc:.3f} Brier={sk_cal.brier_score:.3f} "
+        f"perm_rejected={perm_rejected} inspect_rejected={sk_cap_rejected}"
+    )
 
 
 def main() -> int:

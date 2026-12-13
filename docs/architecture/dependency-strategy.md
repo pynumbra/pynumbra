@@ -12,7 +12,9 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 
 - **Runtime (`dependencies`):** `numpy>=2.0` (`2.4.6` on Python 3.11 / `2.5.5` on 3.12+: `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`), `pydicom>=3.0` (`3.0.2`: MIT per installed `LICENSE`).
 - **Optional extras (`[project.optional-dependencies]`):**
+  - `monai`: `monai>=1.4` (`1.6.2`: `Apache-2.0`, requires `torch>=2.4`, lazy import in `models/monai.py`, ADR-0017).
   - `nifti`: `nibabel>=5.0` (`5.5.0`: `MIT`, pure Python, lazy import in `imaging/nifti.py`, ADR-0013).
+  - `sklearn`: `scikit-learn>=1.5` (`1.9.1` on py3.11 / `1.10.0` on py>=3.12: `BSD-3-Clause`, lazy import in `models/sklearn.py`, ADR-0017).
   - `tcia`: `tcia-data-retriever>=0.1` (`0.1.0`: `Apache-2.0`, zero Python dependencies, ~91 MB platform wheels, lazy import in `imaging/tcia.py`, ADR-0012).
   - `torch`: `torch>=2.4` (`2.15.0`: `Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib`, lazy import in `models/pytorch.py`, ADR-0014).
 - **Reference test group (`reference`):** `simpleitk>=2.5` (`2.5.8`: `Apache-2.0`).
@@ -32,13 +34,13 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 | **PyMedPhys** | RT Dose, DVH, gamma | `Apache-2.0` (PyPI) | 0.41.0 (`<3.13`) | Heavy | **Optional / Cross-check** | Useful DVH oracle; `<3.13` constraint blocks core adoption |
 | **PyRadiomics** | IBSI radiomic features | `3-Clause BSD` (PyPI) | 3.1.0 | Medium-heavy | **Optional later** | Wrap in radiomics milestone; legacy build constraints |
 | **PyTorch** | Tensor DL & autograd | `Apache-2.0` + BSD/MIT/BSL-1.0/ISC/Zlib (verified metadata) | 2.15.0 | Very heavy (~132 MB wheel) | **Optional extra (`torch`)** | Target of `PyTorchModelAdapter` via lazy import (`importlib`), never required in core (ADR-0014) |
-| **MONAI** | Medical 3D transforms & nets | `Apache-2.0` (PyPI) | 1.6.2 | Heavy | **Optional later** | Strong medical DL ecosystem; keep behind optional adapter |
+| **MONAI** | Medical 3D transforms & nets | `Apache-2.0` (PyPI) | 1.6.2 | Heavy | **Optional extra (`monai`)** | Lazy sliding-window segmentation adapter (`MonaiSlidingWindowAdapter`, ADR-0017) |
 | **nnU-Net v2** | Self-configuring 3D seg | `Apache-2.0` (PyPI) | 2.8.1 | Heavy | **Optional later** | Wrap inference predictor via adapter contract |
 | **TorchIO** | 3D medical augmentations | `Apache-2.0` (PyPI) | 1.2.1 | Heavy | **Defer** | Evaluate alongside MONAI transforms later |
 | **Captum** | PyTorch attribution methods | `BSD-3-Clause` (PyPI) | 0.9.0 | Heavy | **Optional later** | Wrap IG/Grad-CAM with capability checks |
 | **SHAP** | Tabular/model attribution | `MIT` (PyPI) | 0.54.1 (`>=3.12`) | Medium | **Optional later** | Wrap for tabular/radiomics models |
 | **Quantus** | Attribution evaluation | Unverified (`NOASSERTION` GitHub) | Active (PyPI check failed) | Medium | **Defer** | Verify license and 3D volumetric support before use |
-| **scikit-learn** | Classical ML & metrics | `BSD-3-Clause` (PyPI) | 1.10.0 (`>=3.12`) | Medium | **Optional later** | Standard tabular baseline & evaluation metrics |
+| **scikit-learn** | Classical ML & metrics | `BSD-3-Clause` (PyPI) | 1.9.1 (py3.11) / 1.10.0 (`>=3.12`) | Medium | **Optional extra (`sklearn`)** | Lazy fitted-estimator adapter (`ScikitLearnModelAdapter`, ADR-0017) |
 | **scikit-survival** | Survival models & C-index | `GPL-3.0-or-later` (PyPI) | 0.28.0 (`>=3.11`) | Medium | **Optional / Isolate** | **GPL-3.0**; never require in Apache-2.0 core |
 | **Metrics Reloaded** | Reference segmentation metrics | `Apache-2.0` (GitHub) | Active (2026-07) | Light | **Evaluate** | Strong reference for segmentation/classification metrics |
 | **3D Slicer / SlicerRT** | Desktop 3D/RT viewer | Slicer BSD-like (`NOASSERTION`); SlicerRT `MIT` (GitHub) | Active | External app | **Integrate (files)** | Primary desktop viewer via NIfTI/DICOM interchange |

@@ -10,7 +10,7 @@
   - [Provenance Conventions](architecture/provenance-conventions.md) — Dataset cards, model cards, checksums, and third-party license attribution.
   - [Public Validation Corpus](architecture/public-validation-corpus.md) — Local de-identified public dataset stress-test harness (`CT`/`RT`/`MR`/`SEG` + multi-omic tables).
 - **Architecture Decision Records**
-  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0016`).
+  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0017`).
 - **Scientific Methods**
   - [Method Documentation Conventions](methods/README.md) — Standards and template for documenting scientific methods.
   - [DICOM CT Series Loading](methods/dicom-ct-series-loading.md) — Supported subset, algorithm, tolerances, rejection rules, and validation evidence.

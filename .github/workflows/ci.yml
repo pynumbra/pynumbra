@@ -92,8 +92,9 @@ jobs:
           python-version: "3.11"
       - name: Install locked environment with optional extras
         run: |
-          uv sync --locked --group reference --extra nifti --python 3.11
+          uv sync --locked --group reference --extra nifti --extra sklearn --python 3.11
           uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch>=2.4"
+          uv pip install --python .venv/bin/python --no-deps "monai>=1.4"
       - name: Run pytest with branch coverage
         run: uv run --no-sync pytest --cov --cov-report=term-missing
 

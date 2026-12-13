@@ -32,8 +32,8 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 
 ### Model Families & Tasks
 
-- **Implemented (`0.1.0.dev0`):** `CallableModelAdapter` (pure-Python prediction-only) and optional lazy `PyTorchModelAdapter` (`[torch]` extra) with capability negotiation (`CapabilityError`), selective forward hooks, and differentiable target gradients.
-- **Planned:** `MONAI` and `nnU-Net v2` adapters (native preprocessing and sliding-window patch semantics), classical & tree ML (`scikit-learn`, `XGBoost`), survival adapters (`PyCox`, optional isolated `scikit-survival`), `Transformers`/LLMs, `ONNX`/remote callables, and **multi-head / multi-modal / multi-omic fusion models** supporting first-class missing modalities (no silent zero imputation).
+- **Implemented (`0.1.0.dev0`):** `CallableModelAdapter` (pure-Python prediction-only), optional lazy `PyTorchModelAdapter` (`[torch]`) with selective forward hooks and target gradients, optional lazy `ScikitLearnModelAdapter` (`[sklearn]`) for tabular/`FeatureTable` estimators, and optional lazy `MonaiSlidingWindowAdapter` (`[monai]`) for tiled 3D segmentation.
+- **Planned:** `nnU-Net v2` adapters (native preprocessing parity), `XGBoost`, survival adapters (`PyCox`, optional isolated `scikit-survival`), `Transformers`/LLMs, `ONNX`/remote callables, and **multi-head / multi-modal / multi-omic fusion models** supporting first-class missing modalities (no silent zero imputation).
 
 ## Detailed Milestones
 
@@ -47,13 +47,13 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
   - Volumetric segmentation metrics (Dice, face-area-weighted Surface Dice, HD95, ASD, volume error, empty-mask handling, spatial error maps) and patient-clustered bootstrap `CohortResult` (`pynumbra.evaluation`).
   - Integrated Gradients with completeness convergence delta, controlled spatial occlusion with matched random controls, BALD ensemble uncertainty, ECE/Brier calibration, and AURC risk-coverage (`pynumbra.analysis`).
   - Reproducible `RunManifest` with SHA-256 `cache_key()` and `completed`/`failed`/`empty` status semantics, plus interactive **Notebooks 05–08**.
-  - **Remaining for `0.2.0`:** Hardening against eclectic real-world public DICOM collections (e.g., compressed transfer syntaxes and messy RT edge cases) and `MONAI` / `nnU-Net v2` inference parity spikes.
+  - **Remaining for `0.2.0`:** Hardening against eclectic real-world public DICOM collections (e.g., compressed transfer syntaxes and messy RT edge cases) and `nnU-Net v2` inference parity spikes (`MonaiSlidingWindowAdapter` `[monai]` extra now implemented).
 
 ### Upcoming Planned Milestones
 
 - **`v0.3` — Tabular, Radiomics, Genomics / Multi-Omics & Multi-Axis Fusion (Core Implemented on `main`; Optional Adapters Next):**
   - **Implemented:** Framework-independent `FeatureTable` and `MultimodalCase` contracts representing clinical covariates, radiomic features, and genomic/transcriptomic matrices alongside spatial imaging — with **first-class missing modalities** (`NaN`/absent rather than silent zeros) and training-index-only leakage-free standardization; analytical binary classification (`evaluate_classification`: tie-aware AUROC, AUPRC, confusion/operating-point metrics), right-censored survival evaluation (`evaluate_survival`: Harrell's C-index & Graf IPCW Brier score), controlled `run_modality_ablation`, ADR-0016, and **Notebook 09**.
-  - **Remaining:** Optional lazy `scikit-learn`, `XGBoost`, `PyRadiomics`, and `SHAP` adapters, multi-head joint segmentation + classification task wrappers, and IBSI feature-stability benchmarks.
+  - **Remaining:** Optional `XGBoost`, `PyRadiomics`, and `SHAP` adapters (`ScikitLearnModelAdapter` `[sklearn]` extra now implemented), multi-head joint segmentation + classification task wrappers, and IBSI feature-stability benchmarks.
 - **`v0.4` — Radiotherapy Dose Prediction & Longitudinal / Adaptive Analytics:**
   - Spatial dose prediction contracts, region-of-interest error metrics (MAE, `Dmean`, `D95`, DVH comparisons) explicitly separated from clinical deliverability claims.
   - Multi-timepoint longitudinal case graphs, inter-scan registration QC, and longitudinal anatomical/dose change tracking.

@@ -9,6 +9,7 @@ import pynumbra
 _FORBIDDEN_PACKAGES = {
     "torch",
     "monai",
+    "sklearn",
     "tensorflow",
     "SimpleITK",
     "nibabel",

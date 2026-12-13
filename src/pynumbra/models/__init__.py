@@ -15,7 +15,9 @@ from pynumbra.models.contracts import (
     PredictionBundle,
     TargetSpec,
 )
+from pynumbra.models.monai import MonaiSlidingWindowAdapter
 from pynumbra.models.pytorch import PyTorchModelAdapter
+from pynumbra.models.sklearn import ScikitLearnModelAdapter
 
 __all__ = [
     "ActivationSummary",
@@ -26,7 +28,9 @@ __all__ = [
     "ModelCapability",
     "ModelSpec",
     "ModelTask",
+    "MonaiSlidingWindowAdapter",
     "PredictionBundle",
     "PyTorchModelAdapter",
+    "ScikitLearnModelAdapter",
     "TargetSpec",
 ]

@@ -36,6 +36,7 @@ _generated/notebooks/06_unet3d_activation_capture
 _generated/notebooks/07_segmentation_metrics_and_cohort_evaluation
 _generated/notebooks/08_attribution_interventions_and_uncertainty
 _generated/notebooks/09_multiomics_classification_and_survival
+_generated/notebooks/10_optional_sklearn_and_monai_adapters
 ```
 
 ```{toctree}
