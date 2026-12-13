@@ -28,15 +28,21 @@ uv run python examples/inspect_synthetic_ct.py
 
 ## How to View and Run Notebooks
 
-### 1. Prepare Optional Extras (Recommended)
+### 1. Prepare Optional Extras & Real Public Data (Recommended)
 
-From the repository root, ensure the `reference` group (for SimpleITK parity cells), `nifti` extra (for Notebook 04 Slicer export), and `torch` extra (for Notebooks 05–06 deep learning labs) are synced:
+From the repository root, ensure the `reference` group (for SimpleITK parity cells), `nifti` extra (for Notebook 04 Slicer export), and optional ML/framework extras (`torch`, `sklearn`, `monai`) are synced:
 
 ```sh
-uv sync --group reference --extra nifti --extra torch
+uv sync --group reference --extra nifti --extra torch --extra sklearn --extra monai
 ```
 
-*(Note: `matplotlib`, `SimpleITK`, and `torch` are optional—every notebook falls back cleanly when optional packages are not installed.)*
+To unlock real public TCIA CT / RTSTRUCT / RTDOSE volumes and cBioPortal TCGA HNSC multi-omics inside the notebooks, you can optionally populate the gitignored local cache:
+
+```sh
+uv run python scripts/fetch_and_validate_public_corpus.py
+```
+
+*(Note: `matplotlib`, `SimpleITK`, `torch`, `scikit-learn`, `monai`, and `data/public_validation/` are all optional—every notebook includes conceptual diagrams, interactive 3D slice scrollers when `matplotlib` is present, and automatic realistic synthetic fallbacks when offline.)*
 
 ### 2. Launch JupyterLab Ephemerally (Without Modifying `pyproject.toml`)
 
@@ -64,4 +70,4 @@ All notebooks write temporary DICOM/NIfTI files into `tempfile.TemporaryDirector
 
 ## Automated Verification
 
-Every code cell in all eight notebooks is executed automatically during CI and local test runs via [`tests/integration/test_notebooks.py`](../tests/integration/test_notebooks.py).
+Every code cell in all eleven notebooks is executed automatically during CI and local test runs via [`tests/integration/test_notebooks.py`](../tests/integration/test_notebooks.py).
