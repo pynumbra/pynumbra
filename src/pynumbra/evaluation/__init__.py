@@ -10,6 +10,17 @@ from pynumbra.evaluation.cohort import (
     MetricSummary,
     aggregate_cohort_metrics,
 )
+from pynumbra.evaluation.dose import (
+    DoseEvaluationResult,
+    ROIGridDoseError,
+    build_dose_difference_map,
+    evaluate_dose_prediction,
+)
+from pynumbra.evaluation.longitudinal import (
+    LongitudinalChangeReport,
+    ROIChangeSummary,
+    evaluate_longitudinal_change,
+)
 from pynumbra.evaluation.segmentation import (
     EmptyCaseStatus,
     SegmentationMetrics,
@@ -22,13 +33,20 @@ __all__ = [
     "CaseMetricRecord",
     "ClassificationMetrics",
     "CohortResult",
+    "DoseEvaluationResult",
     "EmptyCaseStatus",
+    "LongitudinalChangeReport",
     "MetricSummary",
+    "ROIChangeSummary",
+    "ROIGridDoseError",
     "SegmentationMetrics",
     "SurvivalMetrics",
     "aggregate_cohort_metrics",
+    "build_dose_difference_map",
     "build_error_map",
     "evaluate_classification",
+    "evaluate_dose_prediction",
+    "evaluate_longitudinal_change",
     "evaluate_segmentation",
     "evaluate_survival",
 ]

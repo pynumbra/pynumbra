@@ -13,6 +13,13 @@ from pynumbra.core.geometry import (
 )
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
+from pynumbra.core.longitudinal import (
+    LongitudinalSeries,
+    RegistrationQCResult,
+    TimepointRecord,
+    compute_displacement_jacobian,
+    evaluate_registration_qc,
+)
 from pynumbra.core.resampling import InterpolationMethod, resample_image
 from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
@@ -30,12 +37,17 @@ __all__ = [
     "GeometryTolerance",
     "InterpolationMethod",
     "JSONValue",
+    "LongitudinalSeries",
     "MultimodalCase",
     "ProcessingStep",
+    "RegistrationQCResult",
     "SpatialGeometry",
     "SpatialImage",
     "SplitAssignment",
+    "TimepointRecord",
+    "compute_displacement_jacobian",
     "compute_dvh",
+    "evaluate_registration_qc",
     "group_split_cases",
     "lps_to_ras_points",
     "resample_image",

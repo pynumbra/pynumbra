@@ -54,9 +54,9 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 - **`v0.3` — Tabular, Radiomics, Genomics / Multi-Omics & Multi-Axis Fusion (Core Implemented on `main`; Optional Adapters Next):**
   - **Implemented:** Framework-independent `FeatureTable` and `MultimodalCase` contracts representing clinical covariates, radiomic features, and genomic/transcriptomic matrices alongside spatial imaging — with **first-class missing modalities** (`NaN`/absent rather than silent zeros) and training-index-only leakage-free standardization; analytical binary classification (`evaluate_classification`: tie-aware AUROC, AUPRC, confusion/operating-point metrics), right-censored survival evaluation (`evaluate_survival`: Harrell's C-index & Graf IPCW Brier score), controlled `run_modality_ablation`, ADR-0016, and **Notebook 09**.
   - **Remaining:** Optional `XGBoost`, `PyRadiomics`, and `SHAP` adapters (`ScikitLearnModelAdapter` `[sklearn]` extra now implemented), multi-head joint segmentation + classification task wrappers, and IBSI feature-stability benchmarks.
-- **`v0.4` — Radiotherapy Dose Prediction & Longitudinal / Adaptive Analytics:**
-  - Spatial dose prediction contracts, region-of-interest error metrics (MAE, `Dmean`, `D95`, DVH comparisons) explicitly separated from clinical deliverability claims.
-  - Multi-timepoint longitudinal case graphs, inter-scan registration QC, and longitudinal anatomical/dose change tracking.
+- **`v0.4` — Radiotherapy Dose Prediction & Longitudinal / Adaptive Analytics (Core Implemented on `main`; Public Benchmarks Next):**
+  - **Implemented:** Spatial dose difference maps (`build_dose_difference_map`), ROI DVH & voxelwise error contracts (`evaluate_dose_prediction`, explicit `deliverability_not_inferred` caveat), pseudonymous `TimepointRecord` & `LongitudinalSeries`, deformable Jacobian folding & landmark TRE QC (`compute_displacement_jacobian`, `evaluate_registration_qc`), QC-gated `evaluate_longitudinal_change`, ADR-0018, and **Notebook 11**.
+  - **Remaining:** OpenKBP / public multi-timepoint adaptive RT dataset recipes and deformable wrapper spikes.
 - **`v0.5` — Clinical NLP, Evidence-Grounded LLM Auditing & Failure Discovery:**
   - Structured extraction schemas and retrieval/evidence-span provenance auditing (without assuming chain-of-thought or attention explains clinical reasoning).
   - Cross-task external validation, representation geometry analysis (PCA, UMAP, CKA fit strictly on reference cohorts), and stability-checked failure discovery workflows.

@@ -37,6 +37,7 @@ _generated/notebooks/07_segmentation_metrics_and_cohort_evaluation
 _generated/notebooks/08_attribution_interventions_and_uncertainty
 _generated/notebooks/09_multiomics_classification_and_survival
 _generated/notebooks/10_optional_sklearn_and_monai_adapters
+_generated/notebooks/11_dose_evaluation_and_longitudinal_qc
 ```
 
 ```{toctree}
@@ -51,6 +52,7 @@ methods/model-contracts-and-introspection
 methods/segmentation-metrics-and-cohort-evaluation
 methods/attribution-interventions-and-uncertainty
 methods/multiomics-classification-and-survival
+methods/dose-prediction-and-longitudinal-qc
 ```
 
 ```{toctree}

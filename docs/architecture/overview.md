@@ -30,6 +30,7 @@ src/pynumbra/
     resampling.py      # resample_image (mask NN guardrail + lineage)
     dvh.py             # DVHResult, compute_dvh
     tabular.py         # FeatureTable, MultimodalCase (missingness & leak-free standardization)
+    longitudinal.py    # TimepointRecord, LongitudinalSeries, Jacobian & registration QC
   artifacts/           # Provenance & manifests (core + errors + stdlib + numpy)
     hashing.py         # sha256_file, sha256_array, aggregate_sha256
     environment.py     # software_environment, package_version
@@ -53,6 +54,8 @@ src/pynumbra/
     monai.py           # MonaiSlidingWindowAdapter (lazy monai extra; tiled 3D inference)
   evaluation/          # Task evaluation & cohort stats (core + artifacts + models + errors + numpy)
     segmentation.py    # SegmentationMetrics, evaluate_segmentation, build_error_map
+    dose.py            # DoseEvaluationResult, build_dose_difference_map, evaluate_dose_prediction
+    longitudinal.py    # LongitudinalChangeReport, ROIChangeSummary, evaluate_longitudinal_change
     classification.py  # ClassificationMetrics, evaluate_classification (tie-aware AUROC/AUPRC)
     survival.py        # SurvivalMetrics, evaluate_survival (Harrell C & Graf IPCW Brier)
     cohort.py          # CaseMetricRecord, MetricSummary, CohortResult, aggregate_cohort_metrics

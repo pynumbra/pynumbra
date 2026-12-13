@@ -25,10 +25,12 @@ from typing import Any
 import numpy as np
 
 from pynumbra import (
+    AffineTransform,
     CaseMetricRecord,
     CaseRecord,
     CaseRef,
     FeatureTable,
+    LongitudinalSeries,
     ModelTask,
     MonaiSlidingWindowAdapter,
     MultimodalCase,
@@ -37,15 +39,21 @@ from pynumbra import (
     SpatialGeometry,
     SpatialImage,
     TargetSpec,
+    TimepointRecord,
     aggregate_cohort_metrics,
     align_rt_case,
     build_case_manifest,
+    build_dose_difference_map,
     build_error_map,
     build_run_manifest,
     calibration_metrics,
+    compute_displacement_jacobian,
     discover_dicom_series,
     ensemble_uncertainty,
     evaluate_classification,
+    evaluate_dose_prediction,
+    evaluate_longitudinal_change,
+    evaluate_registration_qc,
     evaluate_segmentation,
     evaluate_survival,
     export_for_slicer,
@@ -56,11 +64,17 @@ from pynumbra import (
     load_rtdose,
     load_rtplan,
     load_rtstruct,
+    resample_image,
     risk_coverage_curve,
     run_modality_ablation,
     run_occlusion_intervention,
 )
-from pynumbra.errors import CapabilityError, ContractViolationError, PyNumbraError
+from pynumbra.errors import (
+    CapabilityError,
+    ContractViolationError,
+    GeometryError,
+    PyNumbraError,
+)
 
 _NBIA_BASE = "https://services.cancerimagingarchive.net/nbia-api/services/v1"
 _CBIOPORTAL_BASE = "https://www.cbioportal.org/api"
@@ -409,7 +423,101 @@ def _validate_imaging_case(
                 f"  Slicer/NIfTI roundtrip: files={len(bundle)} "
                 f"ct_max_diff={ct_max_diff:.2e} affine_max_diff={affine_diff:.2e}"
             )
+        if aligned.dose is not None and aligned.masks:
+            _validate_dose_and_longitudinal_on_real_rt(aligned)
     return ct_obj, aligned
+
+
+def _validate_dose_and_longitudinal_on_real_rt(aligned: Any) -> None:
+    print("\n=== Validating v0.4 Dose Evaluation & Longitudinal QC on Real Pancreatic RT ===")
+    ref_dose: SpatialImage = aligned.dose
+    geom = ref_dose.geometry
+    pred_dose = resample_image(
+        ref_dose,
+        geom,
+        interpolation="linear",
+        transform=AffineTransform.translation(3.0, 0.0, 0.0),
+        fill_value=0.0,
+    )
+    diff_map = build_dose_difference_map(pred_dose, ref_dose)
+    dose_res = evaluate_dose_prediction(
+        pred_dose,
+        ref_dose,
+        rois=aligned.masks,
+        case_ref=CaseRef(case_id="PANC-RT"),
+    )
+    assert any(f.code == "deliverability_not_inferred" for f in dose_res.findings)
+    print(
+        f"  3mm shift dose eval: global_MAE={dose_res.global_mae_gy:.3f}Gy "
+        f"DVH_score={dose_res.dvh_score_gy:.3f}Gy diff_max={float(diff_map.array.max()):.2f}Gy"
+    )
+
+    # Registration QC on real CT spacing (both valid and folded Jacobian)
+    sp = geom.spacing
+    sub_shape = (16, 16, 16)
+    kk, jj, ii = np.meshgrid(
+        np.arange(sub_shape[0], dtype=np.float64) * sp[0],
+        np.arange(sub_shape[1], dtype=np.float64) * sp[1],
+        np.arange(sub_shape[2], dtype=np.float64) * sp[2],
+        indexing="ij",
+    )
+    ok_disp = np.stack([np.zeros_like(kk), -0.02 * jj, -0.02 * ii], axis=0)
+    bad_disp = np.stack([-2.0 * kk, np.zeros_like(jj), np.zeros_like(ii)], axis=0)
+    qc_ok = evaluate_registration_qc(
+        source_timepoint="tp14",
+        target_timepoint="tp0",
+        aligned_source_masks=aligned.masks,
+        target_masks=aligned.masks,
+        displacement_field_mm=ok_disp,
+        spacing_mm=sp,
+    )
+    qc_bad = evaluate_registration_qc(
+        source_timepoint="tp14",
+        target_timepoint="tp0",
+        displacement_field_mm=bad_disp,
+        spacing_mm=sp,
+    )
+    assert float(compute_displacement_jacobian(bad_disp, sp).min()) < 0.0
+    assert qc_ok.passed is True
+    assert qc_bad.passed is False
+
+    tp0 = TimepointRecord(
+        case=CaseRef(case_id="PANC-01", timepoint="tp0"),
+        relative_day=0.0,
+        image=aligned.ct.image,
+        masks=aligned.masks,
+        dose=ref_dose,
+    )
+    tp_unverified = TimepointRecord(
+        case=CaseRef(case_id="PANC-01", timepoint="tp14"),
+        relative_day=14.0,
+        image=aligned.ct.image,
+        masks=aligned.masks,
+        dose=pred_dose,
+        registration_qc_passed=qc_bad.passed,
+    )
+    try:
+        evaluate_longitudinal_change(LongitudinalSeries("PANC01", (tp0, tp_unverified)))
+        qc_blocked = False
+    except GeometryError:
+        qc_blocked = True
+
+    tp_verified = TimepointRecord(
+        case=CaseRef(case_id="PANC-01", timepoint="tp14"),
+        relative_day=14.0,
+        image=aligned.ct.image,
+        masks=aligned.masks,
+        dose=pred_dose,
+        registration_from_baseline=AffineTransform.translation(-3.0, 0.0, 0.0),
+        registration_qc_passed=qc_ok.passed,
+    )
+    long_rep = evaluate_longitudinal_change(LongitudinalSeries("PANC01", (tp0, tp_verified)))
+    bowel = long_rep.roi_changes["Bowel_sm_CBCT"]
+    print(
+        f"  Longitudinal QC: blocked_failed={qc_blocked} | elapsed={long_rep.elapsed_days:.0f}d "
+        f"Bowel Dice={bowel.dice_between_timepoints:.3f} "
+        f"shift={bowel.centroid_shift_norm_mm:.2f}mm dMean_delta={bowel.dmean_delta_gy:+.2f}Gy"
+    )
 
 
 def _validate_pytorch_eval_and_analysis_on_real_ct(aligned: Any) -> None:

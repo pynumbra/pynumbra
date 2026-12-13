@@ -21,5 +21,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0015](0015-evaluation-analysis-and-run-manifest.md) | Segmentation evaluation, capability-negotiated analysis plugins, and RunManifest | Accepted |
 | [0016](0016-multiomics-tabular-classification-and-survival.md) | Multi-omic tabular contracts, classification/survival metrics, and modality ablation | Accepted |
 | [0017](0017-optional-sklearn-and-monai-adapters.md) | Optional scikit-learn and MONAI sliding-window adapters | Accepted |
+| [0018](0018-dose-evaluation-and-longitudinal-qc.md) | Dose prediction evaluation and longitudinal registration QC gates | Accepted |
 
 See [template.md](template.md) for adding new ADRs.
