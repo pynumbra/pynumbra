@@ -91,7 +91,7 @@ To support interactive exploration of deep and multi-modal models without coupli
 | `DoseEvaluationResult` / `LongitudinalSeries` | **Implemented** | `pynumbra.evaluation.dose`, `pynumbra.core.longitudinal`, `pynumbra.evaluation.longitudinal` |
 | `ClinicalDocument` / `EvidenceSpan` / `ExtractionAuditResult` | **Implemented** | `pynumbra.core.text`, `pynumbra.evaluation.extraction` (provenance & severity-weighted audit) |
 | `ReferencePCA` / `linear_cka` / `discover_failure_modes` / `evaluate_external_validation` | **Implemented** | `pynumbra.analysis.representation`, `pynumbra.analysis.discovery`, `pynumbra.evaluation.external` |
-| Executed Graph & Studio Session schemas | **Planned (`v0.6`)** | Hierarchical execution graph (`torch.fx`/hooks) and thin local Studio API |
+| `ExecutedGraph` / Channel Ablation / `CheckpointComparisonResult` / `StudioSession` | **Implemented** | `pynumbra.models.graph`, `pynumbra.analysis.channels`, `pynumbra.analysis.comparison`, `pynumbra.studio` |
 
 ## Decision Status Summary
 

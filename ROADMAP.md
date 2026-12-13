@@ -60,15 +60,9 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 - **`v0.5` — Clinical NLP, Representation Geometry, Failure Discovery & External Validation (Core Implemented on `main`; Optional NLP Adapters Next):**
   - **Implemented:** Privacy-preserving clinical text & citation provenance (`ClinicalDocument`, `EvidenceSpan`, `ExtractedClaim`, `ExtractionRecord`, `evaluate_structured_extraction`), reference-fit PCA (`fit_reference_pca`), debiased linear/RBF CKA (`linear_cka`, `rbf_cka`), patient-clustered bootstrap ARI stability-checked failure discovery (`discover_failure_modes`, `adjusted_rand_index`), cross-site `evaluate_external_validation`, ADR-0019, method card, and **Notebook 12**.
   - **Remaining:** Optional Hugging Face `Transformers` / retrieval adapters and UMAP / external benchmark extensions.
-- **`v0.6` — Deep Model Exploration & Optional Interactive Workbench ("PyNumbra Studio"):**
-  - **Executed computation graph inspection:** `torch.fx` and forward-hook trace builders that distinguish static model definition from actual executed control flow, handle reused modules, and render expandable hierarchical blocks.
-  - **Deep representation & channel diagnostics:** Interactive layer/channel activation distributions, dead/saturated unit detection, and controlled channel ablations under explicit memory budgets.
-  - **PyNumbra Studio (optional local research UI):** Thin backend API (`FastAPI` or equivalent) plus modular web interface strictly consuming Python engine outputs and immutable `RunManifest` artifacts — never duplicating scientific math in browser code. Planned coordinated panels:
-    - Cohort browser & subgroup/error filters;
-    - Synchronized axial/coronal/sagittal viewer with reference, prediction, error, uncertainty, and attribution overlays (keeping 3D Slicer interchange for specialized desktop workflows);
-    - Expandable executed model graph & capability browser;
-    - Named target selector + baseline vs. controlled intervention comparison;
-    - Checkpoint-vs-checkpoint and multi-modality ablation comparison.
+- **`v0.6` — Deep Model Exploration & Optional Interactive Workbench ("PyNumbra Studio") (Core Implemented on `main`):**
+  - **Implemented:** Executed computation graph tracing (`trace_executed_graph` combining live PyTorch forward hooks with non-fatal `torch.fx` check, detecting dynamic unexecuted branches, reused module `call_index`, and exporting Mermaid/JSON graphs); bounded-memory channel diagnostics & controlled channel ablation (`diagnose_layer_channels`, `run_channel_ablation` with zero/mean interventions and matched random controls); cross-checkpoint prediction/CKA comparison (`compare_model_adapters` with bounded spatial CKA subsampling); zero-dependency read-only local **PyNumbra Studio** (`pynumbra.studio`, `StudioSession`, `create_studio_server`, `pynumbra studio` CLI with cohort browser, 3-view slice/overlay canvas, executed graph, channel ablation, and checkpoint/manifest panels); ADR-0020; method card; and **Notebook 13**.
+  - **Future polish:** Multi-case cohort comparison upload/diff views and optional 3D Slicer live link plugins while keeping `core/` free of UI dependencies.
 - **`v1.0` — Stable Biomedical AI Research Framework:**
   - Stable public contracts across spatial imaging, tabular/multi-omic data, models, evaluation, and interventions; community plugin conformance suite; and end-to-end public multi-modal benchmarks.
 

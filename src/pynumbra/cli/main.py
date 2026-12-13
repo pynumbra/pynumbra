@@ -34,6 +34,7 @@ from pynumbra.imaging.tcia import (
     download_tcia_manifest,
     is_tcia_manifest,
 )
+from pynumbra.studio import StudioSession, build_demo_session, serve_studio
 
 __all__ = ["main"]
 
@@ -264,6 +265,45 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Dose bin width in Gy (default: 0.1).",
     )
     rt_dvh_p.add_argument("--json", action="store_true", help="Emit sanitized JSON DVH summary.")
+
+    studio_p = subparsers.add_parser(
+        "studio",
+        help="Launch or export a read-only PyNumbra Studio research workbench session.",
+    )
+    studio_src = studio_p.add_mutually_exclusive_group()
+    studio_src.add_argument(
+        "--demo",
+        action="store_true",
+        help="Build and use the self-contained synthetic PyNumbra Studio demo session (default).",
+    )
+    studio_src.add_argument(
+        "--session",
+        type=Path,
+        default=None,
+        help="Load a previously exported Studio session directory (studio_session.json).",
+    )
+    studio_p.add_argument(
+        "--export-demo",
+        type=Path,
+        default=None,
+        help="Export the Studio session bundle to a directory and exit without serving.",
+    )
+    studio_p.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host interface to bind when serving Studio (default: 127.0.0.1).",
+    )
+    studio_p.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Port to bind when serving Studio (default: 8765).",
+    )
+    studio_p.add_argument(
+        "--open-browser",
+        action="store_true",
+        help="Open the local Studio URL in the default browser after starting the server.",
+    )
 
     return parser
 
@@ -545,6 +585,21 @@ def _handle_rt_command(args: argparse.Namespace) -> int:
     return 2
 
 
+def _handle_studio(args: argparse.Namespace) -> int:
+    session = StudioSession.load(args.session) if args.session is not None else build_demo_session()
+    if args.export_demo is not None:
+        out_dir = session.save(args.export_demo)
+        print(f"Exported PyNumbra Studio session to {out_dir}")
+        return 0
+    serve_studio(
+        session,
+        host=args.host,
+        port=args.port,
+        open_browser=bool(args.open_browser),
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the PyNumbra command-line interface and return an integer exit status."""
     parser = _build_parser()
@@ -564,6 +619,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_tcia_download(args)
         if args.command == "rt":
             return _handle_rt_command(args)
+        if args.command == "studio":
+            return _handle_studio(args)
     except PyNumbraError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3

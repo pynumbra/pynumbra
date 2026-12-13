@@ -15,6 +15,7 @@ from pynumbra.models.contracts import (
     PredictionBundle,
     TargetSpec,
 )
+from pynumbra.models.graph import ExecutedGraph, GraphEdge, GraphNode, trace_executed_graph
 from pynumbra.models.monai import MonaiSlidingWindowAdapter
 from pynumbra.models.pytorch import PyTorchModelAdapter
 from pynumbra.models.sklearn import ScikitLearnModelAdapter
@@ -22,7 +23,10 @@ from pynumbra.models.sklearn import ScikitLearnModelAdapter
 __all__ = [
     "ActivationSummary",
     "CallableModelAdapter",
+    "ExecutedGraph",
     "GradientResult",
+    "GraphEdge",
+    "GraphNode",
     "InspectionResult",
     "ModelAdapter",
     "ModelCapability",
@@ -33,4 +37,5 @@ __all__ = [
     "PyTorchModelAdapter",
     "ScikitLearnModelAdapter",
     "TargetSpec",
+    "trace_executed_graph",
 ]

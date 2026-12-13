@@ -232,6 +232,11 @@ class PyTorchModelAdapter:
         """Return the immutable model specification."""
         return self._spec
 
+    @property
+    def module(self) -> Any:
+        """Return the underlying wrapped ``torch.nn.Module``."""
+        return self._module
+
     def capabilities(self) -> frozenset[ModelCapability]:
         """Return declared capabilities supported by this PyTorch adapter."""
         return self._spec.capabilities

@@ -42,6 +42,8 @@ from pynumbra import (
     ScikitLearnModelAdapter,
     SpatialGeometry,
     SpatialImage,
+    StudioCaseBundle,
+    StudioSession,
     TargetSpec,
     TimepointRecord,
     aggregate_cohort_metrics,
@@ -51,7 +53,9 @@ from pynumbra import (
     build_error_map,
     build_run_manifest,
     calibration_metrics,
+    compare_model_adapters,
     compute_displacement_jacobian,
+    diagnose_layer_channels,
     discover_dicom_series,
     discover_failure_modes,
     ensemble_uncertainty,
@@ -75,8 +79,10 @@ from pynumbra import (
     load_rtstruct,
     resample_image,
     risk_coverage_curve,
+    run_channel_ablation,
     run_modality_ablation,
     run_occlusion_intervention,
+    trace_executed_graph,
 )
 from pynumbra.errors import (
     CapabilityError,
@@ -650,6 +656,60 @@ def _validate_pytorch_eval_and_analysis_on_real_ct(aligned: Any) -> None:
         f"  BALD max_MI={float(unc.mutual_information.max()):.4f} "
         f"ECE={cal.expected_calibration_error:.4f} AURC={rc.aurc:.4f} "
         f"cache_key={run_m.cache_key()[:12]}"
+    )
+
+    # Validate v0.6: executed computation graph, channel diagnostics/ablation, comparison & Studio
+    ex_graph = trace_executed_graph(adapter, patch_img)
+    ch_diag = diagnose_layer_channels(adapter, patch_img, layers=("conv",))
+    ch_abl = run_channel_ablation(
+        adapter,
+        patch_img,
+        "conv",
+        fg_roi_target,
+        matched_random_controls=1,
+        seed=0,
+    )
+    ckpt_cmp = compare_model_adapters(
+        adapter,
+        member2,
+        patch_img,
+        target=fg_roi_target,
+        layers=("conv",),
+    )
+    studio_sess = StudioSession(
+        title="Public NSCLC CT Patch Validation Session",
+        cases={
+            "NSCLC_PATCH": StudioCaseBundle(
+                case_id="NSCLC_PATCH",
+                image=patch_img,
+                reference_mask=ref_img,
+                prediction_mask=pred_mask,
+                error_map=err_map,
+                overlay_map=SpatialImage(
+                    array=unc.mutual_information[0].astype(np.float32),
+                    geometry=patch_geom,
+                    intensity_unit="nats",
+                ),
+                overlay_label="bald_mi",
+                metrics={"dice": float(seg_metrics.dice)},
+            )
+        },
+        model_spec=adapter.spec,
+        executed_graph=ex_graph,
+        channel_diagnostics=ch_diag,
+        channel_ablation=ch_abl,
+        checkpoint_comparison=ckpt_cmp,
+        manifests=(run_m,),
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        studio_sess.save(tmpdir)
+        reloaded_sess = StudioSession.load(tmpdir)
+        assert reloaded_sess.overview_dict()["n_cases"] == 1
+    print(
+        f"  v0.6 Graph nodes={len(ex_graph.nodes)} edges={len(ex_graph.edges)} "
+        f"ChDiag={ch_diag.layers[0].n_channels} MaxAblDelta="
+        f"{max(abs(e.target_delta) for e in ch_abl.entries):.3f} "
+        f"CmpMaxDiff={ckpt_cmp.prediction_max_abs_diff:.3f} StudioRoundtrip=OK"
     )
 
     # Also test MonaiSlidingWindowAdapter over a larger (32, 96, 96) real NSCLC CT crop

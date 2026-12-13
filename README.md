@@ -24,9 +24,9 @@ PyNumbra separates framework-independent spatial data contracts, validated medic
 - **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding`, `CaseRecord`, `SplitAssignment`, `group_split_cases`, `FeatureTable`, `MultimodalCase`, `TimepointRecord`, `LongitudinalSeries`, `ClinicalDocument`, `EvidenceSpan`, `ExtractedClaim`, `ExtractionRecord`, `compute_displacement_jacobian`, `evaluate_registration_qc`, `lps_to_ras_points`, `compute_dvh` / `DVHResult`, `AffineTransform`, and `resample_image` with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
 - **Artifact provenance (`pynumbra.artifacts`):** Canonical SHA-256 file and array hashing, runtime environment capture, deterministic identifier-free `CaseManifest` and `RunManifest` (`cache_key()`, status tracking) JSON export with atomic writes.
 - **DICOM CT, RT & Slicer interchange (`pynumbra.imaging`):** Directory series discovery (`discover_dicom_series`), physical CT loading (`load_ct_series`), DICOM-RT loaders (`load_rtdose`, `load_rtstruct`, `load_rtplan`), reusable RT alignment (`align_rt_case`, `export_for_slicer`), optional NIfTI-1 I/O (`save_nifti`, `load_nifti`, `[nifti]` extra), optional TCIA/IDC manifest download (`[tcia]` extra), and deterministic synthetic CT phantoms.
-- **Model contracts & introspection (`pynumbra.models`):** `ModelSpec`, `ModelCapability`, `PredictionBundle`, `TargetSpec`, capability negotiation (`CapabilityError`), `CallableModelAdapter`, optional `PyTorchModelAdapter` (`[torch]` extra) with selective forward hooks and target gradients, optional `ScikitLearnModelAdapter` (`[sklearn]` extra), and optional `MonaiSlidingWindowAdapter` (`[monai]` extra).
-- **Evaluation & scientific analysis (`pynumbra.evaluation`, `pynumbra.analysis`):** 3D segmentation metrics (Dice, Surface Dice, HD95, ASD, volume error, spatial error maps), 3D dose-prediction & DVH errors (`evaluate_dose_prediction`, `build_dose_difference_map`), QC-gated longitudinal change (`evaluate_longitudinal_change`), binary classification (`evaluate_classification`), right-censored survival (`evaluate_survival`), external multi-site validation (`evaluate_external_validation`), clinical NLP span auditing (`evaluate_structured_extraction`), reference-fit PCA & debiased CKA (`fit_reference_pca`, `linear_cka`, `rbf_cka`), bootstrap-ARI failure discovery (`discover_failure_modes`), patient-clustered bootstrap `CohortResult`, Integrated Gradients, controlled spatial occlusion & `run_modality_ablation`, BALD ensemble uncertainty, ECE/Brier calibration, and AURC risk-coverage curves.
-- **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, `ct export-nifti`, `rt inspect-dose`, `rt inspect-struct`, `rt inspect-plan`, `rt dvh`, and `tcia download`.
+- **Model contracts & introspection (`pynumbra.models`):** `ModelSpec`, `ModelCapability`, `PredictionBundle`, `TargetSpec`, capability negotiation (`CapabilityError`), `CallableModelAdapter`, optional `PyTorchModelAdapter` (`[torch]` extra) with selective forward hooks, target gradients, and runtime executed graph tracing (`trace_executed_graph`, `ExecutedGraph`), optional `ScikitLearnModelAdapter` (`[sklearn]` extra), and optional `MonaiSlidingWindowAdapter` (`[monai]` extra).
+- **Evaluation, deep diagnostics & Studio (`pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.studio`):** 3D segmentation metrics (Dice, Surface Dice, HD95, ASD, volume error, spatial error maps), 3D dose-prediction & DVH errors (`evaluate_dose_prediction`, `build_dose_difference_map`), QC-gated longitudinal change (`evaluate_longitudinal_change`), binary classification (`evaluate_classification`), right-censored survival (`evaluate_survival`), external multi-site validation (`evaluate_external_validation`), clinical NLP span auditing (`evaluate_structured_extraction`), reference-fit PCA & debiased CKA (`fit_reference_pca`, `linear_cka`, `rbf_cka`), bootstrap-ARI failure discovery (`discover_failure_modes`), patient-clustered bootstrap `CohortResult`, Integrated Gradients, controlled spatial occlusion, `diagnose_layer_channels`, `run_channel_ablation`, `compare_model_adapters`, `run_modality_ablation`, BALD ensemble uncertainty, ECE/Brier calibration, AURC risk-coverage curves, and optional zero-dependency read-only local **PyNumbra Studio** (`StudioSession`, `create_studio_server`, `serve_studio`).
+- **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, `ct export-nifti`, `rt inspect-dose`, `rt inspect-struct`, `rt inspect-plan`, `rt dvh`, `tcia download`, and `studio` (`--demo`, `--session`, `--export-demo`).
 
 ### Long-Term Scope & Planned Ecosystem (Roadmap Highlights)
 
@@ -34,7 +34,7 @@ While radiation oncology and volumetric CT/RT represent the first implemented ve
 
 - **Additional Modalities & Multi-Omics (*Planned*):** Multi-parametric MRI, PET (SUV), CBCT, longitudinal/4D studies, clinical/tabular EHR variables, IBSI radiomics, **genomics & multi-omics** (transcriptomics, mutations, CNV, methylation, radiogenomics), clinical text/LLMs, and future digital pathology (WSI) and physiological time series (EEG/ECG) with first-class missing modalities.
 - **Multi-Family & Multi-Axis Models (*Planned*):** `nnU-Net v2`, `XGBoost`, survival frameworks, `Transformers`/LLMs, `ONNX`/remote callables, and multi-head / multi-omic fusion adapters (complementing existing `PyTorchModelAdapter`, `ScikitLearnModelAdapter`, and `MonaiSlidingWindowAdapter`).
-- **Deep Model Exploration & PyNumbra Studio (*Planned `v0.6`*):** Executed computation graph inspection (`torch.fx`/hook traces), channel diagnostics/ablations, and an optional local interactive browser workbench over the Python engine (`CaseManifest`/`RunManifest` parity, zero browser-side scientific reimplementation).
+- **Deep Model Exploration & PyNumbra Studio (`v0.6` Core Implemented):** Executed computation graph inspection (`trace_executed_graph`), channel diagnostics/ablations (`diagnose_layer_channels`, `run_channel_ablation`), checkpoint comparison (`compare_model_adapters`), and read-only local `pynumbra studio --demo` over Python artifacts.
 
 ### Supported DICOM CT Subset & Explicit Exclusions
 
@@ -64,6 +64,9 @@ uv run pynumbra ct inspect /tmp/pynumbra_demo --case-id DEMO-001 --manifest /tmp
 
 # Or work directly with a TCIA manifest (.tcia, .csv, .tsv, .xlsx, .s5cmd, .json/.jsonld):
 uv run pynumbra discover /path/to/cohort_manifest.csv
+
+# Launch the offline read-only PyNumbra Studio research workbench:
+uv run pynumbra studio --demo
 ```
 
 ### Python API Example
@@ -84,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write_manifest(manifest, Path(tmp) / "case.manifest.json")
 ```
 
-See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](examples/README.md) to run the self-paced curriculum Jupyter notebooks (`01`–`12`).
+See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](examples/README.md) to run the self-paced curriculum Jupyter notebooks (`01`–`13`).
 
 ## Architecture Overview
 

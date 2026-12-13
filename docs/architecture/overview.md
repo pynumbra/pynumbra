@@ -51,6 +51,7 @@ src/pynumbra/
     contracts.py       # ModelSpec, ModelCapability, PredictionBundle, TargetSpec, summaries
     callable.py        # CallableModelAdapter (pure-Python prediction-only)
     pytorch.py         # PyTorchModelAdapter (lazy torch extra; hooks & autograd)
+    graph.py           # ExecutedGraph, trace_executed_graph (runtime hooks + FX check)
     sklearn.py         # ScikitLearnModelAdapter (lazy sklearn extra; FeatureTable/MultimodalCase)
     monai.py           # MonaiSlidingWindowAdapter (lazy monai extra; tiled 3D inference)
   evaluation/          # Task evaluation & cohort stats (core + artifacts + models + errors + numpy)
@@ -67,9 +68,15 @@ src/pynumbra/
     attribution.py     # integrated_gradients, IntegratedGradientsPlugin
     discovery.py       # FailureCluster, discover_failure_modes, adjusted_rand_index
     interventions.py   # run_occlusion_intervention, OcclusionInterventionPlugin
+    channels.py        # diagnose_layer_channels, run_channel_ablation (zero/mean + controls)
+    comparison.py      # CheckpointComparisonResult, compare_model_adapters
     ablation.py        # run_modality_ablation (leave-one-modality-out sensitivity)
     representation.py  # ReferencePCA, fit_reference_pca, linear_cka, rbf_cka
     uncertainty.py     # predictive_entropy, ensemble_uncertainty, calibration_metrics, risk_coverage_curve
+  studio/              # Read-only local PyNumbra Studio server & session bundles (stdlib + _static/)
+    session.py         # StudioCaseBundle, StudioSession, build_demo_session
+    server.py          # create_studio_server, serve_studio (ThreadingHTTPServer)
+    _static/           # Offline self-contained HTML5 canvas / JS frontend
   cli/                 # Thin argparse CLI (may import all internal modules)
     main.py
 ```
@@ -84,6 +91,7 @@ src/pynumbra/
 | `evaluation/` | Volumetric segmentation metrics, error maps, clustered bootstrap CIs | Model training or DICOM parsing |
 | `analysis/` | Attributions, controlled interventions, uncertainty & calibration | Causal clinical claims without evidence |
 | `artifacts/` | Deterministic `CaseManifest` / `RunManifest`, SHA-256 cache keys | Raw PHI, paths, or framework state |
+| `studio/` | Read-only local HTTP server & serialized `StudioSession` UI bundles | Any independent scientific math, `pydicom`, or writes |
 | `cli/` | CLI argument formatting and exit codes | Reimplementation of scientific math |
 
 ### Enforced Dependency Rules
@@ -94,12 +102,13 @@ Verified automatically by [`tests/unit/test_architecture.py`](../../tests/unit/t
 - `artifacts/` must not import `pydicom`, `imaging/`, `models/`, `evaluation/`, `analysis/`, `cli/`, ML frameworks, or UI libraries.
 - `imaging/` may import `core/`, `artifacts/`, `errors`, `numpy`, and `pydicom`.
 - `models/` may import `core/`, `artifacts/`, `errors`, and `numpy`; must not import `pydicom` or `imaging/`.
-- `evaluation/` and `analysis/` may import `core/`, `artifacts/`, `models/`, `errors`, and `numpy`; must not import `pydicom`, `imaging/`, or `cli/`.
+- `evaluation/` and `analysis/` may import `core/`, `artifacts/`, `models/`, `errors`, and `numpy`; must not import `pydicom`, `imaging/`, `studio/`, or `cli/`.
+- `studio/` may import `core/`, `artifacts/`, `models/`, `evaluation/`, `analysis/`, `errors`, and `numpy`; must not import `pydicom` or `imaging/`.
 - No module in `src/pynumbra/` may have top-level or static imports of PyTorch, MONAI, TensorFlow, SimpleITK, nibabel, or GUI/web frameworks (optional extras load lazily inside functions via `importlib`).
 
 ## Public vs. Private API
 
-- **Public API:** Symbols listed in `__all__` of `pynumbra` and its subpackages (`pynumbra.core`, `pynumbra.artifacts`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.cli`, `pynumbra.errors`).
+- **Public API:** Symbols listed in `__all__` of `pynumbra` and its subpackages (`pynumbra.core`, `pynumbra.artifacts`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.studio`, `pynumbra.cli`, `pynumbra.errors`).
 - **Internal implementation details:** Modules or helpers prefixed with `_` (such as `pynumbra.imaging._tags`). Optional configuration arguments use keyword-only parameters (`*, ...`).
 
 ## Planned Architectural Extensions (Multi-Omics, Multi-Axis Fusion & PyNumbra Studio)
@@ -109,4 +118,4 @@ To ensure PyNumbra scales seamlessly beyond single-modality 3D imaging without r
 - **`core/` multi-omic & multi-modal contracts (`v0.3`):** `FeatureTable` and `MultimodalCase` dataclasses pairing `CaseRef`/timepoint identity with arbitrary named axes (volumetric `SpatialImage`, IBSI radiomics, clinical tabular covariates, RNA-seq/mutation/CNV/methylation matrices, or clinical text) while treating missing modalities as first-class (`None` / explicit missingness masks, never silent zeros).
 - **Extended `models/` & `tasks/` (`v0.3`–`v0.5`):** Optional lazy adapters for `scikit-learn`, `XGBoost`, survival estimators, `MONAI`, `nnU-Net v2`, `Transformers`/LLMs, and multi-head/multi-omic fusion architectures exposing per-head `TargetSpec` selectors and calibration semantics.
 - **Extended `evaluation/` & `analysis/` (`v0.3`–`v0.5`):** Classification (`AUROC`, `AUPRC`), censored survival (`C-index`, time-dependent AUC, IPCW Brier), regional dose/DVH error, longitudinal registration QC, LLM evidence-span auditing, `SHAP`, Grad-CAM, and representation geometry (`PCA`/`UMAP`/`CKA` fit strictly on reference cohorts) + stability-checked failure discovery.
-- **Deep model exploration & optional `PyNumbra Studio` (`v0.6`):** Executed computation graph builders (`torch.fx` + runtime forward-hook fallback handling control flow and reused modules), channel diagnostics/ablations, and an optional local UI layer consuming Python engine outputs and `RunManifest` artifacts without reimplementing any scientific computation in frontend code.
+- **Deep model exploration & optional `PyNumbra Studio` (`v0.6` Implemented):** Executed computation graph builders (`trace_executed_graph` using runtime forward hooks + non-fatal `torch.fx` fallback handling control flow and reused modules), channel diagnostics/ablations (`diagnose_layer_channels`, `run_channel_ablation`), checkpoint comparison (`compare_model_adapters`), and the optional zero-dependency local `PyNumbra Studio` (`pynumbra studio`) consuming Python engine outputs and `RunManifest` artifacts without reimplementing any scientific computation in frontend code.
