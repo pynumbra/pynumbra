@@ -39,10 +39,12 @@ def create_studio_server(
         def log_message(self, format: str, *args: object) -> None:
             return
 
-        def _send_json(self, status: int, payload: Any) -> None:
+        def _send_json(self, status: int, payload: Any, *, filename: str | None = None) -> None:
             body = json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            if filename is not None:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -88,8 +90,27 @@ def create_studio_server(
             if path == "/api/comparison":
                 self._send_json(HTTPStatus.OK, session.comparison_payload())
                 return
+            if path == "/api/analytics":
+                self._send_json(HTTPStatus.OK, session.analytics_payload())
+                return
+            if path == "/api/interventions":
+                self._send_json(HTTPStatus.OK, session.interventions_payload())
+                return
+            if path == "/api/discovery":
+                self._send_json(HTTPStatus.OK, session.discovery_payload())
+                return
+            if path == "/api/nlp":
+                self._send_json(HTTPStatus.OK, session.nlp_payload())
+                return
             if path == "/api/manifests":
                 self._send_json(HTTPStatus.OK, session.manifests_payload())
+                return
+            if path == "/api/export/session.json":
+                self._send_json(
+                    HTTPStatus.OK,
+                    session.full_export_dict(),
+                    filename="pynumbra-studio-session.json",
+                )
                 return
 
             parts = [urllib.parse.unquote(seg) for seg in path.strip("/").split("/") if seg]
@@ -102,12 +123,40 @@ def create_studio_server(
                 case_id = parts[2]
                 plane_raw = qs.get("plane", ["axial"])[0]
                 idx_str = qs.get("index", [None])[0]
+                overlay_key = qs.get("overlay", [None])[0]
                 try:
                     idx_val = int(idx_str) if idx_str is not None else None
                     payload = session.slice_payload(
                         case_id,
                         plane=cast(PlaneName, plane_raw),
                         index=idx_val,
+                        overlay_key=overlay_key,
+                    )
+                except (ValueError, PyNumbraError) as exc:
+                    status = (
+                        HTTPStatus.NOT_FOUND
+                        if case_id not in session.cases
+                        else HTTPStatus.BAD_REQUEST
+                    )
+                    self._send_json(status, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, payload)
+                return
+            if (
+                len(parts) == 4
+                and parts[0] == "api"
+                and parts[1] == "cases"
+                and parts[3] == "voxel"
+            ):
+                case_id = parts[2]
+                try:
+                    s_raw = qs.get("s", [None])[0]
+                    r_raw = qs.get("r", [None])[0]
+                    c_raw = qs.get("c", [None])[0]
+                    if s_raw is None or r_raw is None or c_raw is None:
+                        raise ValueError("Missing required voxel indices: s, r, c.")
+                    payload = session.voxel_payload(
+                        case_id, s=int(s_raw), r=int(r_raw), c=int(c_raw)
                     )
                 except (ValueError, PyNumbraError) as exc:
                     status = (

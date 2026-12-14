@@ -1,15 +1,16 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PyNumbra Studio — Research Workbench</title>
+  <title>PyNumbra Studio — Biomedical AI Research Workbench</title>
   <style>
     :root {
       --bg: #0b132b;
-      --surface: #131f3a;
-      --card: #1c2948;
-      --border: #2c3e66;
+      --surface: #111c38;
+      --card: #192647;
+      --card-alt: #131f3b;
+      --border: #2a3c66;
       --text: #f8fafc;
       --muted: #94a3b8;
       --accent: #2563eb;
@@ -17,6 +18,24 @@
       --green: #10b981;
       --red: #ef4444;
       --amber: #f59e0b;
+      --canvas-bg: #020617;
+      --code-bg: #050b1a;
+    }
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --card: #ffffff;
+      --card-alt: #f8fafc;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #1d4ed8;
+      --cyan: #0284c7;
+      --green: #059669;
+      --red: #dc2626;
+      --amber: #d97706;
+      --canvas-bg: #0f172a;
+      --code-bg: #f8fafc;
     }
     * { box-sizing: border-box; }
     body {
@@ -24,138 +43,232 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
+      line-height: 1.45;
     }
     header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 14px 24px;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 22px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge {
       font-size: 12px;
+      font-weight: 600;
       padding: 3px 9px;
       border-radius: 999px;
       background: rgba(0, 210, 255, 0.14);
       color: var(--cyan);
       border: 1px solid rgba(0, 210, 255, 0.35);
     }
-    .warn {
+    .pill-warn {
       font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14);
       color: var(--amber);
+      border: 1px solid rgba(245, 158, 11, 0.4);
     }
+    .btn, nav button {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12.5px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover, nav button:hover { border-color: var(--cyan); }
+    .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     nav {
       display: flex;
-      gap: 8px;
-      padding: 10px 24px;
+      gap: 6px;
+      padding: 9px 22px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       flex-wrap: wrap;
     }
-    nav button {
-      background: var(--card);
-      color: var(--text);
-      border: 1px solid var(--border);
-      padding: 8px 14px;
-      border-radius: 8px;
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 13px;
-    }
     nav button.active {
       background: var(--accent);
+      color: #fff;
       border-color: var(--cyan);
     }
-    main { padding: 20px 24px; max-width: 1360px; margin: 0 auto; }
+    main { padding: 18px 22px; max-width: 1460px; margin: 0 auto; }
     .panel { display: none; }
     .panel.active { display: block; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 16px;
-      margin-bottom: 16px;
+      padding: 15px;
+      margin-bottom: 14px;
     }
-    h2, h3 { margin-top: 0; font-size: 16px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    .card-muted {
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px;
+    }
+    .banner {
+      border-left: 4px solid var(--amber);
+      background: rgba(245, 158, 11, 0.11);
+      padding: 9px 12px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      margin-bottom: 12px;
+    }
+    .banner-info {
+      border-left-color: var(--cyan);
+      background: rgba(0, 210, 255, 0.1);
+    }
+    h2, h3, h4 { margin-top: 0; margin-bottom: 10px; font-size: 15.5px; }
+    h4 { font-size: 13.5px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; }
     th { color: var(--muted); font-weight: 600; }
-    tr:hover td { background: rgba(37, 99, 235, 0.12); }
-    .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-bottom: 14px; }
-    select, input[type="range"] {
-      background: var(--surface);
+    tr:hover td { background: rgba(37, 99, 235, 0.1); }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; font-size: 12.5px; }
+    select, input[type="text"], input[type="search"], input[type="number"] {
+      background: var(--card-alt);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 5px 8px;
+      font-size: 12.5px;
     }
-    canvas {
-      width: 100%;
-      max-height: 360px;
-      object-fit: contain;
-      background: #020617;
+    input[type="range"] { accent-color: var(--cyan); vertical-align: middle; }
+    .mpr-stage {
+      height: 320px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--canvas-bg);
       border-radius: 8px;
       border: 1px solid var(--border);
-      image-rendering: pixelated;
+      overflow: hidden;
+    }
+    canvas {
+      max-width: 100%;
+      max-height: 100%;
+      display: block;
+      background: var(--canvas-bg);
+      cursor: crosshair;
     }
     .bar-track {
       width: 100%;
-      height: 12px;
-      background: #0f172a;
-      border-radius: 6px;
+      height: 10px;
+      background: var(--code-bg);
+      border-radius: 5px;
       overflow: hidden;
+      border: 1px solid var(--border);
     }
     .bar-fill { height: 100%; background: var(--cyan); }
     pre {
-      background: #020617;
+      background: var(--code-bg);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 12px;
+      padding: 11px;
       overflow-x: auto;
-      font-size: 12px;
-      color: #cbd5e1;
+      font-size: 11.5px;
+      margin: 0;
     }
-    .pill-dead { color: #fecaca; background: rgba(239,68,68,0.2); padding: 2px 6px; border-radius: 4px; }
-    .pill-ok { color: #bbf7d0; background: rgba(16,185,129,0.2); padding: 2px 6px; border-radius: 4px; }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-right: 4px; }
+    .pill-ok { color: #10b981; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.35); }
+    .pill-bad { color: #ef4444; background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.35); }
+    .pill-warn-sm { color: #f59e0b; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.35); }
+    .pill-off { color: var(--muted); background: rgba(148, 163, 184, 0.12); border: 1px solid var(--border); }
+    .legend-bar { height: 12px; width: 220px; border-radius: 6px; border: 1px solid var(--border); }
+    .svg-wrap { width: 100%; overflow-x: auto; }
+    svg.chart { width: 100%; height: auto; display: block; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .kpi-val { font-size: 22px; font-weight: 700; margin: 2px 0; }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <strong style="font-size: 18px;">PyNumbra Studio</strong>
+      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#1a237e" />
+        <path d="M8 22 C8 11, 14 10, 16 16 C18 22, 24 21, 24 10" stroke="#00d2ff" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+      </svg>
+      <strong style="font-size: 17px;">PyNumbra Studio</strong>
       <span id="session-title" class="badge">Loading...</span>
+      <span id="model-badge" class="badge"></span>
     </div>
-    <span class="warn">Research Use Only — Read-only mirror of Python engine &amp; RunManifests</span>
+    <div class="header-actions">
+      <span class="pill-warn">Research Use Only — Read-only mirror of Python engine</span>
+      <button id="btn-theme" class="btn" title="Toggle Dark/Light Theme">Theme</button>
+      <a class="btn btn-primary" href="/api/export/session.json" download="pynumbra-studio-session.json">Export JSON</a>
+    </div>
   </header>
 
   <nav id="tabs">
-    <button class="active" data-tab="cohort">Cohort Browser</button>
-    <button data-tab="viewer">3-View Slice Viewer</button>
-    <button data-tab="graph">Executed Model Graph</button>
-    <button data-tab="channels">Channels &amp; Ablation</button>
-    <button data-tab="comparison">Checkpoints &amp; Manifests</button>
+    <button class="active" data-tab="cohort">1. Cohort &amp; Triage</button>
+    <button data-tab="viewer">2. 3-View MPR Viewer</button>
+    <button data-tab="graph">3. Model &amp; Executed Graph</button>
+    <button data-tab="channels">4. Channels &amp; Interventions</button>
+    <button data-tab="analytics">5. Analytics &amp; Dose/DVH</button>
+    <button data-tab="discovery">6. Discovery &amp; Clinical NLP</button>
+    <button data-tab="comparison">7. Checkpoints &amp; Provenance</button>
   </nav>
 
   <main>
+    <!-- 1. Cohort & Triage -->
     <section id="tab-cohort" class="panel active">
+      <div id="cohort-stats" class="grid-4"></div>
       <div class="card">
-        <h3>Cohort Summary &amp; Subgroup Filter</h3>
+        <h3>Case Triage &amp; Multimodal Inventory</h3>
         <div class="controls">
-          <label>Subgroup: <select id="subgroup-filter"><option value="all">All</option></select></label>
-          <span id="cohort-meta" style="color: var(--muted); font-size: 13px;"></span>
+          <label>Search: <input type="search" id="case-search" placeholder="case ID or note..." /></label>
+          <label>Subgroup: <select id="subgroup-filter"><option value="all">All Subgroups</option></select></label>
+          <label>Sort:
+            <select id="case-sort">
+              <option value="dice_asc">Worst Dice First (Triage)</option>
+              <option value="dice_desc">Best Dice First</option>
+              <option value="hd95_desc">Highest HD95 First</option>
+              <option value="case_id">Case ID (A-Z)</option>
+            </select>
+          </label>
+          <span id="cohort-meta" class="muted"></span>
         </div>
-        <div id="cohort-stats" class="grid-3"></div>
         <table>
-          <thead><tr><th>Case ID</th><th>Subgroup</th><th>Shape</th><th>Spacing (mm)</th><th>Metrics</th><th>Action</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Case ID</th>
+              <th>Subgroup</th>
+              <th>Shape (S,R,C)</th>
+              <th>Spacing (mm)</th>
+              <th>Modalities</th>
+              <th>Metrics</th>
+              <th>Notes</th>
+              <th>Inspect</th>
+            </tr>
+          </thead>
           <tbody id="case-table"></tbody>
         </table>
       </div>
+      <div class="card" id="subgroup-card" style="display:none;">
+        <h3>Subgroup Metric Breakdown</h3>
+        <div id="subgroup-table"></div>
+      </div>
     </section>
 
+    <!-- 2. 3-View MPR Viewer -->
     <section id="tab-viewer" class="panel">
       <div class="card">
         <div class="controls">
@@ -166,54 +279,159 @@
               <option value="lung">Lung (W=1500, L=-600)</option>
               <option value="bone">Bone (W=2000, L=400)</option>
               <option value="auto">Full Range</option>
+              <option value="custom">Custom W/L</option>
             </select>
           </label>
-          <label><input type="checkbox" id="chk-gt" checked /> GT Contour (Lime)</label>
-          <label><input type="checkbox" id="chk-pred" checked /> Pred Contour (Cyan)</label>
-          <label><input type="checkbox" id="chk-err" /> Error Map (TP/FP/FN)</label>
-          <label><input type="checkbox" id="chk-ov" /> Intensity/Overlay</label>
+          <label>W: <input type="number" id="wl-width" value="400" style="width:72px;" /></label>
+          <label>L: <input type="number" id="wl-level" value="40" style="width:72px;" /></label>
+          <label>Overlay: <select id="overlay-select"></select></label>
+          <label>Opacity: <input type="range" id="overlay-alpha" min="0" max="100" value="48" style="width:90px;" /></label>
+          <label><input type="checkbox" id="chk-gt" checked /> GT</label>
+          <label><input type="checkbox" id="chk-pred" checked /> Pred</label>
+          <label><input type="checkbox" id="chk-err" /> Error Map</label>
+          <label><input type="checkbox" id="chk-ov" checked /> Overlay</label>
+          <label><input type="checkbox" id="chk-cross" checked /> Crosshairs</label>
         </div>
+
+        <div class="controls" id="overlay-legend-row" style="padding:8px 10px;background:var(--card-alt);border-radius:8px;border:1px solid var(--border);">
+          <strong id="ov-legend-title" style="font-size:12.5px;">Overlay</strong>
+          <span id="ov-min" class="mono muted">0</span>
+          <div id="ov-legend-bar" class="legend-bar"></div>
+          <span id="ov-max" class="mono muted">1</span>
+          <span id="ov-baseline" class="muted"></span>
+        </div>
+
         <div class="grid-3">
           <div>
-            <h3>Axial <span id="lbl-axial"></span></h3>
-            <input type="range" id="rng-axial" min="0" max="0" value="0" style="width:100%;margin-bottom:8px;" />
-            <canvas id="cvs-axial"></canvas>
+            <h3>Axial (S) <span id="lbl-axial" class="muted mono"></span></h3>
+            <input type="range" id="rng-axial" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;" />
+            <div class="mpr-stage"><canvas id="cvs-axial"></canvas></div>
           </div>
           <div>
-            <h3>Coronal <span id="lbl-coronal"></span></h3>
-            <input type="range" id="rng-coronal" min="0" max="0" value="0" style="width:100%;margin-bottom:8px;" />
-            <canvas id="cvs-coronal"></canvas>
+            <h3>Coronal (R) <span id="lbl-coronal" class="muted mono"></span></h3>
+            <input type="range" id="rng-coronal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;" />
+            <div class="mpr-stage"><canvas id="cvs-coronal"></canvas></div>
           </div>
           <div>
-            <h3>Sagittal <span id="lbl-sagittal"></span></h3>
-            <input type="range" id="rng-sagittal" min="0" max="0" value="0" style="width:100%;margin-bottom:8px;" />
-            <canvas id="cvs-sagittal"></canvas>
+            <h3>Sagittal (C) <span id="lbl-sagittal" class="muted mono"></span></h3>
+            <input type="range" id="rng-sagittal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;" />
+            <div class="mpr-stage"><canvas id="cvs-sagittal"></canvas></div>
           </div>
+        </div>
+
+        <div id="voxel-readout" class="card-muted mono" style="margin-top:12px;font-size:12px;">
+          Click any slice to lock 3D crosshairs &amp; inspect exact LPS coordinates (mm), HU, masks, and overlays. Scroll wheel steps slices.
         </div>
       </div>
     </section>
 
+    <!-- 3. Model & Executed Graph -->
     <section id="tab-graph" class="panel">
       <div class="card">
-        <h3>Model Capabilities &amp; Executed Computation Graph</h3>
-        <div id="graph-meta" style="margin-bottom:12px; font-size:13px; color:var(--muted);"></div>
-        <div id="graph-body"></div>
+        <h3>Model Contract &amp; Capability Negotiation</h3>
+        <div id="model-cap-grid" style="margin-bottom:10px;"></div>
+        <div id="graph-meta" class="muted"></div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="controls" style="justify-content:space-between;margin-bottom:6px;">
+            <h3 style="margin:0;">Executed Computation Graph (Click Node)</h3>
+            <button id="btn-copy-mermaid" class="btn">Copy Mermaid</button>
+          </div>
+          <div class="controls muted" style="margin-bottom:8px;">
+            <span class="pill pill-ok">Blue: Executed Once</span>
+            <span class="pill pill-warn-sm">Amber: Reused Weight-Tied Call</span>
+          </div>
+          <div id="graph-svg" class="svg-wrap"></div>
+        </div>
+        <div class="card">
+          <h3>Node Inspector &amp; Dynamic Control-Flow Diagnostics</h3>
+          <div id="graph-node-detail" class="card-muted" style="margin-bottom:12px;">Select a node in the executed graph to inspect tensor shapes &amp; parameters.</div>
+          <div id="graph-unexecuted" style="margin-bottom:12px;"></div>
+          <div id="graph-table-wrap"></div>
+        </div>
       </div>
     </section>
 
+    <!-- 4. Channels & Interventions -->
     <section id="tab-channels" class="panel">
       <div class="grid-2">
         <div class="card">
-          <h3>Layer Channel Diagnostics (Dead / Saturated)</h3>
+          <div class="controls" style="justify-content:space-between;">
+            <h3 style="margin:0;">Channel Health Diagnostics</h3>
+            <label>Layer: <select id="channel-layer-select"></select></label>
+          </div>
           <div id="channel-diag-body"></div>
         </div>
         <div class="card">
-          <h3>Controlled Channel Ablation (vs. Random Controls)</h3>
-          <div id="channel-abl-body"></div>
+          <h3>Channel Ablation vs. Matched Random Controls</h3>
+          <div id="channel-abl-svg" class="svg-wrap"></div>
+          <div id="channel-abl-body" style="margin-top:10px;"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Attribution &amp; Controlled Spatial Occlusion</h3>
+          <div id="interventions-body"></div>
+        </div>
+        <div class="card">
+          <h3>Multi-Modal / Multi-Omic Ablation Sensitivity</h3>
+          <div id="modality-abl-svg" class="svg-wrap"></div>
+          <div id="modality-abl-body" style="margin-top:10px;"></div>
         </div>
       </div>
     </section>
 
+    <!-- 5. Analytics & Dose/DVH -->
+    <section id="tab-analytics" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Calibration Reliability Diagram</h3>
+          <div id="cal-svg" class="svg-wrap"></div>
+          <div id="cal-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+        <div class="card">
+          <h3>Selective Prediction Risk-Coverage Curve</h3>
+          <div id="rc-svg" class="svg-wrap"></div>
+          <div id="rc-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Cumulative DVH Curves</h3>
+          <div id="dvh-svg" class="svg-wrap"></div>
+          <div id="dvh-table" style="margin-top:10px;"></div>
+        </div>
+        <div class="card">
+          <h3>Dose Prediction, Classification, Survival &amp; External Validation</h3>
+          <div id="dose-eval-body"></div>
+          <div id="cls-surv-ext-body" style="margin-top:12px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Discovery & Clinical NLP -->
+    <section id="tab-discovery" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Reference-PCA Representation &amp; Failure Clusters (Click Case)</h3>
+          <div id="discovery-status" style="margin-bottom:10px;"></div>
+          <div id="pca-svg" class="svg-wrap"></div>
+        </div>
+        <div class="card">
+          <h3>Cases &times; Modalities Availability Matrix</h3>
+          <div id="modality-matrix-body"></div>
+          <div id="discovery-clusters-body" style="margin-top:12px;"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Clinical NLP Evidence-Span Provenance Audit</h3>
+        <div class="banner"><strong>Scientific Guardrail:</strong> Verification checks citation substring grounding; unverified free-text rationales never prove model reasoning (`reasoning_not_verified`). Raw clinical text stays private and is never emitted.</div>
+        <div id="nlp-body"></div>
+      </div>
+    </section>
+
+    <!-- 7. Checkpoints & Provenance -->
     <section id="tab-comparison" class="panel">
       <div class="grid-2">
         <div class="card">
@@ -221,7 +439,11 @@
           <div id="cmp-body"></div>
         </div>
         <div class="card">
-          <h3>RunManifests (Deterministic SHA-256 Provenance)</h3>
+          <h3>RunManifests &amp; CaseManifests (SHA-256 Provenance)</h3>
+          <div class="controls" style="justify-content:space-between;">
+            <span class="muted">Deterministic, identifier-free JSON bundles</span>
+            <button id="btn-copy-manifests" class="btn">Copy JSON</button>
+          </div>
           <pre id="manifest-body"></pre>
         </div>
       </div>
@@ -229,11 +451,43 @@
   </main>
 
   <script>
-    const state = { overview: null, activeCase: null };
+    const state = {
+      overview: null,
+      activeCase: null,
+      crosshair: { s: 0, r: 0, c: 0 },
+      lastPlane: "axial",
+      planes: { axial: null, coronal: null, sagittal: null },
+      graph: null,
+      channels: null,
+      manifestsText: "",
+    };
+
+    try {
+      const savedTheme = localStorage.getItem("pynumbra_studio_theme");
+      if (savedTheme === "light" || savedTheme === "dark") {
+        document.documentElement.setAttribute("data-theme", savedTheme);
+      }
+    } catch (_) {}
+
+    document.getElementById("btn-theme").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      const nxt = cur === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", nxt);
+      try { localStorage.setItem("pynumbra_studio_theme", nxt); } catch (_) {}
+    });
 
     async function fetchJson(url) {
       const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} on ${url}`);
       return res.json();
+    }
+
+    function esc(v) {
+      return String(v ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
+    }
+
+    function fmt(v, digits = 3) {
+      return typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "-";
     }
 
     function activateTab(tabName) {
@@ -242,27 +496,105 @@
     }
     document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => activateTab(b.dataset.tab)));
 
-    function getWindowBounds(payload) {
-      const preset = document.getElementById("window-preset").value;
-      if (preset === "soft") return [-160, 240];
-      if (preset === "lung") return [-1350, 150];
-      if (preset === "bone") return [-600, 1400];
-      return [payload.volume_min, Math.max(payload.volume_min + 1e-6, payload.volume_max)];
+    document.addEventListener("keydown", e => {
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+      const tabOrder = ["cohort", "viewer", "graph", "channels", "analytics", "discovery", "comparison"];
+      const num = parseInt(e.key, 10);
+      if (num >= 1 && num <= tabOrder.length) activateTab(tabOrder[num - 1]);
+      if (document.getElementById("tab-viewer").classList.contains("active") && (e.key === "[" || e.key === "]")) {
+        const rng = document.getElementById("rng-" + state.lastPlane);
+        const nxt = Number(rng.value) + (e.key === "]" ? 1 : -1);
+        if (nxt >= 0 && nxt <= Number(rng.max)) { rng.value = nxt; loadPlane(state.lastPlane); }
+      }
+    });
+
+    function colormapRGB(name, t) {
+      const u = Math.max(0, Math.min(1, t));
+      if (name === "viridis") {
+        const r = Math.round(68 + 185 * Math.pow(u, 1.5));
+        const g = Math.round(1 + 225 * Math.sin(u * Math.PI * 0.8));
+        const b = Math.round(84 + 140 * Math.sin((1 - u) * Math.PI * 0.75) * (1 - u * 0.5));
+        return [Math.min(255, r), Math.min(255, g), Math.min(255, b)];
+      }
+      if (name === "rdbu") {
+        if (u < 0.5) {
+          const s = u * 2;
+          return [Math.round(33 + 215 * s), Math.round(102 + 145 * s), Math.round(172 + 78 * s)];
+        }
+        const s = (u - 0.5) * 2;
+        return [Math.round(248 - 70 * s), Math.round(247 - 215 * s), Math.round(250 - 210 * s)];
+      }
+      if (name === "turbo") {
+        const r = Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 3))));
+        const g = Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 2))));
+        const b = Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 1))));
+        return [r, g, b];
+      }
+      // inferno default
+      const r = Math.round(255 * Math.min(1, u * 1.45));
+      const g = Math.round(255 * Math.pow(u, 2.0));
+      const b = Math.round(255 * (0.45 * Math.sin(u * Math.PI) + 0.35 * Math.pow(u, 4)));
+      return [r, g, b];
     }
 
-    function drawPlaneCanvas(canvasId, payload) {
-      const cvs = document.getElementById(canvasId);
+    function updateLegendBar(meta, ovMin, ovMax) {
+      const bar = document.getElementById("ov-legend-bar");
+      const row = document.getElementById("overlay-legend-row");
+      if (!meta && ovMin == null) { row.style.display = "none"; return; }
+      row.style.display = "flex";
+      const cmap = meta?.colormap || "inferno";
+      const stops = [0, 0.25, 0.5, 0.75, 1].map(t => `rgb(${colormapRGB(cmap, t).join(",")}) ${t * 100}%`).join(", ");
+      bar.style.background = `linear-gradient(90deg, ${stops})`;
+      document.getElementById("ov-legend-title").textContent = `${meta?.label || "Overlay"} (${meta?.intensity_unit || "unit"})`;
+      document.getElementById("ov-min").textContent = (ovMin ?? 0).toFixed(2);
+      document.getElementById("ov-max").textContent = (ovMax ?? 1).toFixed(2);
+      document.getElementById("ov-baseline").textContent = meta?.baseline_description ? `Baseline: ${meta.baseline_description}` : "";
+    }
+
+    function getWindowBounds(payload) {
+      const preset = document.getElementById("window-preset").value;
+      const wEl = document.getElementById("wl-width");
+      const lEl = document.getElementById("wl-level");
+      let w = 400, l = 40;
+      if (preset === "soft") { w = 400; l = 40; }
+      else if (preset === "lung") { w = 1500; l = -600; }
+      else if (preset === "bone") { w = 2000; l = 400; }
+      else if (preset === "auto") {
+        const lo = payload.volume_min, hi = Math.max(lo + 1e-6, payload.volume_max);
+        wEl.value = Math.round(hi - lo); lEl.value = Math.round((hi + lo) / 2);
+        return [lo, hi];
+      } else {
+        return [Number(lEl.value) - Math.max(1, Number(wEl.value)) / 2, Number(lEl.value) + Math.max(1, Number(wEl.value)) / 2];
+      }
+      wEl.value = w; lEl.value = l;
+      return [l - w / 2, l + w / 2];
+    }
+
+    function drawPlaneCanvas(plane, payload) {
+      const cvs = document.getElementById("cvs-" + plane);
       const h = payload.height, w = payload.width;
-      cvs.width = w; cvs.height = h;
-      const ctx = cvs.getContext("2d");
-      const imgData = ctx.createImageData(w, h);
+      const flipV = Boolean(payload.flip_vertical);
+
+      const off = document.createElement("canvas");
+      off.width = w; off.height = h;
+      const octx = off.getContext("2d");
+      const imgData = octx.createImageData(w, h);
       const [lo, hi] = getWindowBounds(payload);
       const showGt = document.getElementById("chk-gt").checked;
       const showPred = document.getElementById("chk-pred").checked;
       const showErr = document.getElementById("chk-err").checked;
-      const showOv = document.getElementById("chk-ov").checked;
+      const showOv = document.getElementById("chk-ov").checked && document.getElementById("overlay-select").value !== "none";
+      const alpha = Number(document.getElementById("overlay-alpha").value) / 100.0;
+      const cmap = payload.overlay_meta?.colormap || "inferno";
+
+      const isEdge = (mask, rr, cc) => {
+        if (!mask || !mask[rr][cc]) return false;
+        return rr === 0 || rr === h - 1 || cc === 0 || cc === w - 1 ||
+          !mask[rr - 1][cc] || !mask[rr + 1][cc] || !mask[rr][cc - 1] || !mask[rr][cc + 1];
+      };
 
       for (let r = 0; r < h; r++) {
+        const destRow = flipV ? (h - 1 - r) : r;
         for (let c = 0; c < w; c++) {
           const val = payload.image[r][c];
           const norm = Math.max(0, Math.min(1, (val - lo) / (hi - lo)));
@@ -270,10 +602,11 @@
 
           if (showOv && payload.overlay_map) {
             const ov = payload.overlay_map[r][c];
-            const on = Math.max(0, Math.min(1, (ov - payload.overlay_min) / Math.max(1e-6, payload.overlay_max - payload.overlay_min)));
-            R = Math.round(0.6 * R + 0.4 * (255 * on));
-            G = Math.round(0.6 * G + 0.4 * (120 * (1 - Math.abs(on - 0.5) * 2)));
-            B = Math.round(0.6 * B + 0.4 * (255 * (1 - on)));
+            const on = (ov - payload.overlay_min) / Math.max(1e-6, payload.overlay_max - payload.overlay_min);
+            const [or, og, ob] = colormapRGB(cmap, on);
+            R = Math.round((1 - alpha) * R + alpha * or);
+            G = Math.round((1 - alpha) * G + alpha * og);
+            B = Math.round((1 - alpha) * B + alpha * ob);
           }
           if (showErr && payload.error_map) {
             const ec = payload.error_map[r][c];
@@ -281,145 +614,527 @@
             else if (ec === 2) { R = 239; G = 68; B = 68; }
             else if (ec === 3) { R = 59; G = 130; B = 246; }
           }
-          const isEdge = (mask, rr, cc) => {
-            if (!mask || !mask[rr][cc]) return false;
-            return rr === 0 || rr === h - 1 || cc === 0 || cc === w - 1 ||
-              !mask[rr - 1][cc] || !mask[rr + 1][cc] || !mask[rr][cc - 1] || !mask[rr][cc + 1];
-          };
           if (showGt && isEdge(payload.reference_mask, r, c)) { R = 74; G = 222; B = 128; }
           if (showPred && isEdge(payload.prediction_mask, r, c)) { R = 0; G = 210; B = 255; }
 
-          const idx = (r * w + c) * 4;
+          const idx = (destRow * w + c) * 4;
           imgData.data[idx] = R; imgData.data[idx + 1] = G; imgData.data[idx + 2] = B; imgData.data[idx + 3] = 255;
         }
       }
-      ctx.putImageData(imgData, 0, 0);
+      octx.putImageData(imgData, 0, 0);
+
+      // Scale visible canvas buffer to true physical aspect ratio inside 360x316 box
+      const physRatio = (h * (payload.pixel_aspect || 1.0)) / Math.max(1, w);
+      let dispW = 360, dispH = Math.round(dispW * physRatio);
+      if (dispH > 316) { dispH = 316; dispW = Math.max(60, Math.round(dispH / Math.max(1e-4, physRatio))); }
+      if (dispH < 48) { dispH = 48; }
+      cvs.width = dispW; cvs.height = dispH;
+      const ctx = cvs.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.clearRect(0, 0, dispW, dispH);
+      ctx.drawImage(off, 0, 0, dispW, dispH);
+
+      if (document.getElementById("chk-cross").checked) {
+        const sr = payload.stride_r || payload.stride || 1;
+        const sc = payload.stride_c || payload.stride || 1;
+        let ry = 0, rx = 0;
+        if (plane === "axial") { ry = state.crosshair.r / sr; rx = state.crosshair.c / sc; }
+        else if (plane === "coronal") { ry = state.crosshair.s / sr; rx = state.crosshair.c / sc; }
+        else { ry = state.crosshair.s / sr; rx = state.crosshair.r / sc; }
+        if (flipV) ry = h - 1 - ry;
+        const px = ((rx + 0.5) / Math.max(1, w)) * dispW;
+        const py = ((ry + 0.5) / Math.max(1, h)) * dispH;
+        ctx.strokeStyle = "rgba(250, 204, 21, 0.9)";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(px, 0); ctx.lineTo(px, dispH);
+        ctx.moveTo(0, py); ctx.lineTo(dispW, py);
+        ctx.stroke();
+      }
+    }
+
+    async function updateVoxelReadout() {
+      if (!state.activeCase) return;
+      const { s, r, c } = state.crosshair;
+      try {
+        const vx = await fetchJson(`/api/cases/${encodeURIComponent(state.activeCase)}/voxel?s=${s}&r=${r}&c=${c}`);
+        const ovText = Object.entries(vx.overlays || {}).map(([k, o]) => `${k}=${o.value.toFixed(3)} ${o.unit}`).join(" | ");
+        const errLabels = { 0: "TN", 1: "TP", 2: "FP", 3: "FN" };
+        document.getElementById("voxel-readout").textContent =
+          `Voxel (S,R,C)=[${s}, ${r}, ${c}] | Physical LPS (mm)=[${vx.lps_mm.join(", ")}] | ` +
+          `Intensity=${vx.intensity.toFixed(2)} ${vx.intensity_unit} | ` +
+          `GT=${vx.in_reference_mask} Pred=${vx.in_prediction_mask} Err=${vx.error_code == null ? "-" : errLabels[vx.error_code]}` +
+          (ovText ? ` | Overlays: ${ovText}` : "");
+      } catch (err) {
+        document.getElementById("voxel-readout").textContent = String(err);
+      }
     }
 
     async function loadPlane(plane) {
       if (!state.activeCase) return;
       const rng = document.getElementById("rng-" + plane);
-      const data = await fetchJson(`/api/cases/${encodeURIComponent(state.activeCase)}/slice?plane=${plane}&index=${rng.value}`);
+      const ovKey = document.getElementById("overlay-select").value;
+      const ovQ = ovKey && ovKey !== "none" ? `&overlay=${encodeURIComponent(ovKey)}` : "";
+      const data = await fetchJson(`/api/cases/${encodeURIComponent(state.activeCase)}/slice?plane=${plane}&index=${rng.value}${ovQ}`);
+      state.planes[plane] = data;
       rng.max = data.max_index;
       rng.value = data.index;
-      document.getElementById("lbl-" + plane).textContent = `(${data.index} / ${data.max_index})`;
-      drawPlaneCanvas("cvs-" + plane, data);
+      if (plane === "axial") state.crosshair.s = data.index;
+      else if (plane === "coronal") state.crosshair.r = data.index;
+      else state.crosshair.c = data.index;
+      document.getElementById("lbl-" + plane).textContent =
+        `(${data.index}/${data.max_index}) · ${data.physical_width_mm ?? "-"}x${data.physical_height_mm ?? "-"} mm`;
+      updateLegendBar(data.overlay_meta, data.overlay_min, data.overlay_max);
+      drawPlaneCanvas(plane, data);
+      await updateVoxelReadout();
     }
 
     async function selectCase(caseId) {
       state.activeCase = caseId;
       document.getElementById("viewer-case").value = caseId;
+      const cMeta = state.overview.cases.find(c => c.case_id === caseId);
+      const ovSel = document.getElementById("overlay-select");
+      const prevOv = ovSel.value;
+      ovSel.innerHTML = "";
+      const avKeys = Object.keys(cMeta?.available_overlays || {});
+      avKeys.forEach(k => {
+        const opt = document.createElement("option");
+        opt.value = k; opt.textContent = cMeta.available_overlays[k].label;
+        ovSel.appendChild(opt);
+      });
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "none"; noneOpt.textContent = "None (CT Only)";
+      ovSel.appendChild(noneOpt);
+      if (prevOv && (prevOv === "none" || avKeys.includes(prevOv))) ovSel.value = prevOv;
+
+      const shape = cMeta ? cMeta.shape : [1, 1, 1];
+      state.crosshair = { s: Math.floor(shape[0] / 2), r: Math.floor(shape[1] / 2), c: Math.floor(shape[2] / 2) };
       for (const plane of ["axial", "coronal", "sagittal"]) {
-        const data = await fetchJson(`/api/cases/${encodeURIComponent(caseId)}/slice?plane=${plane}`);
-        const rng = document.getElementById("rng-" + plane);
-        rng.max = data.max_index;
-        rng.value = data.index;
-        document.getElementById("lbl-" + plane).textContent = `(${data.index} / ${data.max_index})`;
-        drawPlaneCanvas("cvs-" + plane, data);
+        const idx = plane === "axial" ? state.crosshair.s : (plane === "coronal" ? state.crosshair.r : state.crosshair.c);
+        document.getElementById("rng-" + plane).max = (plane === "axial" ? shape[0] : (plane === "coronal" ? shape[1] : shape[2])) - 1;
+        document.getElementById("rng-" + plane).value = idx;
+        await loadPlane(plane);
       }
     }
 
+    function wireMprInteractions() {
+      for (const plane of ["axial", "coronal", "sagittal"]) {
+        const cvs = document.getElementById("cvs-" + plane);
+        const rng = document.getElementById("rng-" + plane);
+        rng.addEventListener("input", () => { state.lastPlane = plane; loadPlane(plane); });
+        cvs.addEventListener("wheel", e => {
+          e.preventDefault();
+          state.lastPlane = plane;
+          const step = e.deltaY > 0 ? 1 : -1;
+          const nxt = Math.max(0, Math.min(Number(rng.max), Number(rng.value) + step));
+          if (nxt !== Number(rng.value)) { rng.value = nxt; loadPlane(plane); }
+        }, { passive: false });
+        cvs.addEventListener("click", async e => {
+          const payload = state.planes[plane];
+          if (!payload) return;
+          const rect = cvs.getBoundingClientRect();
+          let row2d = Math.max(0, Math.min(payload.height - 1, Math.floor(((e.clientY - rect.top) / rect.height) * payload.height)));
+          if (payload.flip_vertical) row2d = payload.height - 1 - row2d;
+          const col2d = Math.max(0, Math.min(payload.width - 1, Math.floor(((e.clientX - rect.left) / rect.width) * payload.width)));
+          const sr = payload.stride_r || payload.stride || 1;
+          const sc = payload.stride_c || payload.stride || 1;
+          const [S, R, C] = payload.shape_3d;
+          if (plane === "axial") {
+            state.crosshair.r = Math.min(R - 1, row2d * sr);
+            state.crosshair.c = Math.min(C - 1, col2d * sc);
+          } else if (plane === "coronal") {
+            state.crosshair.s = Math.min(S - 1, row2d * sr);
+            state.crosshair.c = Math.min(C - 1, col2d * sc);
+          } else {
+            state.crosshair.s = Math.min(S - 1, row2d * sr);
+            state.crosshair.r = Math.min(R - 1, col2d * sc);
+          }
+          document.getElementById("rng-axial").value = state.crosshair.s;
+          document.getElementById("rng-coronal").value = state.crosshair.r;
+          document.getElementById("rng-sagittal").value = state.crosshair.c;
+          for (const pl of ["axial", "coronal", "sagittal"]) await loadPlane(pl);
+        });
+      }
+      ["window-preset", "overlay-select"].forEach(id => {
+        document.getElementById(id).addEventListener("change", async () => {
+          for (const p of ["axial", "coronal", "sagittal"]) await loadPlane(p);
+        });
+      });
+      ["wl-width", "wl-level"].forEach(id => {
+        document.getElementById(id).addEventListener("change", () => {
+          document.getElementById("window-preset").value = "custom";
+          ["axial", "coronal", "sagittal"].forEach(p => state.planes[p] && drawPlaneCanvas(p, state.planes[p]));
+        });
+      });
+      ["overlay-alpha", "chk-gt", "chk-pred", "chk-err", "chk-ov", "chk-cross"].forEach(id => {
+        document.getElementById(id).addEventListener("input", () => {
+          ["axial", "coronal", "sagittal"].forEach(p => state.planes[p] && drawPlaneCanvas(p, state.planes[p]));
+        });
+      });
+    }
+
     function renderCaseTable() {
+      const q = document.getElementById("case-search").value.trim().toLowerCase();
       const flt = document.getElementById("subgroup-filter").value;
+      const sortBy = document.getElementById("case-sort").value;
+      let rows = [...state.overview.cases];
+      if (flt !== "all") rows = rows.filter(c => c.subgroup === flt);
+      if (q) rows = rows.filter(c => c.case_id.toLowerCase().includes(q) || (c.notes || "").toLowerCase().includes(q));
+      rows.sort((a, b) => {
+        if (sortBy === "dice_asc") return (a.metrics?.dice ?? 999) - (b.metrics?.dice ?? 999);
+        if (sortBy === "dice_desc") return (b.metrics?.dice ?? -999) - (a.metrics?.dice ?? -999);
+        if (sortBy === "hd95_desc") return (b.metrics?.hd95_mm ?? -999) - (a.metrics?.hd95_mm ?? -999);
+        return a.case_id.localeCompare(b.case_id);
+      });
       const tbody = document.getElementById("case-table");
       tbody.innerHTML = "";
-      for (const c of state.overview.cases) {
-        if (flt !== "all" && c.subgroup !== flt) continue;
-        const mStr = Object.entries(c.metrics).map(([k, v]) => `${k}=${v == null ? "NA" : v.toFixed(3)}`).join(", ");
+      for (const c of rows) {
+        const mStr = Object.entries(c.metrics || {}).map(([k, v]) => `${k}=${v == null ? "NA" : v.toFixed(3)}`).join(", ");
+        const mods = Object.entries(c.modalities_present || {}).map(([k, ok]) => `<span class="pill ${ok ? "pill-ok" : "pill-warn-sm"}">${esc(k)}</span>`).join("");
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td><strong>${c.case_id}</strong></td><td>${c.subgroup || "-"}</td><td>${c.shape.join("x")}</td><td>${c.spacing_mm.map(x => x.toFixed(1)).join(", ")}</td><td>${mStr}</td><td><button data-cid="${c.case_id}">Inspect</button></td>`;
+        tr.innerHTML = `<td><strong>${esc(c.case_id)}</strong></td><td>${esc(c.subgroup || "-")}</td><td class="mono">${c.shape.join("x")}</td><td class="mono">${c.spacing_mm.map(x => x.toFixed(1)).join(", ")}</td><td>${mods || "-"}</td><td class="mono">${esc(mStr)}</td><td class="muted">${esc(c.notes || "")}</td><td><button class="btn" data-cid="${esc(c.case_id)}">Inspect</button></td>`;
         tr.querySelector("button").addEventListener("click", async () => { await selectCase(c.case_id); activateTab("viewer"); });
         tbody.appendChild(tr);
+      }
+    }
+
+    function renderGraphPanel(graph, ms) {
+      const capDiv = document.getElementById("model-cap-grid");
+      const allCaps = ["predict", "activations", "input_gradients", "features", "sliding_window"];
+      const hasCaps = new Set(ms?.capabilities || []);
+      capDiv.innerHTML = allCaps.map(c => `<span class="pill ${hasCaps.has(c) ? "pill-ok" : "pill-off"}">${c}: ${hasCaps.has(c) ? "YES" : "NO"}</span>`).join("");
+      document.getElementById("graph-meta").textContent = ms ? `Model: ${ms.name} | Adapter: ${ms.adapter} | Task: ${ms.task}` : "";
+
+      if (!graph) {
+        document.getElementById("graph-svg").innerHTML = "<p class='muted'>Executed graph unavailable (requires PyTorchModelAdapter with ACTIVATIONS capability).</p>";
+        return;
+      }
+      const reused = new Set(graph.reused_modules || []);
+      const nodes = graph.nodes || [];
+      const rowH = 54, padX = 24, boxW = 360, boxH = 38;
+      const totalH = Math.max(120, nodes.length * rowH + 24);
+      const pos = {};
+      let svg = `<svg class="chart" viewBox="0 0 640 ${totalH}" xmlns="http://www.w3.org/2000/svg">`;
+      svg += `<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L6,3 z" fill="#64748b"/></marker></defs>`;
+      nodes.forEach((n, i) => {
+        const x = padX + Math.min(4, n.depth || 0) * 18, y = 14 + i * rowH;
+        pos[n.node_id] = { x: x + boxW / 2, top: y, bot: y + boxH };
+      });
+      (graph.edges || []).forEach(e => {
+        const a = pos[e.source], b = pos[e.target];
+        if (a && b) {
+          svg += `<line x1="${a.x}" y1="${a.bot}" x2="${b.x}" y2="${b.top}" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>`;
+          svg += `<text x="${Math.max(a.x, b.x) + 8}" y="${(a.bot + b.top) / 2}" fill="#94a3b8" font-size="10">[${(e.tensor_shape || []).join("x")}]</text>`;
+        }
+      });
+      nodes.forEach((n, i) => {
+        const x = padX + Math.min(4, n.depth || 0) * 18, y = 14 + i * rowH;
+        const fill = reused.has(n.module_name) ? "rgba(245,158,11,0.22)" : "rgba(37,99,235,0.22)";
+        const stroke = reused.has(n.module_name) ? "#f59e0b" : "#3b82f6";
+        svg += `<g class="gnode" data-idx="${i}" style="cursor:pointer;">
+          <rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>
+          <text x="${x + 10}" y="${y + 16}" fill="currentColor" font-size="12" font-weight="600">${esc(n.node_id)} (${esc(n.module_type)})</text>
+          <text x="${x + 10}" y="${y + 30}" fill="#94a3b8" font-size="10.5">out=${JSON.stringify(n.output_shapes)} | params=${n.param_count}</text>
+        </g>`;
+      });
+      svg += "</svg>";
+      document.getElementById("graph-svg").innerHTML = svg;
+      const unex = graph.unexecuted_modules || [];
+      document.getElementById("graph-unexecuted").innerHTML = unex.length
+        ? `<div class="banner banner-info"><strong>Skipped / Unexecuted Submodules (Static vs. Executed):</strong> ${unex.map(u => `<span class="pill pill-warn-sm">${esc(u)}</span>`).join(" ")}<br><span class="muted">Registered on the module tree but bypassed by runtime control flow on this input.</span></div>`
+        : `<div class="muted">All registered leaf modules executed on this input.</div>`;
+      document.querySelectorAll(".gnode").forEach(el => {
+        el.addEventListener("click", () => {
+          const n = nodes[Number(el.dataset.idx)];
+          document.getElementById("graph-node-detail").innerHTML =
+            `<strong>${esc(n.node_id)}</strong> (${esc(n.module_type)})<br>` +
+            `<span class="mono muted">execution_order=${n.execution_order}, call_index=${n.call_index}, params=${n.param_count}, dtype=${n.dtype}<br>` +
+            `inputs=${JSON.stringify(n.input_shapes)}<br>outputs=${JSON.stringify(n.output_shapes)}</span>`;
+        });
+      });
+
+      let th = `<p class="muted">Method: <strong>${esc(graph.trace_method)}</strong> | fx_traceable=${graph.fx_traceable} | Reused: ${esc((graph.reused_modules || []).join(", ") || "none")} | Unexecuted: ${esc((graph.unexecuted_modules || []).join(", ") || "none")}</p>`;
+      th += `<table><thead><tr><th>#</th><th>Node</th><th>Type</th><th>Params</th><th>Output</th></tr></thead><tbody>`;
+      nodes.forEach(n => { th += `<tr><td>${n.execution_order}</td><td class="mono">${esc(n.node_id)}</td><td>${esc(n.module_type)}</td><td>${n.param_count}</td><td class="mono">${JSON.stringify(n.output_shapes)}</td></tr>`; });
+      document.getElementById("graph-table-wrap").innerHTML = th + "</tbody></table>";
+    }
+
+    function renderDivergingBars(containerId, items) {
+      if (!items.length) { document.getElementById(containerId).innerHTML = "<p class='muted'>No entries.</p>"; return; }
+      const maxAbs = Math.max(1e-6, ...items.map(it => Math.max(Math.abs(it.val), Math.abs(it.ctrl || 0))));
+      const rowH = 30, W = 520, H = items.length * rowH + 24, mid = 270, halfW = 190;
+      let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+      svg += `<line x1="${mid}" y1="6" x2="${mid}" y2="${H - 12}" stroke="#64748b" stroke-width="1"/>`;
+      items.forEach((it, i) => {
+        const y = 10 + i * rowH;
+        const bw = (Math.abs(it.val) / maxAbs) * halfW;
+        const bx = it.val >= 0 ? mid : mid - bw;
+        const col = it.missing ? "#64748b" : (it.val < 0 ? "#ef4444" : "#10b981");
+        svg += `<text x="6" y="${y + 16}" fill="currentColor" font-size="11.5">${esc(it.label)}</text>`;
+        svg += `<rect x="${bx}" y="${y + 4}" width="${Math.max(2, bw)}" height="14" rx="3" fill="${col}"/>`;
+        if (it.ctrl != null) {
+          const cx = mid + (it.ctrl / maxAbs) * halfW;
+          svg += `<circle cx="${cx}" cy="${y + 11}" r="3.5" fill="#f59e0b"/>`;
+        }
+        svg += `<text x="${mid + halfW + 10}" y="${y + 16}" fill="#94a3b8" font-size="11">${it.missing ? "MISSING" : (it.val >= 0 ? "+" : "") + it.val.toFixed(4)}</text>`;
+      });
+      document.getElementById("channel-abl-svg" === containerId ? containerId : containerId).innerHTML = svg + "</svg>";
+    }
+
+    function renderAnalytics(an) {
+      if (an.calibration) {
+        const c = an.calibration;
+        const W = 380, H = 250, p = 36, sW = W - 2 * p, sH = H - 2 * p;
+        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+        svg += `<rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
+        svg += `<line x1="${p}" y1="${12 + sH}" x2="${p + sW}" y2="12" stroke="#64748b" stroke-dasharray="4,4"/>`;
+        const pts = [];
+        for (let i = 0; i < c.bin_confidences.length; i++) {
+          const x = c.bin_confidences[i], y = c.bin_accuracies[i];
+          if (x != null && y != null) pts.push([p + x * sW, 12 + (1 - y) * sH]);
+        }
+        if (pts.length) {
+          svg += `<polyline fill="none" stroke="#00d2ff" stroke-width="2.2" points="${pts.map(q => q.join(",")).join(" ")}"/>`;
+          pts.forEach(q => { svg += `<circle cx="${q[0]}" cy="${q[1]}" r="4" fill="#2563eb" stroke="#00d2ff"/>`; });
+        }
+        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Confidence -> Accuracy</text></svg>`;
+        document.getElementById("cal-svg").innerHTML = svg;
+        document.getElementById("cal-stats").textContent = `ECE=${c.expected_calibration_error.toFixed(4)} | MCE=${c.max_calibration_error.toFixed(4)} | Brier=${c.brier_score.toFixed(4)} | n=${c.n_samples}`;
+      }
+      if (an.risk_coverage) {
+        const r = an.risk_coverage;
+        const W = 380, H = 250, p = 36, sW = W - 2 * p, sH = H - 2 * p;
+        const maxR = Math.max(0.1, ...r.risks);
+        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+        svg += `<rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
+        const pts = r.coverages.map((cov, i) => [p + cov * sW, 12 + (1 - r.risks[i] / maxR) * sH]);
+        svg += `<polyline fill="none" stroke="#f59e0b" stroke-width="2.2" points="${pts.map(q => q.join(",")).join(" ")}"/>`;
+        pts.forEach(q => { svg += `<circle cx="${q[0]}" cy="${q[1]}" r="4" fill="#f59e0b"/>`; });
+        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Coverage -> Selective Error Risk</text></svg>`;
+        document.getElementById("rc-svg").innerHTML = svg;
+        document.getElementById("rc-stats").textContent = `AURC=${r.aurc.toFixed(4)} | n=${r.n_samples}`;
+      }
+      const dvhs = Object.entries(an.dvh_curves || {});
+      if (dvhs.length) {
+        const W = 440, H = 240, p = 38, sW = W - 2 * p, sH = H - 2 * p;
+        const maxD = Math.max(1, ...dvhs.flatMap(([_, d]) => d.curve_dose_gy || [d.max_gy]));
+        const colors = ["#00d2ff", "#10b981", "#f59e0b", "#ef4444"];
+        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+        svg += `<rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
+        let tbl = `<table><thead><tr><th>ROI</th><th>Vol(cc)</th><th>D95(Gy)</th><th>Mean(Gy)</th><th>D2(Gy)</th></tr></thead><tbody>`;
+        dvhs.forEach(([name, d], idx) => {
+          const col = colors[idx % colors.length];
+          const ds = d.curve_dose_gy || [], vs = d.curve_volume_pct || [];
+          if (ds.length) {
+            const pts = ds.map((gx, i) => `${p + (gx / maxD) * sW},${12 + (1 - (vs[i] || 0) / 100.0) * sH}`).join(" ");
+            svg += `<polyline fill="none" stroke="${col}" stroke-width="2.2" points="${pts}"/>`;
+          }
+          svg += `<text x="${W - 140}" y="${28 + idx * 16}" fill="${col}" font-size="11" font-weight="600">- ${esc(name)}</text>`;
+          tbl += `<tr><td><strong>${esc(name)}</strong></td><td>${d.volume_cc.toFixed(2)}</td><td>${d.d95_gy.toFixed(2)}</td><td>${d.mean_gy.toFixed(2)}</td><td>${d.d2_gy.toFixed(2)}</td></tr>`;
+        });
+        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Dose (Gy) -> Volume (%)</text></svg>`;
+        document.getElementById("dvh-svg").innerHTML = svg;
+        document.getElementById("dvh-table").innerHTML = tbl + "</tbody></table>";
+      } else {
+        document.getElementById("dvh-svg").innerHTML = "<p class='muted'>No DVH curves in session.</p>";
+      }
+      let rHtml = "";
+      if (an.dose_evaluation) {
+        const de = an.dose_evaluation;
+        rHtml += `<div class="banner"><strong>Dose Evaluation Caveat:</strong> Geometry MAE=${fmt(de.global_mae_gy, 3)} Gy, DVH score=${fmt(de.dvh_score_gy, 3)} Gy. Predicted dose distributions do not verify physical deliverability or plan QA.</div>`;
+        const rErrs = Object.values(de.roi_errors || {});
+        if (rErrs.length) {
+          rHtml += `<table><thead><tr><th>ROI</th><th>MAE (Gy)</th><th>Dmean Err</th><th>D95 Err</th><th>D2 Err</th></tr></thead><tbody>`;
+          rErrs.forEach(re => {
+            rHtml += `<tr><td><strong>${esc(re.roi_name)}</strong></td><td class="mono">${fmt(re.mae_gy, 3)}</td><td class="mono">${fmt(re.dmean_error_gy, 3)}</td><td class="mono">${fmt(re.d95_error_gy, 3)}</td><td class="mono">${fmt(re.d2_error_gy, 3)}</td></tr>`;
+          });
+          rHtml += "</tbody></table>";
+        }
+      }
+      const blocks = [];
+      if (an.classification) {
+        const cl = an.classification;
+        blocks.push(`<div class="card-muted"><strong>Classification</strong><div class="mono muted">AUROC=${fmt(cl.auroc, 3)} | AUPRC=${fmt(cl.auprc, 3)} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | F1=${fmt(cl.f1, 3)}</div></div>`);
+      }
+      if (an.survival) {
+        const sv = an.survival;
+        blocks.push(`<div class="card-muted"><strong>Survival</strong><div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} (pairs=${sv.n_comparable_pairs}) | Censored=${fmt((sv.censoring_fraction ?? 0) * 100, 0)}%</div></div>`);
+      }
+      if (an.external_validation) {
+        const ex = an.external_validation;
+        const rows = Object.entries(ex.comparisons || {}).map(([site, mp]) => `${site}: dice_delta=${fmt(mp.dice?.delta_mean, 3)}`).join("; ");
+        blocks.push(`<div class="card-muted"><strong>External Validation vs ${esc(ex.reference_site_name)}</strong><div class="mono muted">${esc(rows)}</div></div>`);
+      }
+      document.getElementById("dose-eval-body").innerHTML = rHtml;
+      document.getElementById("cls-surv-ext-body").innerHTML = blocks.join("");
+    }
+
+    function renderDiscoveryAndNlp(disc, nlp) {
+      const fd = disc.failure_discovery;
+      if (fd) {
+        const badge = `<span class="pill ${fd.stability_passed ? "pill-ok" : "pill-bad"}">Bootstrap ARI=${fd.mean_bootstrap_ari.toFixed(3)} (min=${fd.min_stability_ari}) -> ${fd.stability_passed ? "STABLE" : "UNSTABLE"}</span>`;
+        document.getElementById("discovery-status").innerHTML = `${badge} <span class="muted">Failures: ${fd.n_failure_cases}/${fd.n_cases} (thr=${fd.failure_threshold.toFixed(3)})</span>`;
+        let cHtml = `<table><thead><tr><th>Cluster</th><th>Cases</th><th>Patients</th><th>Mean Err</th><th>Median Err</th></tr></thead><tbody>`;
+        (fd.clusters || []).forEach(cl => { cHtml += `<tr><td>Cluster ${cl.cluster_id}</td><td>${cl.n_cases}</td><td>${cl.n_patients}</td><td class="mono">${fmt(cl.mean_error, 3)}</td><td class="mono">${fmt(cl.median_error, 3)}</td></tr>`; });
+        document.getElementById("discovery-clusters-body").innerHTML = cHtml + "</tbody></table>";
+      }
+      const pts = disc.representation_points || [];
+      if (pts.length) {
+        const W = 440, H = 260, p = 36, sW = W - 2 * p, sH = H - 2 * p;
+        const xs = pts.map(q => q.x), ys = pts.map(q => q.y);
+        const minX = Math.min(...xs) - 0.3, maxX = Math.max(...xs) + 0.3;
+        const minY = Math.min(...ys) - 0.3, maxY = Math.max(...ys) + 0.3;
+        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
+        pts.forEach(pt => {
+          const sx = p + ((pt.x - minX) / Math.max(1e-6, maxX - minX)) * sW;
+          const sy = 12 + (1 - (pt.y - minY) / Math.max(1e-6, maxY - minY)) * sH;
+          const col = pt.error_score > 0.2 ? "#ef4444" : "#00d2ff";
+          svg += `<g class="pca-pt" data-cid="${esc(pt.case_id)}" style="cursor:pointer;">
+            <circle cx="${sx}" cy="${sy}" r="7" fill="${col}" stroke="#fff" stroke-width="1.2"/>
+            <text x="${sx + 10}" y="${sy + 4}" fill="currentColor" font-size="11">${esc(pt.case_id)} (Dice ${pt.dice.toFixed(2)})</text>
+          </g>`;
+        });
+        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Reference PCA PC1 vs PC2 (Click point to inspect in MPR Viewer)</text></svg>`;
+        document.getElementById("pca-svg").innerHTML = svg;
+        document.querySelectorAll(".pca-pt").forEach(el => el.addEventListener("click", async () => { await selectCase(el.dataset.cid); activateTab("viewer"); }));
+      }
+      const cols = disc.modality_columns || [];
+      if (cols.length) {
+        let mh = `<table><thead><tr><th>Case</th>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>`;
+        (disc.modality_matrix || []).forEach(r => {
+          mh += `<tr><td><strong>${esc(r.case_id)}</strong></td>${cols.map(c => `<td><span class="pill ${r.modalities[c] ? "pill-ok" : "pill-warn-sm"}">${r.modalities[c] ? "PRESENT" : "MISSING"}</span></td>`).join("")}</tr>`;
+        });
+        document.getElementById("modality-matrix-body").innerHTML = mh + "</tbody></table>";
+      }
+      if (nlp) {
+        const metrics = [
+          ["Exact Accuracy", nlp.exact_accuracy],
+          ["Selective Accuracy", nlp.selective_accuracy],
+          ["Evidence Grounding", nlp.evidence_grounding_rate],
+          ["Abstention Rate", nlp.abstention_rate],
+          ["Hallucinated Spans", nlp.hallucinated_citation_rate],
+        ];
+        let nh = `<div class="grid-4">${metrics.map(([lbl, v]) => `<div class="card-muted"><div class="muted">${lbl}</div><div class="kpi-val">${v == null ? "-" : (v * 100).toFixed(1) + "%"}</div></div>`).join("")}</div>`;
+        nh += `<table><thead><tr><th>Field</th><th>n_cases</th><th>Answered</th><th>Abstained</th><th>Accuracy</th><th>Grounding</th></tr></thead><tbody>`;
+        Object.values(nlp.field_metrics || {}).forEach(fm => {
+          nh += `<tr><td><strong>${esc(fm.field_name)}</strong></td><td>${fm.n_cases}</td><td>${fm.n_answered}</td><td>${fm.n_abstained}</td><td>${(fm.accuracy * 100).toFixed(0)}%</td><td>${fm.grounding_rate == null ? "-" : (fm.grounding_rate * 100).toFixed(0) + "%"}</td></tr>`;
+        });
+        document.getElementById("nlp-body").innerHTML = nh + "</tbody></table>";
+      } else {
+        document.getElementById("nlp-body").innerHTML = "<p class='muted'>No clinical NLP extraction audit present.</p>";
       }
     }
 
     async function init() {
       state.overview = await fetchJson("/api/overview");
       document.getElementById("session-title").textContent = state.overview.title;
+      const ms = state.overview.model_spec;
+      document.getElementById("model-badge").textContent = ms ? `${ms.name} (${ms.framework})` : "Core Imaging/Eval";
 
       const subs = new Set(state.overview.cases.map(c => c.subgroup).filter(Boolean));
       const subSel = document.getElementById("subgroup-filter");
       subs.forEach(s => { const opt = document.createElement("option"); opt.value = s; opt.textContent = s; subSel.appendChild(opt); });
-      subSel.addEventListener("change", renderCaseTable);
+      ["case-search", "subgroup-filter", "case-sort"].forEach(id => document.getElementById(id).addEventListener("input", renderCaseTable));
 
       const vc = document.getElementById("viewer-case");
       state.overview.cases.forEach(c => { const opt = document.createElement("option"); opt.value = c.case_id; opt.textContent = c.case_id; vc.appendChild(opt); });
       vc.addEventListener("change", () => selectCase(vc.value));
 
-      ["axial", "coronal", "sagittal"].forEach(p => document.getElementById("rng-" + p).addEventListener("input", () => loadPlane(p)));
-      ["window-preset", "chk-gt", "chk-pred", "chk-err", "chk-ov"].forEach(id => {
-        document.getElementById(id).addEventListener("change", () => ["axial", "coronal", "sagittal"].forEach(loadPlane));
-      });
+      wireMprInteractions();
       renderCaseTable();
       if (state.overview.cases.length > 0) await selectCase(state.overview.cases[0].case_id);
 
       const cohort = await fetchJson("/api/cohort");
       if (cohort) {
-        document.getElementById("cohort-meta").textContent = `Cases: ${cohort.n_included_cases} | Patients: ${cohort.n_included_patients}`;
+        document.getElementById("cohort-meta").textContent = `Included: ${cohort.n_included_cases} cases / ${cohort.n_included_patients} patients`;
         const statsDiv = document.getElementById("cohort-stats");
-        Object.entries(cohort.overall).forEach(([k, m]) => {
+        Object.entries(cohort.overall || {}).forEach(([k, m]) => {
           const el = document.createElement("div");
           el.className = "card";
-          el.innerHTML = `<div style="color:var(--muted);font-size:12px;">${k}</div><div style="font-size:20px;font-weight:700;">${m.mean.toFixed(3)}</div><div style="font-size:12px;color:var(--cyan);">CI [${m.ci_low ? m.ci_low.toFixed(3) : "-"}, ${m.ci_high ? m.ci_high.toFixed(3) : "-"}]</div>`;
+          el.innerHTML = `<div class="muted">${esc(k)}</div><div class="kpi-val">${m.mean == null ? "NA" : m.mean.toFixed(3)}</div><div class="mono muted" style="color:var(--cyan);">95% CI [${m.ci_low != null ? m.ci_low.toFixed(3) : "-"}, ${m.ci_high != null ? m.ci_high.toFixed(3) : "-"}]</div>`;
           statsDiv.appendChild(el);
         });
+        const sgs = Object.entries(cohort.by_subgroup || {});
+        if (sgs.length) {
+          document.getElementById("subgroup-card").style.display = "block";
+          let st = `<table><thead><tr><th>Subgroup</th><th>Metric</th><th>n</th><th>Mean</th><th>95% CI</th></tr></thead><tbody>`;
+          sgs.forEach(([sg, mp]) => Object.entries(mp).forEach(([mk, mv]) => {
+            st += `<tr><td><strong>${esc(sg)}</strong></td><td>${esc(mk)}</td><td>${mv.n_cases}</td><td>${mv.mean?.toFixed(3) ?? "NA"}</td><td class="mono">[${mv.ci_low?.toFixed(3) ?? "-"}, ${mv.ci_high?.toFixed(3) ?? "-"}]</td></tr>`;
+          }));
+          document.getElementById("subgroup-table").innerHTML = st + "</tbody></table>";
+        }
       }
 
-      const graph = await fetchJson("/api/graph");
-      const ms = state.overview.model_spec;
-      document.getElementById("graph-meta").textContent = ms ? `Model: ${ms.name} (${ms.adapter}) | Capabilities: ${ms.capabilities.join(", ")}` : "";
-      if (graph) {
-        let html = `<p>Trace: <strong>${graph.trace_method}</strong> | fx_traceable=${graph.fx_traceable} | Unexecuted branches: ${graph.unexecuted_modules.join(", ") || "none"}</p>`;
-        html += "<table><thead><tr><th>Order</th><th>Node ID</th><th>Type</th><th>Params</th><th>Input Shape</th><th>Output Shape</th></tr></thead><tbody>";
-        graph.nodes.forEach(n => {
-          html += `<tr><td>${n.execution_order}</td><td>${n.node_id}</td><td>${n.module_type}</td><td>${n.param_count}</td><td>${JSON.stringify(n.input_shapes)}</td><td>${JSON.stringify(n.output_shapes)}</td></tr>`;
-        });
-        html += "</tbody></table>";
-        document.getElementById("graph-body").innerHTML = html;
-      } else {
-        document.getElementById("graph-body").innerHTML = "<p>Unavailable (requires PyTorchModelAdapter with ACTIVATIONS capability).</p>";
-      }
+      state.graph = await fetchJson("/api/graph");
+      renderGraphPanel(state.graph, ms);
+      document.getElementById("btn-copy-mermaid").addEventListener("click", () => {
+        if (state.graph?.mermaid) navigator.clipboard?.writeText(state.graph.mermaid);
+      });
 
       const ch = await fetchJson("/api/channels");
-      if (ch.diagnostics) {
-        let dHtml = "";
-        ch.diagnostics.layers.forEach(l => {
-          dHtml += `<h4>${l.layer_name} (${l.shape.join("x")})</h4><table><thead><tr><th>Ch</th><th>Mean</th><th>Zero%</th><th>Status</th></tr></thead><tbody>`;
-          l.channels.forEach(c => {
-            const st = c.is_dead ? '<span class="pill-dead">DEAD</span>' : (c.is_saturated ? '<span class="pill-dead">SAT</span>' : '<span class="pill-ok">ACTIVE</span>');
-            dHtml += `<tr><td>${c.channel_index}</td><td>${c.mean.toFixed(4)}</td><td>${(c.zero_fraction * 100).toFixed(1)}%</td><td>${st}</td></tr>`;
-          });
-          dHtml += "</tbody></table>";
+      state.channels = ch;
+      const layerSel = document.getElementById("channel-layer-select");
+      const drawLayer = idx => {
+        const l = ch.diagnostics.layers[idx];
+        let h = `<p class="muted">Shape: ${l.shape.join("x")} | Dead: ${l.dead_channel_indices.join(", ") || "none"} | Saturated: ${l.saturated_channel_indices.join(", ") || "none"}</p><table><thead><tr><th>Ch</th><th>Mean</th><th>Std</th><th>Zero%</th><th>Status</th></tr></thead><tbody>`;
+        l.channels.forEach(c => {
+          const st = c.is_dead ? '<span class="pill pill-bad">DEAD</span>' : (c.is_saturated ? '<span class="pill pill-warn-sm">SAT</span>' : '<span class="pill pill-ok">ACTIVE</span>');
+          h += `<tr><td>ch${c.channel_index}</td><td class="mono">${c.mean.toFixed(3)}</td><td class="mono">${c.std.toFixed(3)}</td><td>${(c.zero_fraction * 100).toFixed(1)}%</td><td>${st}</td></tr>`;
         });
-        document.getElementById("channel-diag-body").innerHTML = dHtml;
+        document.getElementById("channel-diag-body").innerHTML = h + "</tbody></table>";
+      };
+      if (ch.diagnostics?.layers?.length) {
+        ch.diagnostics.layers.forEach((l, i) => { const o = document.createElement("option"); o.value = i; o.textContent = l.layer_name; layerSel.appendChild(o); });
+        layerSel.addEventListener("change", () => drawLayer(Number(layerSel.value)));
+        drawLayer(0);
       } else {
-        document.getElementById("channel-diag-body").innerHTML = "<p>Channel diagnostics unavailable for current adapter.</p>";
+        document.getElementById("channel-diag-body").innerHTML = "<p class='muted'>Channel diagnostics unavailable (requires PyTorchModelAdapter).</p>";
       }
       if (ch.ablation) {
-        let aHtml = `<p>Layer: <strong>${ch.ablation.layer_name}</strong> (${ch.ablation.mode}) | Baseline=${ch.ablation.baseline_scalar.toFixed(4)}</p><table><thead><tr><th>Channels</th><th>Delta</th><th>vs Random</th></tr></thead><tbody>`;
-        ch.ablation.entries.forEach(e => {
-          aHtml += `<tr><td>[${e.channels.join(",")}]</td><td>${e.target_delta >= 0 ? "+" : ""}${e.target_delta.toFixed(5)}</td><td>${e.delta_vs_control == null ? "-" : e.delta_vs_control.toFixed(5)}</td></tr>`;
-        });
-        aHtml += "</tbody></table>";
-        document.getElementById("channel-abl-body").innerHTML = aHtml;
+        renderDivergingBars("channel-abl-svg", ch.ablation.entries.map(e => ({ label: `ch[${e.channels.join(",")}]`, val: e.target_delta, ctrl: e.control_delta_mean })));
+        document.getElementById("channel-abl-body").innerHTML = `<p class="muted">Layer: <strong>${esc(ch.ablation.layer_name)}</strong> (${ch.ablation.mode}) | Baseline=${ch.ablation.baseline_scalar.toFixed(4)} | Amber dot = matched random control mean</p>`;
       } else {
-        document.getElementById("channel-abl-body").innerHTML = "<p>Channel ablation unavailable for current adapter.</p>";
+        document.getElementById("channel-abl-svg").innerHTML = "<p class='muted'>Channel ablation unavailable.</p>";
       }
+
+      const interv = await fetchJson("/api/interventions");
+      const iCards = [];
+      if (interv.attribution) iCards.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Integrated Gradients</strong><div class="muted">${esc(interv.attribution.request.baseline_description)}</div><div class="mono muted">${Object.entries(interv.attribution.metrics).map(([k,v]) => `${k}=${v.toExponential ? (Math.abs(v) < 0.001 ? v.toExponential(2) : v.toFixed(3)) : v}`).join(" | ")}</div></div>`);
+      if (interv.occlusion) iCards.push(`<div class="card-muted"><strong>Controlled Spatial Occlusion</strong><div class="muted">${esc(interv.occlusion.request.baseline_description)}</div><div class="mono muted">${Object.entries(interv.occlusion.metrics).map(([k,v]) => `${k}=${v.toFixed(3)}`).join(" | ")}</div></div>`);
+      document.getElementById("interventions-body").innerHTML = iCards.join("") || "<p class='muted'>No intervention summaries.</p>";
+      if (interv.modality_ablation) {
+        const ma = interv.modality_ablation;
+        renderDivergingBars("modality-abl-svg", ma.entries.map(e => ({ label: e.modality, val: e.delta ?? 0, missing: e.status === "already_missing" })));
+        document.getElementById("modality-abl-body").innerHTML = `<p class="muted">Target: <strong>${esc(ma.target_name)}</strong> | Baseline=${fmt(ma.baseline_score, 4)}</p>`;
+      }
+
+      const analytics = await fetchJson("/api/analytics");
+      renderAnalytics(analytics);
+
+      const disc = await fetchJson("/api/discovery");
+      const nlp = await fetchJson("/api/nlp");
+      renderDiscoveryAndNlp(disc, nlp);
 
       const cmp = await fetchJson("/api/comparison");
       if (cmp) {
-        let cHtml = `<p>${cmp.model_a_name} vs ${cmp.model_b_name} (${cmp.output_name})</p><ul><li>Max |diff|: ${cmp.prediction_max_abs_diff.toFixed(5)}</li><li>Mean |diff|: ${cmp.prediction_mean_abs_diff.toFixed(5)}</li><li>Agreement Dice: ${cmp.prediction_dice == null ? "-" : cmp.prediction_dice.toFixed(4)}</li><li>Target Delta: ${cmp.target_delta == null ? "-" : cmp.target_delta.toFixed(5)}</li></ul>`;
+        let cHtml = `<p><strong>${esc(cmp.model_a_name)}</strong> vs <strong>${esc(cmp.model_b_name)}</strong> (${esc(cmp.output_name)})</p>`;
+        cHtml += `<div class="grid-4"><div class="card-muted"><div class="muted">Max |diff|</div><div class="kpi-val">${cmp.prediction_max_abs_diff.toFixed(4)}</div></div><div class="card-muted"><div class="muted">Mean |diff|</div><div class="kpi-val">${cmp.prediction_mean_abs_diff.toFixed(4)}</div></div><div class="card-muted"><div class="muted">Agreement Dice</div><div class="kpi-val">${cmp.prediction_dice == null ? "-" : cmp.prediction_dice.toFixed(4)}</div></div><div class="card-muted"><div class="muted">Target Delta</div><div class="kpi-val">${cmp.target_delta == null ? "-" : cmp.target_delta.toFixed(4)}</div></div></div>`;
         const ckas = Object.entries(cmp.layer_cka || {});
         if (ckas.length) {
-          cHtml += "<h4>Layer Linear CKA</h4>" + ckas.map(([k, v]) => `<div>${k}: ${v.toFixed(4)} <div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, v * 100))}%"></div></div></div>`).join("");
+          cHtml += "<h4>Per-Layer Debiased Linear CKA</h4>" + ckas.map(([k, v]) => `<div style="margin-bottom:6px;"><span class="mono">${esc(k)}: ${v.toFixed(4)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, v * 100))}%"></div></div></div>`).join("");
         }
         document.getElementById("cmp-body").innerHTML = cHtml;
       }
+
       const manifests = await fetchJson("/api/manifests");
-      document.getElementById("manifest-body").textContent = JSON.stringify(manifests, null, 2);
+      state.manifestsText = JSON.stringify(manifests, null, 2);
+      document.getElementById("manifest-body").textContent = state.manifestsText;
+      document.getElementById("btn-copy-manifests").addEventListener("click", () => navigator.clipboard?.writeText(state.manifestsText));
     }
 
-    init();
+    init().catch(err => {
+      document.getElementById("session-title").textContent = "Error: " + err.message;
+    });
   </script>
 </body>
 </html>

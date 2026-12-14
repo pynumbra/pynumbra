@@ -44,10 +44,14 @@ Given an inspected layer activation tensor $A \in \mathbb{R}^{B \times C \times 
 - **Quickstart:**
   ```sh
   uv run pynumbra studio --demo
+  # Inspect a DICOM folder (CT + optional RTSTRUCT/RTDOSE) directly:
+  uv run pynumbra studio --dicom-dir /path/to/dicom_study --recursive
   # Or export offline for inspection:
   uv run pynumbra studio --export-demo /tmp/studio_demo
   uv run pynumbra studio --session /tmp/studio_demo
   ```
+
+Studio organizes all nine PyNumbra research pillars into seven coordinated read-only panels (`Cohort & Triage`, `3-View MPR Viewer` with linked 3D LPS crosshairs and named `StudioOverlay` colormaps, `Model & Executed Graph`, `Channels & Interventions`, `Analytics & Dose/DVH`, `Discovery & Clinical NLP`, and `Checkpoints & Provenance`), backed exclusively by serialized Python engine outputs (`/api/*`, `/api/export/session.json`).
 
 ## Known Limitations
 

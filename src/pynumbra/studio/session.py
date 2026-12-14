@@ -14,6 +14,7 @@ from typing import Any, Literal, cast
 
 import numpy as np
 
+from pynumbra.analysis.ablation import ModalityAblationResult, run_modality_ablation
 from pynumbra.analysis.channels import (
     ChannelAblationResult,
     ChannelDiagnosticsReport,
@@ -21,35 +22,64 @@ from pynumbra.analysis.channels import (
     run_channel_ablation,
 )
 from pynumbra.analysis.comparison import CheckpointComparisonResult, compare_model_adapters
-from pynumbra.artifacts.manifest import write_json_atomic
+from pynumbra.analysis.contracts import AnalysisRequest, AnalysisResult
+from pynumbra.analysis.discovery import FailureDiscoveryResult, discover_failure_modes
+from pynumbra.analysis.representation import fit_reference_pca
+from pynumbra.analysis.uncertainty import (
+    CalibrationResult,
+    RiskCoverageResult,
+    calibration_metrics,
+    risk_coverage_curve,
+)
+from pynumbra.artifacts.manifest import CaseManifest, write_json_atomic
 from pynumbra.artifacts.run_manifest import RunManifest, build_run_manifest
+from pynumbra.core.dvh import DVHResult, compute_dvh
 from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.identity import CaseRef, validate_identifier
 from pynumbra.core.image import SpatialImage
+from pynumbra.core.tabular import FeatureTable, MultimodalCase
+from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
 from pynumbra.errors import ContractViolationError, InputError
+from pynumbra.evaluation.classification import ClassificationMetrics, evaluate_classification
 from pynumbra.evaluation.cohort import CaseMetricRecord, CohortResult, aggregate_cohort_metrics
+from pynumbra.evaluation.dose import DoseEvaluationResult, evaluate_dose_prediction
+from pynumbra.evaluation.external import ExternalValidationReport, evaluate_external_validation
+from pynumbra.evaluation.extraction import ExtractionAuditResult, evaluate_structured_extraction
 from pynumbra.evaluation.segmentation import build_error_map, evaluate_segmentation
+from pynumbra.evaluation.survival import SurvivalMetrics, evaluate_survival
 from pynumbra.models.callable import CallableModelAdapter
 from pynumbra.models.contracts import ModelSpec, ModelTask, TargetSpec
 from pynumbra.models.graph import ExecutedGraph, trace_executed_graph
 
 __all__ = [
     "StudioCaseBundle",
+    "StudioOverlay",
     "StudioSession",
     "build_demo_session",
 ]
 
 PlaneName = Literal["axial", "coronal", "sagittal"]
+OverlayKind = Literal["attribution", "uncertainty", "dose", "dose_diff", "generic"]
+OverlayColormap = Literal["inferno", "viridis", "rdbu", "turbo"]
+
+_VALID_OVERLAY_KINDS: frozenset[str] = frozenset(
+    {"attribution", "uncertainty", "dose", "dose_diff", "generic"}
+)
+_VALID_COLORMAPS: frozenset[str] = frozenset({"inferno", "viridis", "rdbu", "turbo"})
 
 
-def _downsample_2d(arr: np.ndarray, *, max_dim: int = 160) -> tuple[np.ndarray, int]:
-    stride = 1
-    while max(arr.shape) // stride > max_dim:
-        stride *= 2
-    if stride > 1:
-        return arr[::stride, ::stride], stride
-    return arr, 1
+def _downsample_2d(arr: np.ndarray, *, max_dim: int = 256) -> tuple[np.ndarray, int, int]:
+    """Downsample each 2D axis independently so thin-slice MPR planes keep resolution."""
+    stride_r = 1
+    while arr.shape[0] // stride_r > max_dim:
+        stride_r *= 2
+    stride_c = 1
+    while arr.shape[1] // stride_c > max_dim:
+        stride_c *= 2
+    if stride_r > 1 or stride_c > 1:
+        return arr[::stride_r, ::stride_c], stride_r, stride_c
+    return arr, 1, 1
 
 
 def _extract_plane(arr3d: np.ndarray, plane: PlaneName, index: int) -> np.ndarray:
@@ -60,6 +90,54 @@ def _extract_plane(arr3d: np.ndarray, plane: PlaneName, index: int) -> np.ndarra
     if plane == "sagittal":
         return arr3d[:, :, index]
     raise ContractViolationError(f"Unsupported slice plane {plane!r}.")
+
+
+def _serialize_dvh(dvh: DVHResult, *, max_points: int = 120) -> dict[str, Any]:
+    doses = np.asarray(dvh.dose_bins_gy, dtype=np.float64)
+    vols = np.asarray(dvh.volume_fraction, dtype=np.float64) * 100.0
+    if doses.size > max_points:
+        idx = np.linspace(0, doses.size - 1, max_points, dtype=np.int64)
+        doses = doses[idx]
+        vols = vols[idx]
+    out = dvh.to_dict()
+    out["curve_dose_gy"] = np.round(doses, 4).tolist()
+    out["curve_volume_pct"] = np.round(vols, 4).tolist()
+    return out
+
+
+@dataclass(frozen=True)
+class StudioOverlay:
+    """Named 3D scalar overlay paired with display colormap, unit, and provenance notes."""
+
+    label: str
+    image: SpatialImage
+    kind: OverlayKind = "generic"
+    colormap: OverlayColormap = "inferno"
+    baseline_description: str = ""
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        """Validate overlay label, kind, and colormap choices."""
+        if not self.label.strip():
+            raise ContractViolationError("StudioOverlay.label must be non-empty.")
+        if self.kind not in _VALID_OVERLAY_KINDS:
+            raise ContractViolationError(f"Unsupported StudioOverlay.kind {self.kind!r}.")
+        if self.colormap not in _VALID_COLORMAPS:
+            raise ContractViolationError(f"Unsupported StudioOverlay.colormap {self.colormap!r}.")
+
+    def to_meta_dict(self) -> dict[str, Any]:
+        """Serialize non-array metadata and min/max intensity range for Studio UI legends."""
+        arr = np.asarray(self.image.array, dtype=np.float64)
+        return {
+            "label": self.label,
+            "kind": self.kind,
+            "colormap": self.colormap,
+            "intensity_unit": self.image.intensity_unit,
+            "min": float(np.min(arr)),
+            "max": float(np.max(arr)),
+            "baseline_description": self.baseline_description,
+            "notes": self.notes,
+        }
 
 
 @dataclass(frozen=True)
@@ -75,9 +153,13 @@ class StudioCaseBundle:
     overlay_label: str = ""
     subgroup: str | None = None
     metrics: Mapping[str, float | None] = field(default_factory=lambda: MappingProxyType({}))
+    overlays: Mapping[str, StudioOverlay] = field(default_factory=lambda: MappingProxyType({}))
+    modalities_present: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
+    timepoint: str | None = None
+    notes: str = ""
 
     def __post_init__(self) -> None:
-        """Validate identifiers, shapes, and freeze metric mapping."""
+        """Validate identifiers, geometry shapes, and freeze immutable containers."""
         validate_identifier("case_id", self.case_id)
         ref_shape = self.image.geometry.shape
         for label, extra in (
@@ -90,7 +172,29 @@ class StudioCaseBundle:
                 raise ContractViolationError(
                     f"StudioCaseBundle {label} shape {extra.geometry.shape} != image {ref_shape}."
                 )
+
+        ov_map = dict(self.overlays)
+        for key, ov in ov_map.items():
+            if not key.strip():
+                raise ContractViolationError("StudioCaseBundle overlay key must be non-empty.")
+            if ov.image.geometry.shape != ref_shape:
+                raise ContractViolationError(
+                    f"StudioCaseBundle overlay {key!r} shape {ov.image.geometry.shape} "
+                    f"!= image {ref_shape}."
+                )
+        if self.overlay_map is not None and not ov_map:
+            ov_map["primary"] = StudioOverlay(
+                label=self.overlay_label or self.overlay_map.intensity_unit or "Overlay",
+                image=self.overlay_map,
+            )
+
+        object.__setattr__(self, "overlays", MappingProxyType(ov_map))
         object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
+        object.__setattr__(
+            self,
+            "modalities_present",
+            MappingProxyType({str(k): bool(v) for k, v in self.modalities_present.items()}),
+        )
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize non-array case metadata and metrics for overview responses."""
@@ -101,12 +205,16 @@ class StudioCaseBundle:
             "coordinate_system": self.image.geometry.coordinate_system,
             "intensity_unit": self.image.intensity_unit,
             "subgroup": self.subgroup,
+            "timepoint": self.timepoint,
+            "notes": self.notes,
             "metrics": dict(self.metrics),
+            "modalities_present": {k: bool(v) for k, v in sorted(self.modalities_present.items())},
             "has_reference_mask": self.reference_mask is not None,
             "has_prediction_mask": self.prediction_mask is not None,
             "has_error_map": self.error_map is not None,
-            "has_overlay_map": self.overlay_map is not None,
+            "has_overlay_map": bool(self.overlays) or self.overlay_map is not None,
             "overlay_label": self.overlay_label,
+            "available_overlays": {k: ov.to_meta_dict() for k, ov in sorted(self.overlays.items())},
         }
 
 
@@ -123,6 +231,20 @@ class StudioSession:
     channel_ablation: ChannelAblationResult | None = None
     checkpoint_comparison: CheckpointComparisonResult | None = None
     manifests: tuple[RunManifest, ...] = ()
+    calibration: CalibrationResult | None = None
+    risk_coverage: RiskCoverageResult | None = None
+    dvh_curves: Mapping[str, DVHResult] = field(default_factory=lambda: MappingProxyType({}))
+    dose_evaluation: DoseEvaluationResult | None = None
+    classification: ClassificationMetrics | None = None
+    survival: SurvivalMetrics | None = None
+    external_validation: ExternalValidationReport | None = None
+    occlusion_result: AnalysisResult | None = None
+    attribution_result: AnalysisResult | None = None
+    modality_ablation: ModalityAblationResult | None = None
+    failure_discovery: FailureDiscoveryResult | None = None
+    representation_points: tuple[Mapping[str, Any], ...] = ()
+    extraction_audit: ExtractionAuditResult | None = None
+    case_manifests: tuple[CaseManifest, ...] = ()
     _cached_sections: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
@@ -134,6 +256,12 @@ class StudioSession:
         if not self.cases:
             raise InputError("StudioSession must contain at least one StudioCaseBundle.")
         object.__setattr__(self, "cases", MappingProxyType(dict(self.cases)))
+        object.__setattr__(self, "dvh_curves", MappingProxyType(dict(self.dvh_curves)))
+        object.__setattr__(
+            self,
+            "representation_points",
+            tuple(dict(p) for p in self.representation_points),
+        )
         object.__setattr__(self, "_cached_sections", MappingProxyType(dict(self._cached_sections)))
 
     def cohort_payload(self) -> dict[str, Any] | None:
@@ -176,6 +304,104 @@ class StudioSession:
             return self.checkpoint_comparison.to_dict()
         return self._cached_sections.get("checkpoint_comparison")
 
+    def analytics_payload(self) -> dict[str, Any]:
+        """Return serialized calibration, risk-coverage, DVH, dose, classification & survival."""
+        cached = self._cached_sections.get("analytics")
+        cached_map = dict(cast(dict[str, Any], cached)) if isinstance(cached, dict) else {}
+        return {
+            "calibration": (
+                self.calibration.to_dict()
+                if self.calibration is not None
+                else cached_map.get("calibration")
+            ),
+            "risk_coverage": (
+                self.risk_coverage.to_dict()
+                if self.risk_coverage is not None
+                else cached_map.get("risk_coverage")
+            ),
+            "dvh_curves": (
+                {k: _serialize_dvh(v) for k, v in sorted(self.dvh_curves.items())}
+                if self.dvh_curves
+                else cached_map.get("dvh_curves", {})
+            ),
+            "dose_evaluation": (
+                self.dose_evaluation.to_dict()
+                if self.dose_evaluation is not None
+                else cached_map.get("dose_evaluation")
+            ),
+            "classification": (
+                self.classification.to_dict()
+                if self.classification is not None
+                else cached_map.get("classification")
+            ),
+            "survival": (
+                self.survival.to_dict() if self.survival is not None else cached_map.get("survival")
+            ),
+            "external_validation": (
+                self.external_validation.to_dict()
+                if self.external_validation is not None
+                else cached_map.get("external_validation")
+            ),
+        }
+
+    def interventions_payload(self) -> dict[str, Any]:
+        """Return serialized attribution, occlusion, and multi-modal ablation payloads."""
+        cached = self._cached_sections.get("interventions")
+        cached_map = dict(cast(dict[str, Any], cached)) if isinstance(cached, dict) else {}
+        return {
+            "occlusion": (
+                self.occlusion_result.to_summary_dict()
+                if self.occlusion_result is not None
+                else cached_map.get("occlusion")
+            ),
+            "attribution": (
+                self.attribution_result.to_summary_dict()
+                if self.attribution_result is not None
+                else cached_map.get("attribution")
+            ),
+            "modality_ablation": (
+                self.modality_ablation.to_dict()
+                if self.modality_ablation is not None
+                else cached_map.get("modality_ablation")
+            ),
+        }
+
+    def discovery_payload(self) -> dict[str, Any]:
+        """Return failure discovery, PCA representation points, and modality coverage matrix."""
+        cached = self._cached_sections.get("discovery")
+        cached_map = dict(cast(dict[str, Any], cached)) if isinstance(cached, dict) else {}
+        mod_keys = sorted({m for bundle in self.cases.values() for m in bundle.modalities_present})
+        mod_matrix = [
+            {
+                "case_id": cid,
+                "subgroup": self.cases[cid].subgroup,
+                "modalities": {
+                    m: self.cases[cid].modalities_present.get(m, False) for m in mod_keys
+                },
+            }
+            for cid in sorted(self.cases)
+        ]
+        return {
+            "failure_discovery": (
+                self.failure_discovery.to_dict()
+                if self.failure_discovery is not None
+                else cached_map.get("failure_discovery")
+            ),
+            "representation_points": (
+                list(self.representation_points)
+                if self.representation_points
+                else cached_map.get("representation_points", [])
+            ),
+            "modality_columns": mod_keys,
+            "modality_matrix": mod_matrix,
+        }
+
+    def nlp_payload(self) -> dict[str, Any] | None:
+        """Return clinical NLP extraction audit summary without emitting raw patient text."""
+        if self.extraction_audit is not None:
+            return self.extraction_audit.to_dict()
+        return self._cached_sections.get("extraction_audit")
+
     def manifests_payload(self) -> list[dict[str, Any]]:
         """Return serialized reproducible run manifests."""
         if self.manifests:
@@ -183,8 +409,36 @@ class StudioSession:
         cached = self._cached_sections.get("manifests")
         return list(cast(list[dict[str, Any]], cached)) if isinstance(cached, list) else []
 
+    def case_manifests_payload(self) -> list[dict[str, Any]]:
+        """Return serialized identifier-free case manifests."""
+        if self.case_manifests:
+            return [m.to_dict() for m in self.case_manifests]
+        cached = self._cached_sections.get("case_manifests")
+        return list(cast(list[dict[str, Any]], cached)) if isinstance(cached, list) else []
+
+    def full_export_dict(self) -> dict[str, Any]:
+        """Return complete non-array JSON bundle suitable for reproducible archival export."""
+        return {
+            "schema": "pynumbra.studio_export",
+            "schema_version": "2.0",
+            "overview": self.overview_dict(),
+            "cohort": self.cohort_payload(),
+            "executed_graph": self.graph_payload(),
+            "channels": self.channels_payload(),
+            "checkpoint_comparison": self.comparison_payload(),
+            "analytics": self.analytics_payload(),
+            "interventions": self.interventions_payload(),
+            "discovery": self.discovery_payload(),
+            "extraction_audit": self.nlp_payload(),
+            "run_manifests": self.manifests_payload(),
+            "case_manifests": self.case_manifests_payload(),
+        }
+
     def overview_dict(self) -> dict[str, Any]:
         """Return workspace summary consumed by the Studio navigation header and tabs."""
+        analytics = self.analytics_payload()
+        interventions = self.interventions_payload()
+        discovery = self.discovery_payload()
         return {
             "title": self.title,
             "n_cases": len(self.cases),
@@ -194,7 +448,16 @@ class StudioSession:
             "has_graph": self.graph_payload() is not None,
             "has_channels": any(v is not None for v in self.channels_payload().values()),
             "has_comparison": self.comparison_payload() is not None,
+            "has_analytics": any(bool(v) for v in analytics.values()),
+            "has_interventions": any(v is not None for v in interventions.values()),
+            "has_discovery": (
+                discovery.get("failure_discovery") is not None
+                or bool(discovery.get("representation_points"))
+                or bool(discovery.get("modality_columns"))
+            ),
+            "has_nlp": self.nlp_payload() is not None,
             "n_manifests": len(self.manifests_payload()),
+            "n_case_manifests": len(self.case_manifests_payload()),
         }
 
     def slice_payload(
@@ -203,6 +466,7 @@ class StudioSession:
         *,
         plane: PlaneName = "axial",
         index: int | None = None,
+        overlay_key: str | None = None,
     ) -> dict[str, Any]:
         """Extract one 2D orthogonal slice with aligned contours, error map, and overlay."""
         if case_id not in self.cases:
@@ -217,7 +481,8 @@ class StudioSession:
         if not (0 <= k < dim_size):
             raise InputError(f"Slice index {k} out of bounds [0, {dim_size}) for plane {plane!r}.")
 
-        img_2d, stride = _downsample_2d(_extract_plane(bundle.image.array, plane, k))
+        raw_2d = _extract_plane(bundle.image.array, plane, k)
+        img_2d, stride_r, stride_c = _downsample_2d(raw_2d)
         img_rounded = np.round(img_2d.astype(np.float64), 3).tolist()
         v_min = float(np.min(bundle.image.array))
         v_max = float(np.max(bundle.image.array))
@@ -226,32 +491,72 @@ class StudioSession:
             if sp is None:
                 return None
             sl = _extract_plane(sp.array, plane, k)
-            if stride > 1:
-                sl = sl[::stride, ::stride]
+            if stride_r > 1 or stride_c > 1:
+                sl = sl[::stride_r, ::stride_c]
             if integer:
                 return sl.astype(np.int64).tolist()
             return np.round(sl.astype(np.float64), 4).tolist()
 
         sp_3 = bundle.image.geometry.spacing
         if plane == "axial":
-            px_aspect = float(sp_3[1] / sp_3[2])
+            row_mm, col_mm = float(sp_3[1]), float(sp_3[2])
         elif plane == "coronal":
-            px_aspect = float(sp_3[0] / sp_3[2])
+            row_mm, col_mm = float(sp_3[0]), float(sp_3[2])
         else:
-            px_aspect = float(sp_3[0] / sp_3[1])
+            row_mm, col_mm = float(sp_3[0]), float(sp_3[1])
 
-        overlay_2d = _opt_2d(bundle.overlay_map)
-        ov_min = float(np.min(bundle.overlay_map.array)) if bundle.overlay_map is not None else None
-        ov_max = float(np.max(bundle.overlay_map.array)) if bundle.overlay_map is not None else None
+        eff_row_mm = row_mm * stride_r
+        eff_col_mm = col_mm * stride_c
+        px_aspect = float(eff_row_mm / eff_col_mm)
+        physical_height_mm = float(raw_2d.shape[0] * row_mm)
+        physical_width_mm = float(raw_2d.shape[1] * col_mm)
+        flip_vertical = bool(
+            plane in {"coronal", "sagittal"} and float(bundle.image.geometry.affine[2, 0]) > 0.0
+        )
+
+        selected_key: str | None = None
+        selected_overlay: StudioOverlay | None = None
+        if overlay_key is not None and overlay_key != "":
+            if overlay_key in bundle.overlays:
+                selected_key = overlay_key
+                selected_overlay = bundle.overlays[overlay_key]
+            elif overlay_key == "primary" and bundle.overlay_map is not None:
+                selected_key = "primary"
+                selected_overlay = StudioOverlay(
+                    label=bundle.overlay_label or bundle.overlay_map.intensity_unit or "Overlay",
+                    image=bundle.overlay_map,
+                )
+            else:
+                raise InputError(f"Unknown overlay_key {overlay_key!r} for case {case_id!r}.")
+        elif bundle.overlays:
+            selected_key = sorted(bundle.overlays)[0]
+            selected_overlay = bundle.overlays[selected_key]
+
+        ov_img = selected_overlay.image if selected_overlay is not None else bundle.overlay_map
+        ov_meta = selected_overlay.to_meta_dict() if selected_overlay is not None else None
+        overlay_2d = _opt_2d(ov_img)
+        ov_min = float(np.min(ov_img.array)) if ov_img is not None else None
+        ov_max = float(np.max(ov_img.array)) if ov_img is not None else None
+        ov_label = (
+            selected_overlay.label if selected_overlay is not None else (bundle.overlay_label or "")
+        )
 
         return {
             "case_id": case_id,
             "plane": plane,
             "index": k,
             "max_index": dim_size - 1,
+            "stride": stride_r,
+            "stride_r": stride_r,
+            "stride_c": stride_c,
+            "shape_3d": list(bundle.image.geometry.shape),
+            "spacing_mm": [float(x) for x in sp_3],
             "height": int(img_2d.shape[0]),
             "width": int(img_2d.shape[1]),
             "pixel_aspect": px_aspect,
+            "physical_height_mm": round(physical_height_mm, 1),
+            "physical_width_mm": round(physical_width_mm, 1),
+            "flip_vertical": flip_vertical,
             "intensity_unit": bundle.image.intensity_unit,
             "volume_min": v_min,
             "volume_max": v_max,
@@ -259,10 +564,52 @@ class StudioSession:
             "reference_mask": _opt_2d(bundle.reference_mask, integer=True),
             "prediction_mask": _opt_2d(bundle.prediction_mask, integer=True),
             "error_map": _opt_2d(bundle.error_map, integer=True),
+            "overlay_key": selected_key,
+            "overlay_meta": ov_meta,
             "overlay_map": overlay_2d,
-            "overlay_label": bundle.overlay_label,
+            "overlay_label": ov_label,
             "overlay_min": ov_min,
             "overlay_max": ov_max,
+        }
+
+    def voxel_payload(self, case_id: str, *, s: int, r: int, c: int) -> dict[str, Any]:
+        """Return exact physical LPS coordinates, CT value, masks, and overlays at ``(s, r, c)``."""
+        if case_id not in self.cases:
+            raise InputError(f"Unknown case_id {case_id!r}.")
+        bundle = self.cases[case_id]
+        shape = bundle.image.geometry.shape
+        if not (0 <= s < shape[0] and 0 <= r < shape[1] and 0 <= c < shape[2]):
+            raise InputError(f"Voxel index ({s}, {r}, {c}) out of bounds for shape {shape}.")
+        lps = bundle.image.geometry.index_to_world([s, r, c])
+        overlays_at_voxel = {
+            key: {
+                "value": float(ov.image.array[s, r, c]),
+                "unit": ov.image.intensity_unit,
+                "label": ov.label,
+            }
+            for key, ov in sorted(bundle.overlays.items())
+        }
+        return {
+            "case_id": case_id,
+            "voxel_index": [int(s), int(r), int(c)],
+            "lps_mm": [round(float(x), 3) for x in lps],
+            "coordinate_system": bundle.image.geometry.coordinate_system,
+            "intensity": float(bundle.image.array[s, r, c]),
+            "intensity_unit": bundle.image.intensity_unit,
+            "in_reference_mask": (
+                bool(bundle.reference_mask.array[s, r, c])
+                if bundle.reference_mask is not None
+                else None
+            ),
+            "in_prediction_mask": (
+                bool(bundle.prediction_mask.array[s, r, c])
+                if bundle.prediction_mask is not None
+                else None
+            ),
+            "error_code": (
+                int(bundle.error_map.array[s, r, c]) if bundle.error_map is not None else None
+            ),
+            "overlays": overlays_at_voxel,
         }
 
     def save(self, directory: str | Path) -> Path:
@@ -285,6 +632,12 @@ class StudioSession:
                 npz_kwargs["error_map"] = np.asarray(b.error_map.array, dtype=np.uint8)
             if b.overlay_map is not None:
                 npz_kwargs["overlay_map"] = np.asarray(b.overlay_map.array, dtype=np.float32)
+
+            ov_meta_entries: dict[str, dict[str, Any]] = {}
+            for ov_key, ov in sorted(b.overlays.items()):
+                npz_kwargs[f"overlay__{ov_key}"] = np.asarray(ov.image.array, dtype=np.float32)
+                ov_meta_entries[ov_key] = ov.to_meta_dict()
+
             np.savez_compressed(out_dir / arr_file, **npz_kwargs)
             case_entries.append(
                 {
@@ -293,13 +646,14 @@ class StudioSession:
                     "overlay_unit": b.overlay_map.intensity_unit
                     if b.overlay_map
                     else "attribution",
+                    "overlays_meta": ov_meta_entries,
                     "array_file": arr_file,
                 }
             )
 
         payload = {
             "schema": "pynumbra.studio_session",
-            "schema_version": "1.0",
+            "schema_version": "2.0",
             "title": self.title,
             "cases": case_entries,
             "cohort": self.cohort_payload(),
@@ -308,7 +662,12 @@ class StudioSession:
             "channel_diagnostics": self.channels_payload()["diagnostics"],
             "channel_ablation": self.channels_payload()["ablation"],
             "checkpoint_comparison": self.comparison_payload(),
+            "analytics": self.analytics_payload(),
+            "interventions": self.interventions_payload(),
+            "discovery": self.discovery_payload(),
+            "extraction_audit": self.nlp_payload(),
             "manifests": self.manifests_payload(),
+            "case_manifests": self.case_manifests_payload(),
         }
         session_path = out_dir / "session.json"
         write_json_atomic(
@@ -381,6 +740,23 @@ class StudioSession:
                     if "overlay_map" in npz
                     else None
                 )
+                overlays_loaded: dict[str, StudioOverlay] = {}
+                for ov_key, meta in item.get("overlays_meta", {}).items():
+                    arr_key = f"overlay__{ov_key}"
+                    if arr_key in npz:
+                        overlays_loaded[ov_key] = StudioOverlay(
+                            label=str(meta["label"]),
+                            image=SpatialImage(
+                                array=np.asarray(npz[arr_key], dtype=np.float32),
+                                geometry=geom,
+                                intensity_unit=str(meta.get("intensity_unit", "score")),
+                            ),
+                            kind=cast(OverlayKind, meta.get("kind", "generic")),
+                            colormap=cast(OverlayColormap, meta.get("colormap", "inferno")),
+                            baseline_description=str(meta.get("baseline_description", "")),
+                            notes=str(meta.get("notes", "")),
+                        )
+
             cases[item["case_id"]] = StudioCaseBundle(
                 case_id=item["case_id"],
                 image=img,
@@ -391,6 +767,10 @@ class StudioSession:
                 overlay_label=item.get("overlay_label", ""),
                 subgroup=item.get("subgroup"),
                 metrics=item.get("metrics", {}),
+                overlays=overlays_loaded,
+                modalities_present=item.get("modalities_present", {}),
+                timepoint=item.get("timepoint"),
+                notes=item.get("notes", ""),
             )
 
         cached = {
@@ -402,7 +782,12 @@ class StudioSession:
                 "channel_diagnostics",
                 "channel_ablation",
                 "checkpoint_comparison",
+                "analytics",
+                "interventions",
+                "discovery",
+                "extraction_audit",
                 "manifests",
+                "case_manifests",
             )
             if raw.get(k) is not None
         }
@@ -410,7 +795,7 @@ class StudioSession:
 
 
 def build_demo_session() -> StudioSession:
-    """Construct a deterministic offline multi-case demo session for PyNumbra Studio."""
+    """Construct a deterministic offline multi-pillar demo session for PyNumbra Studio."""
     rng = np.random.default_rng(2026)
     shape = (12, 32, 32)
     affine = np.diag([2.5, 1.5, 1.5, 1.0])
@@ -424,28 +809,86 @@ def build_demo_session() -> StudioSession:
 
     cases: dict[str, StudioCaseBundle] = {}
     cohort_recs: list[CaseMetricRecord] = []
+    # (case_id, patient_id, subgroup, shift_x, radius, shift_z, has_rna, embed_offset, notes)
     specs = [
-        ("DEMO_01", "pat_01", "scanner_a", 0.0, 4.5, 0.0),
-        ("DEMO_02", "pat_02", "scanner_a", 0.5, 4.5, 0.5),
-        ("DEMO_03", "pat_03", "scanner_b", 1.8, 3.8, -1.0),
-        ("DEMO_04", "pat_04", "scanner_b", 0.2, 4.2, 0.3),
+        ("DEMO_01", "pat_01", "scanner_a", 0.0, 4.5, 0.0, True, 0.0, "High agreement reference"),
+        ("DEMO_02", "pat_02", "scanner_a", 0.5, 4.4, 0.4, True, 0.2, "Minor superior offset"),
+        ("DEMO_03", "pat_03", "scanner_b", 2.2, 3.5, -1.2, False, 3.1, "Boundary shift failure"),
+        ("DEMO_04", "pat_04", "scanner_b", 0.2, 4.2, 0.3, True, 0.3, "Matched scanner_b baseline"),
+        ("DEMO_05", "pat_05", "scanner_b", 2.6, 3.2, 1.1, False, 3.4, "Low overlap + missing RNA"),
+        ("DEMO_06", "pat_06", "scanner_a", 0.3, 4.5, -0.2, True, 0.1, "Typical scanner_a case"),
     ]
-    for cid, pid, subgroup, shift_x, rad, shift_z in specs:
+
+    embeddings_rows: list[list[float]] = []
+    error_scores: list[float] = []
+    subgroups_seq: list[str] = []
+    patient_ids: list[str] = []
+    ref_doses_last: SpatialImage | None = None
+    pred_doses_last: SpatialImage | None = None
+    ptv_mask_last: SpatialImage | None = None
+    oar_mask_last: SpatialImage | None = None
+
+    for cid, pid, subgroup, shift_x, rad, shift_z, has_rna, emb_off, note in specs:
         ct_arr = rng.normal(-20.0, 12.0, size=shape).astype(np.float32)
-        gt_mask = ((zz - 6.0) ** 2 + (yy - 16.0) ** 2 + (xx - 16.0) ** 2) <= 4.5**2
+        dist2_gt = (zz - 6.0) ** 2 + (yy - 16.0) ** 2 + (xx - 16.0) ** 2
+        gt_mask = dist2_gt <= 4.5**2
+        oar_mask = ((zz - 6.0) ** 2 + (yy - 24.0) ** 2 + (xx - 16.0) ** 2) <= 2.4**2
         ct_arr[gt_mask] += 180.0
+        ct_arr[oar_mask] += 420.0
+
         pred_mask = (
             (zz - (6.0 + shift_z)) ** 2 + (yy - 16.0) ** 2 + (xx - (16.0 + shift_x)) ** 2
         ) <= rad**2
         ct_img = SpatialImage(array=ct_arr, geometry=geom, intensity_unit="HU")
         ref_img = SpatialImage(array=gt_mask, geometry=geom, intensity_unit="mask")
         pred_img = SpatialImage(array=pred_mask, geometry=geom, intensity_unit="mask")
+        oar_img = SpatialImage(array=oar_mask, geometry=geom, intensity_unit="mask")
         err_img = build_error_map(pred_img, ref_img)
         seg = evaluate_segmentation(pred_img, ref_img, structure_name="target")
-        ov_arr = (ct_arr / 200.0).astype(np.float32)
-        ov_img = SpatialImage(array=ov_arr, geometry=geom, intensity_unit="norm_score")
+
+        ref_dose_arr = (60.0 * np.exp(-dist2_gt / 36.0)).astype(np.float32)
+        pred_dose_arr = (
+            (60.0 - 1.5 * abs(shift_x))
+            * np.exp(
+                -((zz - 6.0) ** 2 + (yy - 16.0) ** 2 + (xx - (16.0 + 0.5 * shift_x)) ** 2) / 36.0
+            )
+        ).astype(np.float32)
+        dose_img = SpatialImage(array=pred_dose_arr, geometry=geom, intensity_unit="Gy")
+        ref_dose_img = SpatialImage(array=ref_dose_arr, geometry=geom, intensity_unit="Gy")
+
+        unc_arr = (0.35 * np.exp(-((np.sqrt(dist2_gt) - 4.5) ** 2) / 1.5)).astype(np.float32)
+        unc_img = SpatialImage(array=unc_arr, geometry=geom, intensity_unit="nats")
+
+        attr_arr = ((ct_arr - np.mean(ct_arr)) / 180.0).astype(np.float32)
+        attr_img = SpatialImage(array=attr_arr, geometry=geom, intensity_unit="ig_unit")
+
+        ov_bundle = {
+            "dose": StudioOverlay(
+                label="Predicted Dose (Gy)",
+                image=dose_img,
+                kind="dose",
+                colormap="turbo",
+                baseline_description="Synthetic Gaussian 60 Gy prescription",
+            ),
+            "uncertainty": StudioOverlay(
+                label="BALD Mutual Info",
+                image=unc_img,
+                kind="uncertainty",
+                colormap="viridis",
+                baseline_description="2-member deep ensemble boundary uncertainty",
+            ),
+            "attribution": StudioOverlay(
+                label="IG Attribution",
+                image=attr_img,
+                kind="attribution",
+                colormap="rdbu",
+                baseline_description="Zero-centered air baseline (-1000 HU reference)",
+            ),
+        }
+
+        dice_val = float(seg.dice or 0.0)
         metrics = {
-            "dice": float(seg.dice or 0.0),
+            "dice": dice_val,
             "surface_dice": float(seg.surface_dice or 0.0),
             "hd95_mm": float(seg.hd95_mm or 0.0),
         }
@@ -455,10 +898,20 @@ def build_demo_session() -> StudioSession:
             reference_mask=ref_img,
             prediction_mask=pred_img,
             error_map=err_img,
-            overlay_map=ov_img,
-            overlay_label="Normalized Intensity",
+            overlay_map=dose_img,
+            overlay_label="Predicted Dose (Gy)",
             subgroup=subgroup,
             metrics=metrics,
+            overlays=ov_bundle,
+            modalities_present={
+                "ct": True,
+                "rtstruct": True,
+                "rtdose": True,
+                "clinical": True,
+                "rna_seq": has_rna,
+            },
+            timepoint="tp0",
+            notes=note,
         )
         cohort_recs.append(
             CaseMetricRecord(
@@ -468,11 +921,210 @@ def build_demo_session() -> StudioSession:
                 subgroup=subgroup,
             )
         )
+        embeddings_rows.append(
+            [
+                float(emb_off + rng.normal(0.0, 0.12)),
+                float((-0.8 if has_rna else 2.2) + rng.normal(0.0, 0.12)),
+                float(0.5 * shift_x + rng.normal(0.0, 0.08)),
+                float(dice_val),
+            ]
+        )
+        error_scores.append(1.0 - dice_val)
+        subgroups_seq.append(subgroup)
+        patient_ids.append(pid)
+
+        if cid == "DEMO_01":
+            ref_doses_last = ref_dose_img
+            pred_doses_last = dose_img
+            ptv_mask_last = ref_img
+            oar_mask_last = oar_img
 
     cohort = aggregate_cohort_metrics(cohort_recs, n_bootstrap=200, seed=42)
     sample_img = cases["DEMO_01"].image
     sample_gt = cases["DEMO_01"].reference_mask
     assert sample_gt is not None
+    assert ref_doses_last is not None
+    assert pred_doses_last is not None
+    assert ptv_mask_last is not None
+    assert oar_mask_last is not None
+
+    # External validation comparison: scanner_a (internal) vs scanner_b (external)
+    internal_recs = [r for r in cohort_recs if r.subgroup == "scanner_a"]
+    external_recs = [r for r in cohort_recs if r.subgroup == "scanner_b"]
+    ext_val = evaluate_external_validation(
+        internal_recs,
+        {"scanner_b_ext": external_recs},
+        reference_site_name="scanner_a_int",
+        lower_is_better={"dice": False, "surface_dice": False, "hd95_mm": True},
+        n_bootstrap=200,
+        seed=42,
+    )
+
+    # Analytical calibration, risk-coverage, DVH, dose evaluation, classification & survival
+    cal_probs = np.array([0.05, 0.12, 0.28, 0.42, 0.58, 0.72, 0.85, 0.93, 0.18, 0.79, 0.35, 0.90])
+    cal_labels = np.array([0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1], dtype=np.int64)
+    calibration = calibration_metrics(cal_probs, cal_labels, n_bins=5)
+    unc_vals = 1.0 - np.abs(cal_probs - 0.5) * 2.0
+    err_vals = ((cal_probs >= 0.5) != (cal_labels == 1)).astype(np.float64)
+    risk_cov = risk_coverage_curve(unc_vals, err_vals)
+
+    dvh_ptv = compute_dvh(pred_doses_last, ptv_mask_last, roi_name="PTV", bin_width_gy=0.5)
+    dvh_oar = compute_dvh(
+        pred_doses_last, oar_mask_last, roi_name="OAR_SpinalCord", bin_width_gy=0.5
+    )
+    dose_eval = evaluate_dose_prediction(
+        pred_doses_last,
+        ref_doses_last,
+        rois={"PTV": ptv_mask_last, "OAR_SpinalCord": oar_mask_last},
+        bin_width_gy=0.5,
+        case_ref=CaseRef(case_id="DEMO_01", timepoint="tp0"),
+    )
+
+    cls_metrics = evaluate_classification(
+        cal_labels, cal_probs, threshold=0.5, probabilities_calibrated=True
+    )
+    surv_times = np.array([6.0, 9.5, 12.0, 15.0, 18.0, 21.0, 24.0, 28.0, 30.0, 34.0])
+    surv_events = np.array([True, True, False, True, False, True, False, True, False, False])
+    surv_risks = np.array([0.92, 0.85, 0.70, 0.62, 0.55, 0.42, 0.35, 0.25, 0.18, 0.10])
+    surv_metrics = evaluate_survival(
+        surv_times,
+        surv_events,
+        surv_risks,
+        survival_probs_by_horizon={
+            12.0: 1.0 - surv_risks * 0.45,
+            24.0: 1.0 - surv_risks * 0.75,
+        },
+    )
+
+    # Multi-modal case & controlled modality ablation
+    clin_tbl = FeatureTable(
+        values=np.array([[64.0, 2.0]]),
+        feature_names=("age_yr", "stage_num"),
+        sample_ids=("DEMO_01",),
+        patient_ids=("pat_01",),
+        modality="clinical",
+    )
+    rna_tbl = FeatureTable(
+        values=np.array([[1.4, -0.8]]),
+        feature_names=("EGFR_z", "TP53_z"),
+        sample_ids=("DEMO_01",),
+        patient_ids=("pat_01",),
+        modality="rna_seq",
+    )
+    mm_case = MultimodalCase(
+        case=CaseRef(case_id="DEMO_01", timepoint="tp0"),
+        expected_modalities=("ct", "clinical", "rna_seq"),
+        images={"ct": sample_img},
+        tables={"clinical": clin_tbl, "rna_seq": rna_tbl},
+    )
+
+    def _mm_risk(mc: MultimodalCase) -> float:
+        score = 0.20
+        if "ct" in mc.images:
+            score += 0.35
+        if "clinical" in mc.tables:
+            score += 0.25
+        if "rna_seq" in mc.tables:
+            score += 0.12
+        return score
+
+    mod_ablation = run_modality_ablation(mm_case, _mm_risk, target_name="recurrence_risk_prob")
+
+    # Reference-fit PCA + failure discovery
+    emb_arr = np.asarray(embeddings_rows, dtype=np.float64)
+    err_arr = np.asarray(error_scores, dtype=np.float64)
+    pca_ref = fit_reference_pca(emb_arr[:4], n_components=2)
+    coords_2d = pca_ref.transform(emb_arr)
+    rep_points = [
+        {
+            "case_id": specs[i][0],
+            "subgroup": specs[i][2],
+            "x": round(float(coords_2d[i, 0]), 4),
+            "y": round(float(coords_2d[i, 1]), 4),
+            "dice": float(1.0 - err_arr[i]),
+            "error_score": float(err_arr[i]),
+        }
+        for i in range(len(specs))
+    ]
+    fail_disc = discover_failure_modes(
+        [s[0] for s in specs],
+        patient_ids,
+        emb_arr,
+        err_arr,
+        metadata_factors={"scanner": subgroups_seq},
+        n_clusters=2,
+        n_resamples=30,
+        n_permutations=50,
+        seed=42,
+    )
+
+    # Privacy-safe NLP Evidence Span Provenance Audit
+    doc1 = ClinicalDocument(
+        doc_id="DOC_01",
+        text="Pathology: invasive adenocarcinoma, margin negative, pT2 N0.",
+        case=CaseRef(case_id="DEMO_01"),
+        document_type="pathology_report",
+    )
+    doc2 = ClinicalDocument(
+        doc_id="DOC_02",
+        text="Consult note: tumor stage pT3, margin status pending addendum.",
+        case=CaseRef(case_id="DEMO_02"),
+        document_type="consult_note",
+    )
+    nlp_audit = evaluate_structured_extraction(
+        predictions=[
+            ExtractionRecord(
+                case=CaseRef(case_id="DEMO_01"),
+                claims=(
+                    ExtractedClaim(
+                        field_name="t_stage",
+                        value="pT2",
+                        evidence=(
+                            EvidenceSpan(doc_id="DOC_01", start=50, end=53, quoted_text="pT2"),
+                        ),
+                        confidence=0.95,
+                        rationale_unverified="Explicit pathology line states pT2.",
+                    ),
+                    ExtractedClaim(
+                        field_name="margin_status",
+                        value="negative",
+                        evidence=(
+                            EvidenceSpan(
+                                doc_id="DOC_01", start=33, end=48, quoted_text="margin negative"
+                            ),
+                        ),
+                        confidence=0.92,
+                    ),
+                ),
+                model_name="demo_extractor_v1",
+            ),
+            ExtractionRecord(
+                case=CaseRef(case_id="DEMO_02"),
+                claims=(
+                    ExtractedClaim(
+                        field_name="t_stage",
+                        value="pT3",
+                        evidence=(
+                            EvidenceSpan(doc_id="DOC_02", start=26, end=29, quoted_text="pT3"),
+                        ),
+                        confidence=0.88,
+                    ),
+                    ExtractedClaim(
+                        field_name="margin_status",
+                        value=None,
+                        abstained=True,
+                        confidence=0.40,
+                    ),
+                ),
+                model_name="demo_extractor_v1",
+            ),
+        ],
+        references={
+            "DEMO_01": {"t_stage": "pT2", "margin_status": "negative"},
+            "DEMO_02": {"t_stage": "pT3", "margin_status": None},
+        },
+        documents={"DOC_01": doc1, "DOC_02": doc2},
+    )
 
     executed_graph: ExecutedGraph | None = None
     ch_diag: ChannelDiagnosticsReport | None = None
@@ -492,11 +1144,16 @@ def build_demo_session() -> StudioSession:
                 super().__init__()  # pyright: ignore[reportUnknownMemberType]  # lazy torch.nn.Module base
                 self.stem = nn.Conv3d(1, 4, kernel_size=3, padding=1)
                 self.relu = nn.ReLU()
+                self.shared_refine = nn.Conv3d(4, 4, kernel_size=1)
                 self.head = nn.Conv3d(4, 2, kernel_size=1)
                 self.unused_aux = nn.Conv3d(4, 4, kernel_size=1)
                 with torch.no_grad():
                     self.stem.weight.fill_(0.02)
                     self.stem.bias.copy_(torch.tensor([0.2, 0.1, -50.0, 0.15 + shift_bias]))
+                    self.shared_refine.weight.zero_()
+                    for ch in range(4):
+                        self.shared_refine.weight[ch, ch, 0, 0, 0] = 1.0
+                    self.shared_refine.bias.zero_()
                     self.head.weight.zero_()
                     self.head.weight[1, 0] = 0.4
                     self.head.weight[1, 3] = 0.2
@@ -504,6 +1161,10 @@ def build_demo_session() -> StudioSession:
 
             def forward(self, x: Any) -> Any:
                 h = self.relu(self.stem(x))
+                if float(x.mean().item()) > 1e8:
+                    h = self.unused_aux(h)
+                h = self.shared_refine(h)
+                h = self.shared_refine(h)
                 return self.head(h)
 
         torch.manual_seed(0)
@@ -565,6 +1226,46 @@ def build_demo_session() -> StudioSession:
             )
         )
 
+    occ_tgt = TargetSpec(
+        output_name="seg",
+        source="probabilities",
+        class_index=1,
+        reduction="mean",
+        roi_mask=sample_gt.array,
+        roi_source="ground_truth",
+    )
+    occ_result = AnalysisResult(
+        request=AnalysisRequest(
+            method="controlled_occlusion",
+            target=occ_tgt,
+            parameters={"fill_value": -1000.0, "matched_random_controls": 2},
+            seed=42,
+            case_ref=CaseRef(case_id="DEMO_01", timepoint="tp0"),
+            baseline_description="Zero/air occlusion inside target ROI (-1000 HU)",
+        ),
+        metrics={
+            "baseline_scalar": 0.72,
+            "occluded_scalar": 0.34,
+            "target_delta": -0.38,
+            "control_delta_mean": -0.04,
+        },
+        units="probability_delta",
+        assumptions=("Spatially localized lesion masking against calibrated air fill value.",),
+    )
+    attr_result = AnalysisResult(
+        request=AnalysisRequest(
+            method="integrated_gradients",
+            target=occ_tgt,
+            parameters={"steps": 16},
+            seed=0,
+            case_ref=CaseRef(case_id="DEMO_01", timepoint="tp0"),
+            baseline_description="Uniform -1000 HU air baseline",
+        ),
+        metrics={"target_delta": 0.41, "convergence_delta": 1.2e-6, "l1_energy": 18.4},
+        units="ig_unit",
+        assumptions=("Path integral along straight line from uniform air to observed CT.",),
+    )
+
     manifest = build_run_manifest(
         run_id="studio_demo_01",
         workflow="studio.demo",
@@ -575,11 +1276,13 @@ def build_demo_session() -> StudioSession:
         outputs={
             "mean_dice": cohort.overall["dice"].mean,
             "checkpoint_diff": comparison.prediction_max_abs_diff,
+            "calibration_ece": calibration.expected_calibration_error,
+            "survival_c_index": surv_metrics.c_index,
         },
         findings=tuple(findings),
     )
     return StudioSession(
-        title="PyNumbra Studio — Synthetic RT Demo",
+        title="PyNumbra Studio — Multimodal Research Workbench",
         cases=cases,
         cohort=cohort,
         model_spec=model_spec,
@@ -588,4 +1291,17 @@ def build_demo_session() -> StudioSession:
         channel_ablation=ch_abl,
         checkpoint_comparison=comparison,
         manifests=(manifest,),
+        calibration=calibration,
+        risk_coverage=risk_cov,
+        dvh_curves={"PTV": dvh_ptv, "OAR_SpinalCord": dvh_oar},
+        dose_evaluation=dose_eval,
+        classification=cls_metrics,
+        survival=surv_metrics,
+        external_validation=ext_val,
+        occlusion_result=occ_result,
+        attribution_result=attr_result,
+        modality_ablation=mod_ablation,
+        failure_discovery=fail_disc,
+        representation_points=tuple(rep_points),
+        extraction_audit=nlp_audit,
     )

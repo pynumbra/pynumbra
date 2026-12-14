@@ -127,6 +127,7 @@ from pynumbra.models import (
 )
 from pynumbra.studio import (
     StudioCaseBundle,
+    StudioOverlay,
     StudioSession,
     build_demo_session,
     create_studio_server,
@@ -209,6 +210,7 @@ __all__ = [
     "SpatialImage",
     "SplitAssignment",
     "StudioCaseBundle",
+    "StudioOverlay",
     "StudioSession",
     "SurvivalMetrics",
     "TargetSpec",

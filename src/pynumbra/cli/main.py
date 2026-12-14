@@ -20,6 +20,7 @@ from typing import Any
 
 from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.manifest import write_manifest
+from pynumbra.artifacts.run_manifest import build_run_manifest
 from pynumbra.core.dvh import compute_dvh
 from pynumbra.core.geometry import GeometryTolerance
 from pynumbra.core.identity import CaseRef
@@ -27,6 +28,7 @@ from pynumbra.errors import InputError, PyNumbraError
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
 from pynumbra.imaging.nifti import save_nifti
+from pynumbra.imaging.pipeline import align_rt_case
 from pynumbra.imaging.rt import load_rtdose, load_rtplan, load_rtstruct
 from pynumbra.imaging.synthetic import SyntheticCTSpec, write_synthetic_ct_series
 from pynumbra.imaging.tcia import (
@@ -34,7 +36,13 @@ from pynumbra.imaging.tcia import (
     download_tcia_manifest,
     is_tcia_manifest,
 )
-from pynumbra.studio import StudioSession, build_demo_session, serve_studio
+from pynumbra.studio import (
+    StudioCaseBundle,
+    StudioOverlay,
+    StudioSession,
+    build_demo_session,
+    serve_studio,
+)
 
 __all__ = ["main"]
 
@@ -280,7 +288,28 @@ def _build_parser() -> argparse.ArgumentParser:
         "--session",
         type=Path,
         default=None,
-        help="Load a previously exported Studio session directory (studio_session.json).",
+        help="Load a previously exported Studio session directory (session.json).",
+    )
+    studio_src.add_argument(
+        "--dicom-dir",
+        type=Path,
+        default=None,
+        help="Inspect a DICOM directory (CT + optional RTSTRUCT/RTDOSE) directly in Studio.",
+    )
+    studio_p.add_argument(
+        "--series",
+        default=None,
+        help="Optional CT series key when using --dicom-dir with multiple CT series.",
+    )
+    studio_p.add_argument(
+        "--recursive",
+        action="store_true",
+        help="Recursively scan subdirectories when using --dicom-dir.",
+    )
+    studio_p.add_argument(
+        "--case-id",
+        default="DICOM_CASE_01",
+        help="Pseudonymous CaseRef identifier for --dicom-dir (default: DICOM_CASE_01).",
     )
     studio_p.add_argument(
         "--export-demo",
@@ -585,8 +614,86 @@ def _handle_rt_command(args: argparse.Namespace) -> int:
     return 2
 
 
+def _build_dicom_studio_session(args: argparse.Namespace) -> StudioSession:
+    dicom_dir: Path = args.dicom_dir
+    recursive = bool(args.recursive)
+    discovery = discover_dicom_series(dicom_dir, recursive=recursive)
+    ct = load_ct_series(dicom_dir, series=args.series, recursive=recursive)
+
+    rtstruct = None
+    rtdose = None
+    for s in discovery.series:
+        if rtstruct is None and s.modality == "RTSTRUCT" and s.files:
+            rtstruct = load_rtstruct(s.files[0])
+        elif rtdose is None and s.modality == "RTDOSE" and s.files:
+            rtdose = load_rtdose(s.files[0])
+
+    case_ref = CaseRef(case_id=args.case_id, timepoint="tp0")
+    overlays: dict[str, StudioOverlay] = {}
+    dvh_curves: dict[str, Any] = {}
+    ref_mask = None
+    manifest = build_case_manifest(ct, case=case_ref)
+
+    if rtstruct is not None or rtdose is not None:
+        aligned = align_rt_case(ct, rtstruct=rtstruct, rtdose=rtdose)
+        dvh_curves = dict(aligned.dvhs)
+        if aligned.masks:
+            first_roi = sorted(aligned.masks)[0]
+            ref_mask = aligned.masks[first_roi]
+        if aligned.dose is not None:
+            overlays["dose"] = StudioOverlay(
+                label="Aligned RTDOSE (Gy)",
+                image=aligned.dose,
+                kind="dose",
+                colormap="turbo",
+                baseline_description="Resampled RTDOSE aligned to planning CT grid",
+            )
+        manifest = aligned.build_manifest(case=case_ref)
+
+    geom = ct.image.geometry
+    bundle = StudioCaseBundle(
+        case_id=case_ref.case_id,
+        image=ct.image,
+        reference_mask=ref_mask,
+        overlay_map=overlays["dose"].image if "dose" in overlays else None,
+        overlay_label=overlays["dose"].label if "dose" in overlays else "",
+        subgroup="dicom_import",
+        metrics={
+            "n_slices": float(geom.shape[0]),
+            "n_rois": float(len(dvh_curves)),
+        },
+        overlays=overlays,
+        modalities_present={
+            "ct": True,
+            "rtstruct": rtstruct is not None,
+            "rtdose": rtdose is not None,
+        },
+        timepoint="tp0",
+        notes=f"Orientation {geom.orientation_codes} ({geom.coordinate_system})",
+    )
+    run_m = build_run_manifest(
+        run_id=f"studio_{case_ref.case_id}",
+        workflow="studio.dicom_inspect",
+        status="completed",
+        input_digests={"ct_source_files_sha256": ct.source_files_sha256},
+        outputs={"shape": list(geom.shape), "n_dvhs": len(dvh_curves)},
+    )
+    return StudioSession(
+        title=f"PyNumbra Studio — {case_ref.case_id}",
+        cases={case_ref.case_id: bundle},
+        dvh_curves=dvh_curves,
+        manifests=(run_m,),
+        case_manifests=(manifest,),
+    )
+
+
 def _handle_studio(args: argparse.Namespace) -> int:
-    session = StudioSession.load(args.session) if args.session is not None else build_demo_session()
+    if args.dicom_dir is not None:
+        session = _build_dicom_studio_session(args)
+    elif args.session is not None:
+        session = StudioSession.load(args.session)
+    else:
+        session = build_demo_session()
     if args.export_demo is not None:
         out_dir = session.save(args.export_demo)
         print(f"Exported PyNumbra Studio session to {out_dir}")

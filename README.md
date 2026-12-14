@@ -67,6 +67,7 @@ uv run pynumbra discover /path/to/cohort_manifest.csv
 
 # Launch the offline read-only PyNumbra Studio research workbench:
 uv run pynumbra studio --demo
+uv run pynumbra studio --dicom-dir /tmp/pynumbra_demo
 ```
 
 ### Python API Example
