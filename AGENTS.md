@@ -80,5 +80,5 @@ For packaging changes, also build (`uv build`), run `uv run twine check --strict
 
 ## 10. Git & Publishing Rules
 
-- **Never** push, tag, create a GitHub release, publish to PyPI/TestPyPI, or modify repository/organization settings without explicit owner approval.
-- Avoid destructive Git operations (`reset --hard`, `clean -fd`, `checkout --`). Do not create commits unless the owner explicitly asks.
+- **Never** push, merge into `main`/`master`, tag, create a GitHub release, publish to PyPI/TestPyPI, or modify repository/organization settings without explicit owner approval.
+- Local commits on dedicated feature or roadmap branches are allowed and encouraged to record verified, auditable units of work. Do not commit directly to `main`/`master` unless explicitly asked, and avoid destructive Git operations (`reset --hard`, `clean -fd`, `checkout --`).
