@@ -2824,3 +2824,151 @@ def test_studio_demo_metrics_realistic_provenance_roundtrip_and_ui_contract(
     assert "exp.active_branches = res.active_branches" in html
     assert "exp.branch_norms = res.branch_norms" in html
     assert "renderMultimodalSwitches(exp);" in html
+
+
+def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
+    tmp_path: Path,
+) -> None:
+    """Tab 5 diagnostic/prognostic curves persist, survive workspace ops, and match UI keys."""
+    from importlib import resources
+
+    from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
+
+    expected_keys = (
+        "classification_curves",
+        "classification_ci",
+        "kaplan_meier",
+        "competing_risks",
+        "decision_curve",
+    )
+
+    for label, builder in (
+        ("rt_demo", build_demo_session),
+        ("brain_rn_multimodal", build_brain_multimodal_session),
+    ):
+        sess = builder()
+        assert sess.is_synthetic_demo is True
+        an = sess.analytics_payload()
+        for key in expected_keys:
+            assert an[key] is not None, f"{label} missing analytics[{key!r}]"
+        # Strict RFC 8259 JSON (no NaN/Infinity anywhere in analytics payload)
+        json.dumps(an, allow_nan=False)
+
+        assert an["classification_curves"]["roc_thresholds"][0] is None
+        assert len(an["classification_curves"]["fpr"]) >= 2
+        assert len(an["classification_curves"]["precision"]) >= 2
+        assert an["classification_ci"]["auroc_ci_low"] is not None
+        assert an["kaplan_meier"]["time_unit"] == "months"
+        assert len(an["kaplan_meier"]["at_risk_table"]) >= 2
+        assert an["competing_risks"]["n_competing_events"] > 0
+        assert any(
+            f["code"] == "naive_km_competing_risk_upward_bias"
+            for f in an["competing_risks"]["findings"]
+        )
+        assert len(an["decision_curve"]["thresholds"]) >= 5
+
+        out_dir = tmp_path / label
+        sess.save(out_dir)
+        reloaded = StudioSession.load(out_dir)
+        assert reloaded.overview_dict() == sess.overview_dict()
+        assert reloaded.analytics_payload() == an
+
+        # Legacy session compatibility (missing all 5 curve fields & is_synthetic_demo)
+        legacy_raw = json.loads((out_dir / "session.json").read_text(encoding="utf-8"))
+        legacy_raw.pop("is_synthetic_demo", None)
+        for key in expected_keys:
+            legacy_raw["analytics"].pop(key, None)
+        legacy_json = out_dir / "legacy_session.json"
+        legacy_json.write_text(json.dumps(legacy_raw), encoding="utf-8")
+        legacy = StudioSession.load(legacy_json)
+        assert legacy.is_synthetic_demo is False
+        legacy_an = legacy.analytics_payload()
+        for key in expected_keys:
+            assert legacy_an[key] is None
+
+        # StudioWorkspace._replace_session_analysis & evaluate_active_model preserve all 5 fields
+        # on both live and reloaded sessions.
+        for src_name, src_sess in (("live", sess), ("reloaded", reloaded)):
+            ws = StudioWorkspace(src_sess, preset_key=label)
+            ws._replace_session_analysis(  # pyright: ignore[reportPrivateUsage]
+                case_id=next(iter(sorted(src_sess.cases))),
+                model_spec=src_sess.model_spec,
+                executed_graph=src_sess.executed_graph,
+                ch_diag=src_sess.channel_diagnostics,
+            )
+            after_replace = ws.session.analytics_payload()
+            for key in expected_keys:
+                assert after_replace[key] == an[key], (
+                    f"{label}/{src_name} _replace_session_analysis dropped {key!r}"
+                )
+            ws.evaluate_active_model()
+            after_eval = ws.session.analytics_payload()
+            for key in expected_keys:
+                assert after_eval[key] == an[key], (
+                    f"{label}/{src_name} evaluate_active_model dropped {key!r}"
+                )
+
+    # Session without classification_ci leaves CI honestly absent (None)
+    tiny_case = StudioCaseBundle(
+        case_id="NO_CI_01",
+        image=SpatialImage(
+            array=np.zeros((2, 4, 4), dtype=np.float32),
+            geometry=SpatialGeometry(shape=(2, 4, 4), affine=np.eye(4), coordinate_system="LPS"),
+            intensity_unit="HU",
+        ),
+    )
+    no_ci_sess = StudioSession(title="No CI", cases={"NO_CI_01": tiny_case})
+    assert no_ci_sess.analytics_payload()["classification_ci"] is None
+
+    # Live HTTP /api/analytics returns all 5 curve payloads
+    demo = build_demo_session()
+    server = create_studio_server(demo, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, _, raw = _http_get(f"http://127.0.0.1:{server.server_port}/api/analytics")
+        assert st == 200
+        http_an = json.loads(raw.decode("utf-8"))
+        for key in expected_keys:
+            assert http_an[key] is not None
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    # Static HTML/JS contract checks for reusable SVG axes, all Tab 5 plots, and honest keys
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
+    for marker in (
+        "function renderAxisPlot(",
+        'id="roc-svg"',
+        'id="pr-svg"',
+        'id="cal-svg"',
+        'id="rc-svg"',
+        'id="km-svg"',
+        'id="km-at-risk"',
+        'id="cr-svg"',
+        'id="dca-svg"',
+        'id="dvh-svg"',
+        "plot-tooltip",
+        'stepMode: "pre"',
+        "naive_km_competing_risk_upward_bias",
+        "single_class_cohort",
+        "n_included_patients",
+        "Dose (Gy)",
+        "Volume (%)",
+        "Follow-up Time",
+        "Threshold Probability",
+        "Net Benefit",
+        "Treat-All",
+        "Treat-None",
+    ):
+        assert marker in html, f"Missing expected Tab 5 UI marker: {marker!r}"
+    # Every Tab 5 card heading carries a SYNTHETIC DEMO badge hook
+    tab5_start = html.index('id="tab-analytics"')
+    tab5_end = html.index('id="tab-discovery"')
+    tab5_html = html[tab5_start:tab5_end]
+    assert tab5_html.count("<h3>") == tab5_html.count("tab5-demo-badge")

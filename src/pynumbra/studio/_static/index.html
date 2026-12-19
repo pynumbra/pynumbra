@@ -235,8 +235,40 @@
     .pill-warn-sm { color: #f59e0b; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.35); }
     .pill-off { color: var(--muted); background: rgba(148, 163, 184, 0.12); border: 1px solid var(--border); }
     .legend-bar { height: 12px; width: 200px; border-radius: 6px; border: 1px solid var(--border); }
-    .svg-wrap { width: 100%; overflow-x: auto; }
+    .svg-wrap { width: 100%; overflow-x: auto; position: relative; }
     svg.chart { width: 100%; height: auto; display: block; }
+    .plot-box { position: relative; width: 100%; }
+    .plot-tooltip {
+      position: absolute;
+      display: none;
+      pointer-events: none;
+      z-index: 25;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--cyan);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 11px;
+      line-height: 1.35;
+      white-space: nowrap;
+      box-shadow: 0 6px 18px rgba(2, 6, 23, 0.35);
+    }
+    .plot-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .plot-legend-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; word-break: break-word; }
+    .at-risk-strip {
+      margin-top: 6px;
+      overflow-x: auto;
+    }
+    .at-risk-strip table { font-size: 11px; }
+    .at-risk-strip th, .at-risk-strip td { padding: 3px 6px; text-align: center; border-bottom: 1px solid var(--border); }
+    .at-risk-strip th:first-child, .at-risk-strip td:first-child { text-align: left; font-weight: 600; color: var(--muted); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
     .muted { color: var(--muted); font-size: 12px; }
     .kpi-val { font-size: 21px; font-weight: 700; margin: 2px 0; }
@@ -573,6 +605,18 @@
     <section id="tab-analytics" class="panel">
       <div class="grid-2">
         <div class="card">
+          <h3>ROC Curve (Discrimination) <span class="tab5-demo-badge"></span></h3>
+          <div id="roc-svg" class="svg-wrap"></div>
+          <div id="roc-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+        <div class="card">
+          <h3>Precision-Recall Curve <span class="tab5-demo-badge"></span></h3>
+          <div id="pr-svg" class="svg-wrap"></div>
+          <div id="pr-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
           <h3>Calibration Reliability Diagram <span class="tab5-demo-badge"></span></h3>
           <div id="cal-svg" class="svg-wrap"></div>
           <div id="cal-stats" class="muted mono" style="margin-top:8px;"></div>
@@ -585,15 +629,33 @@
       </div>
       <div class="grid-2">
         <div class="card">
+          <h3>Kaplan-Meier Survival Curve <span class="tab5-demo-badge"></span></h3>
+          <div id="km-svg" class="svg-wrap"></div>
+          <div id="km-at-risk" class="at-risk-strip"></div>
+          <div id="km-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+        <div class="card">
+          <h3>Aalen-Johansen Competing-Risks CIF <span class="tab5-demo-badge"></span></h3>
+          <div id="cr-svg" class="svg-wrap"></div>
+          <div id="cr-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Decision Curve Analysis (Net Benefit) <span class="tab5-demo-badge"></span></h3>
+          <div id="dca-svg" class="svg-wrap"></div>
+          <div id="dca-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+        <div class="card">
           <h3>Cumulative DVH Curves <span class="tab5-demo-badge"></span></h3>
           <div id="dvh-svg" class="svg-wrap"></div>
           <div id="dvh-table" style="margin-top:10px;"></div>
         </div>
-        <div class="card">
-          <h3>Dose Prediction, Classification, Survival &amp; External Validation <span class="tab5-demo-badge"></span></h3>
-          <div id="dose-eval-body"></div>
-          <div id="cls-surv-ext-body" style="margin-top:12px;"></div>
-        </div>
+      </div>
+      <div class="card">
+        <h3>Dose Prediction, Classification, Survival &amp; External Validation <span class="tab5-demo-badge"></span></h3>
+        <div id="dose-eval-body"></div>
+        <div id="cls-surv-ext-body" style="margin-top:12px;"></div>
       </div>
     </section>
 
@@ -1839,62 +1901,715 @@
       document.getElementById(containerId).innerHTML = svg + "</svg>";
     }
 
+    function _linearTicks(minVal, maxVal, nIntervals = 5) {
+      const span = Math.max(1e-9, maxVal - minVal);
+      const out = [];
+      for (let i = 0; i <= nIntervals; i++) {
+        out.push(minVal + (span * i) / nIntervals);
+      }
+      return out;
+    }
+
+    function _stepPathCoords(xs, ys, sx, sy, stepMode = "post") {
+      if (!xs.length) return "";
+      const pts = [`${sx(xs[0]).toFixed(2)},${sy(ys[0]).toFixed(2)}`];
+      for (let i = 1; i < xs.length; i++) {
+        if (stepMode === "pre") {
+          pts.push(`${sx(xs[i - 1]).toFixed(2)},${sy(ys[i]).toFixed(2)}`);
+        } else {
+          pts.push(`${sx(xs[i]).toFixed(2)},${sy(ys[i - 1]).toFixed(2)}`);
+        }
+        pts.push(`${sx(xs[i]).toFixed(2)},${sy(ys[i]).toFixed(2)}`);
+      }
+      return pts.join(" ");
+    }
+
+    function _stepBandPolygon(xs, yLo, yHi, sx, sy) {
+      if (!xs.length) return "";
+      const upper = [];
+      const lower = [];
+      upper.push(`${sx(xs[0]).toFixed(2)},${sy(yHi[0]).toFixed(2)}`);
+      lower.push(`${sx(xs[0]).toFixed(2)},${sy(yLo[0]).toFixed(2)}`);
+      for (let i = 1; i < xs.length; i++) {
+        upper.push(`${sx(xs[i]).toFixed(2)},${sy(yHi[i - 1]).toFixed(2)}`);
+        upper.push(`${sx(xs[i]).toFixed(2)},${sy(yHi[i]).toFixed(2)}`);
+        lower.push(`${sx(xs[i]).toFixed(2)},${sy(yLo[i - 1]).toFixed(2)}`);
+        lower.push(`${sx(xs[i]).toFixed(2)},${sy(yLo[i]).toFixed(2)}`);
+      }
+      lower.reverse();
+      return upper.concat(lower).join(" ");
+    }
+
+    function renderAxisPlot(containerId, opts) {
+      const host = document.getElementById(containerId);
+      if (!host) return;
+      const W = opts.width || 440;
+      const H = opts.height || 260;
+      const pL = opts.padLeft || 54;
+      const pR = opts.padRight || 18;
+      const pT = opts.padTop || 16;
+      const pB = opts.padBottom || 44;
+      const sW = W - pL - pR;
+      const sH = H - pT - pB;
+
+      const xMin = opts.xMin;
+      const xMax = Math.max(xMin + 1e-9, opts.xMax);
+      const yMin = opts.yMin;
+      const yMax = Math.max(yMin + 1e-9, opts.yMax);
+
+      const sx = x => pL + ((x - xMin) / (xMax - xMin)) * sW;
+      const sy = y => pT + (1.0 - (y - yMin) / (yMax - yMin)) * sH;
+
+      const xTicks = opts.xTicks || _linearTicks(xMin, xMax, 5);
+      const yTicks = opts.yTicks || _linearTicks(yMin, yMax, 5);
+      const xFmt = opts.xFormat || (v => Number(v).toFixed(2));
+      const yFmt = opts.yFormat || (v => Number(v).toFixed(2));
+
+      const gridColor = "var(--border)";
+      const axisText = "var(--muted)";
+      const clipId = `clip-${containerId}`;
+
+      let svg = `<div class="plot-box"><svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.ariaLabel || opts.xLabel || "Plot")}" xmlns="http://www.w3.org/2000/svg">`;
+      svg += `<defs><clipPath id="${clipId}"><rect x="${pL}" y="${pT}" width="${sW}" height="${sH}"/></clipPath></defs>`;
+
+      // Dashed gridlines + tick marks + numeric labels
+      xTicks.forEach(tv => {
+        if (tv < xMin - 1e-9 || tv > xMax + 1e-9) return;
+        const px = sx(tv).toFixed(2);
+        svg += `<line x1="${px}" y1="${pT}" x2="${px}" y2="${pT + sH}" stroke="${gridColor}" stroke-opacity="0.45" stroke-dasharray="2,3" stroke-width="0.9"/>`;
+        svg += `<line x1="${px}" y1="${pT + sH}" x2="${px}" y2="${pT + sH + 4}" stroke="${axisText}" stroke-width="1"/>`;
+        svg += `<text x="${px}" y="${pT + sH + 16}" fill="${axisText}" font-size="10" text-anchor="middle">${esc(xFmt(tv))}</text>`;
+      });
+      yTicks.forEach(tv => {
+        if (tv < yMin - 1e-9 || tv > yMax + 1e-9) return;
+        const py = sy(tv).toFixed(2);
+        svg += `<line x1="${pL}" y1="${py}" x2="${pL + sW}" y2="${py}" stroke="${gridColor}" stroke-opacity="0.45" stroke-dasharray="2,3" stroke-width="0.9"/>`;
+        svg += `<line x1="${pL - 4}" y1="${py}" x2="${pL}" y2="${py}" stroke="${axisText}" stroke-width="1"/>`;
+        svg += `<text x="${pL - 7}" y="${(parseFloat(py) + 3.5).toFixed(2)}" fill="${axisText}" font-size="10" text-anchor="end">${esc(yFmt(tv))}</text>`;
+      });
+
+      // Plot frame
+      svg += `<rect x="${pL}" y="${pT}" width="${sW}" height="${sH}" fill="none" stroke="${gridColor}" stroke-width="1.2"/>`;
+
+      // Axis titles with units
+      if (opts.xLabel) {
+        svg += `<text x="${(pL + sW / 2).toFixed(1)}" y="${H - 8}" fill="${axisText}" font-size="11" font-weight="600" text-anchor="middle">${esc(opts.xLabel)}</text>`;
+      }
+      if (opts.yLabel) {
+        const ly = (pT + sH / 2).toFixed(1);
+        svg += `<text x="14" y="${ly}" fill="${axisText}" font-size="11" font-weight="600" text-anchor="middle" transform="rotate(-90 14 ${ly})">${esc(opts.yLabel)}</text>`;
+      }
+
+      svg += `<g clip-path="url(#${clipId})">`;
+
+      // Optional shaded confidence bands
+      (opts.bands || []).forEach(b => {
+        if (!b.xs || !b.xs.length) return;
+        const poly = b.step
+          ? _stepBandPolygon(b.xs, b.yLow, b.yHigh, sx, sy)
+          : b.xs.map((x, i) => `${sx(x).toFixed(2)},${sy(b.yHigh[i]).toFixed(2)}`)
+              .concat(b.xs.slice().reverse().map((x, i) => {
+                const idx = b.xs.length - 1 - i;
+                return `${sx(x).toFixed(2)},${sy(b.yLow[idx]).toFixed(2)}`;
+              })).join(" ");
+        svg += `<polygon points="${poly}" fill="${b.color || "#00d2ff"}" fill-opacity="${b.opacity ?? 0.16}" stroke="none"/>`;
+      });
+
+      // Optional reference lines (horizontal, vertical, or diagonal)
+      (opts.refLines || []).forEach(rl => {
+        const dash = rl.dash === undefined ? ' stroke-dasharray="4,4"' : (rl.dash ? ` stroke-dasharray="${rl.dash}"` : "");
+        const col = rl.color || "#64748b";
+        const sw = rl.width || 1.1;
+        if (rl.type === "diag") {
+          const x0 = rl.x0 ?? xMin, y0 = rl.y0 ?? yMin, x1 = rl.x1 ?? xMax, y1 = rl.y1 ?? yMax;
+          svg += `<line x1="${sx(x0).toFixed(2)}" y1="${sy(y0).toFixed(2)}" x2="${sx(x1).toFixed(2)}" y2="${sy(y1).toFixed(2)}" stroke="${col}" stroke-width="${sw}"${dash}/>`;
+        } else if (rl.type === "h") {
+          const py = sy(rl.value).toFixed(2);
+          svg += `<line x1="${pL}" y1="${py}" x2="${pL + sW}" y2="${py}" stroke="${col}" stroke-width="${sw}"${dash}/>`;
+          if (rl.label) {
+            svg += `<text x="${pL + sW - 4}" y="${(parseFloat(py) - 4).toFixed(2)}" fill="${col}" font-size="9.5" text-anchor="end">${esc(rl.label)}</text>`;
+          }
+        } else if (rl.type === "v") {
+          const px = sx(rl.value).toFixed(2);
+          svg += `<line x1="${px}" y1="${pT}" x2="${px}" y2="${pT + sH}" stroke="${col}" stroke-width="${sw}"${dash}/>`;
+          if (rl.label) {
+            svg += `<text x="${(parseFloat(px) + 4).toFixed(2)}" y="${pT + 12}" fill="${col}" font-size="9.5" text-anchor="start">${esc(rl.label)}</text>`;
+          }
+        }
+      });
+
+      // Data series & hover lookup points (strictly raw Python values mapped linearly)
+      const hoverPts = [];
+      (opts.series || []).forEach(ser => {
+        const xs = ser.xs || [];
+        const ys = ser.ys || [];
+        if (!xs.length) return;
+        const dash = ser.dash ? ` stroke-dasharray="${ser.dash}"` : "";
+        const col = ser.color || "#00d2ff";
+        const sw = ser.width || 2.1;
+        const ptsStr = ser.step
+          ? _stepPathCoords(xs, ys, sx, sy, ser.stepMode || "post")
+          : xs.map((x, i) => `${sx(x).toFixed(2)},${sy(ys[i]).toFixed(2)}`).join(" ");
+        svg += `<polyline fill="none" stroke="${col}" stroke-width="${sw}"${dash} points="${ptsStr}"/>`;
+        if (ser.markers) {
+          const mr = ser.markerRadius || 3.4;
+          xs.forEach((x, i) => {
+            svg += `<circle cx="${sx(x).toFixed(2)}" cy="${sy(ys[i]).toFixed(2)}" r="${mr}" fill="${col}" stroke="var(--card)" stroke-width="0.9"/>`;
+          });
+        }
+        if (ser.ticks) {
+          const hh = ser.tickHalfH || 4.5;
+          xs.forEach((x, i) => {
+            const px = sx(x).toFixed(2);
+            const py = sy(ys[i]);
+            svg += `<line x1="${px}" y1="${(py - hh).toFixed(2)}" x2="${px}" y2="${(py + hh).toFixed(2)}" stroke="${col}" stroke-width="1.6"/>`;
+          });
+        }
+        if (ser.collectHover !== false) {
+          xs.forEach((x, i) => {
+            if (x == null || ys[i] == null || !Number.isFinite(x) || !Number.isFinite(ys[i])) return;
+            hoverPts.push({
+              px: sx(x),
+              py: sy(ys[i]),
+              x: x,
+              y: ys[i],
+              seriesName: ser.name || "",
+              color: col,
+              idx: i,
+              extra: ser.extra ? ser.extra[i] : null,
+            });
+          });
+        }
+      });
+
+      // Highlighted operating-threshold / reference points
+      (opts.highlightPoints || []).forEach(hp => {
+        if (hp.x == null || hp.y == null || !Number.isFinite(hp.x) || !Number.isFinite(hp.y)) return;
+        const px = sx(hp.x);
+        const py = sy(hp.y);
+        const col = hp.color || "#f43f5e";
+        svg += `<circle cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="${hp.radius || 5.2}" fill="${col}" stroke="#fff" stroke-width="1.4"/>`;
+        if (hp.label) {
+          const anchor = px > pL + sW * 0.68 ? "end" : "start";
+          const dx = anchor === "end" ? -8 : 8;
+          const dy = py < pT + 18 ? 14 : -7;
+          svg += `<text x="${(px + dx).toFixed(1)}" y="${(py + dy).toFixed(1)}" fill="${col}" font-size="9.5" font-weight="700" text-anchor="${anchor}">${esc(hp.label)}</text>`;
+        }
+        hoverPts.push({
+          px: px,
+          py: py,
+          x: hp.x,
+          y: hp.y,
+          seriesName: hp.tooltipLabel || hp.label || "Marker",
+          color: col,
+          idx: -1,
+          extra: hp.tooltip || null,
+        });
+      });
+
+      svg += `</g>`;
+
+      // Interactive hover overlay elements
+      svg += `<line class="plot-hover-line" x1="0" y1="${pT}" x2="0" y2="${pT + sH}" stroke="var(--cyan)" stroke-opacity="0.5" stroke-dasharray="3,2" style="display:none;pointer-events:none;"/>`;
+      svg += `<circle class="plot-hover-dot" cx="0" cy="0" r="4.5" fill="var(--cyan)" stroke="#fff" stroke-width="1.3" style="display:none;pointer-events:none;"/>`;
+      svg += `<rect class="plot-hit" x="${pL}" y="${pT}" width="${sW}" height="${sH}" fill="transparent" style="cursor:crosshair;"/>`;
+      svg += `</svg><div class="plot-tooltip mono"></div></div>`;
+      if (opts.legendHtml) svg += opts.legendHtml;
+      host.innerHTML = svg;
+
+      const svgEl = host.querySelector("svg.chart");
+      const hitEl = host.querySelector(".plot-hit");
+      const hLine = host.querySelector(".plot-hover-line");
+      const hDot = host.querySelector(".plot-hover-dot");
+      const tip = host.querySelector(".plot-tooltip");
+      if (!svgEl || !hitEl || !hoverPts.length) return;
+
+      const tipFmt = opts.tooltipFormatter || ((pt) => {
+        const hdr = pt.seriesName ? `<strong>${esc(pt.seriesName)}</strong><br/>` : "";
+        return `${hdr}x=${esc(xFmt(pt.x))}, y=${esc(yFmt(pt.y))}`;
+      });
+
+      hitEl.addEventListener("mousemove", ev => {
+        const rect = svgEl.getBoundingClientRect();
+        const boxRect = host.querySelector(".plot-box").getBoundingClientRect();
+        const mx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * W;
+        const my = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * H;
+        let best = null;
+        let bestD2 = Infinity;
+        for (let i = 0; i < hoverPts.length; i++) {
+          const hp = hoverPts[i];
+          const dx = hp.px - mx;
+          const dy = hp.py - my;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            best = hp;
+          }
+        }
+        if (!best || bestD2 > 75 * 75) {
+          hLine.style.display = "none";
+          hDot.style.display = "none";
+          tip.style.display = "none";
+          return;
+        }
+        hLine.setAttribute("x1", best.px.toFixed(2));
+        hLine.setAttribute("x2", best.px.toFixed(2));
+        hLine.style.display = "block";
+        hDot.setAttribute("cx", best.px.toFixed(2));
+        hDot.setAttribute("cy", best.py.toFixed(2));
+        hDot.setAttribute("fill", best.color);
+        hDot.style.display = "block";
+        tip.innerHTML = tipFmt(best);
+        tip.style.display = "block";
+        const rawLeft = (ev.clientX - boxRect.left) + 12;
+        const rawTop = (ev.clientY - boxRect.top) - 34;
+        const maxLeft = Math.max(4, boxRect.width - tip.offsetWidth - 4);
+        tip.style.left = `${Math.max(4, Math.min(rawLeft, maxLeft))}px`;
+        tip.style.top = `${Math.max(4, rawTop)}px`;
+      });
+      hitEl.addEventListener("mouseleave", () => {
+        hLine.style.display = "none";
+        hDot.style.display = "none";
+        tip.style.display = "none";
+      });
+    }
+
+    function _renderLegend(items) {
+      return `<div class="plot-legend">` + items.map(it =>
+        `<span class="plot-legend-item" style="color:${it.color};">${esc(it.dash ? "╌╌" : "—")} ${esc(it.label)}</span>`
+      ).join("") + `</div>`;
+    }
+
+    function _formatCi(lo, hi, digits = 3) {
+      return (typeof lo === "number" && typeof hi === "number")
+        ? ` [95% CI ${lo.toFixed(digits)}–${hi.toFixed(digits)}]`
+        : "";
+    }
+
     function renderAnalytics(an) {
+      an = an || {};
       const isDemo = Boolean(state.overview?.is_synthetic_demo);
       const demoBadge = isDemo ? ' <span class="pill pill-warn-sm">SYNTHETIC DEMO</span>' : "";
       document.querySelectorAll(".tab5-demo-badge").forEach(el => {
         el.innerHTML = isDemo ? '<span class="pill pill-warn-sm">SYNTHETIC DEMO</span>' : "";
       });
+
+      // Reset all Tab 5 containers with explicit empty states
+      document.getElementById("roc-svg").innerHTML = "<p class='muted'>No ROC curve data in session.</p>";
+      document.getElementById("roc-stats").textContent = "";
+      document.getElementById("pr-svg").innerHTML = "<p class='muted'>No Precision-Recall curve data in session.</p>";
+      document.getElementById("pr-stats").textContent = "";
       document.getElementById("cal-svg").innerHTML = "<p class='muted'>No calibration reliability data in session.</p>";
       document.getElementById("cal-stats").textContent = "";
       document.getElementById("rc-svg").innerHTML = "<p class='muted'>No risk-coverage curve in session.</p>";
       document.getElementById("rc-stats").textContent = "";
+      document.getElementById("km-svg").innerHTML = "<p class='muted'>No Kaplan-Meier curve data in session.</p>";
+      document.getElementById("km-at-risk").innerHTML = "";
+      document.getElementById("km-stats").textContent = "";
+      document.getElementById("cr-svg").innerHTML = "<p class='muted'>No competing-risks CIF data in session.</p>";
+      document.getElementById("cr-stats").textContent = "";
+      document.getElementById("dca-svg").innerHTML = "<p class='muted'>No Decision Curve Analysis data in session.</p>";
+      document.getElementById("dca-stats").textContent = "";
       document.getElementById("dvh-svg").innerHTML = "<p class='muted'>No DVH curves in session.</p>";
       document.getElementById("dvh-table").innerHTML = "";
+
+      const clsCi = an.classification_ci || null;
+      const aurocCiLabel = clsCi && clsCi.auroc_ci_low != null ? _formatCi(clsCi.auroc_ci_low, clsCi.auroc_ci_high, 3) : "";
+      const auprcCiLabel = clsCi && clsCi.auprc_ci_low != null ? _formatCi(clsCi.auprc_ci_low, clsCi.auprc_ci_high, 3) : "";
+
+      // 1. ROC Curve
+      if (an.classification_curves) {
+        const rc = an.classification_curves;
+        const singleCls = (rc.findings || []).find(f => f.code === "single_class_cohort");
+        if (singleCls || !(rc.fpr || []).length) {
+          document.getElementById("roc-svg").innerHTML = `<div class="banner"><strong>ROC Unavailable:</strong> ${esc(singleCls ? singleCls.message : "Insufficient classes for ROC curve.")}</div>`;
+        } else {
+          const highlights = [];
+          if (rc.operating_fpr != null && rc.operating_tpr != null) {
+            highlights.push({
+              x: rc.operating_fpr,
+              y: rc.operating_tpr,
+              color: "#f43f5e",
+              label: `thr=${fmt(rc.threshold, 2)}`,
+              tooltipLabel: `Operating Point (thr=${fmt(rc.threshold, 2)})`,
+            });
+          }
+          renderAxisPlot("roc-svg", {
+            xMin: 0, xMax: 1, yMin: 0, yMax: 1,
+            xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            yTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            xLabel: "False Positive Rate (1 - Specificity)",
+            yLabel: "True Positive Rate (Sensitivity)",
+            xFormat: v => v.toFixed(2),
+            yFormat: v => v.toFixed(2),
+            refLines: [{ type: "diag", color: "#64748b", dash: "4,4" }],
+            series: [{
+              name: "ROC",
+              xs: rc.fpr,
+              ys: rc.tpr,
+              color: "#00d2ff",
+              width: 2.3,
+              markers: true,
+              markerRadius: 2.8,
+              extra: rc.roc_thresholds || [],
+            }],
+            highlightPoints: highlights,
+            legendHtml: _renderLegend([
+              { color: "#00d2ff", label: `ROC (AUROC=${fmt(rc.auroc, 3)})` },
+              { color: "#64748b", dash: true, label: "Chance (y = x)" },
+              { color: "#f43f5e", label: `Threshold ${fmt(rc.threshold, 2)}` },
+            ]),
+            tooltipFormatter: pt => {
+              const thrTxt = pt.idx >= 0 && typeof pt.extra === "number" ? `<br/>thr=${pt.extra.toFixed(3)}` : (pt.idx === 0 ? "<br/>thr=&gt;max" : "");
+              return `<strong>${esc(pt.seriesName)}</strong><br/>FPR=${pt.x.toFixed(3)}, TPR=${pt.y.toFixed(3)}${thrTxt}`;
+            },
+          });
+        }
+        document.getElementById("roc-stats").textContent =
+          `AUROC=${fmt(rc.auroc, 3)}${aurocCiLabel} | n=${rc.n_samples} (+${rc.n_positive}/-${rc.n_negative}) | thr=${fmt(rc.threshold, 2)}`;
+      }
+
+      // 2. Precision-Recall Curve
+      if (an.classification_curves) {
+        const pr = an.classification_curves;
+        const singleCls = (pr.findings || []).find(f => f.code === "single_class_cohort");
+        if (singleCls || !(pr.recall || []).length) {
+          document.getElementById("pr-svg").innerHTML = `<div class="banner"><strong>PR Curve Unavailable:</strong> ${esc(singleCls ? singleCls.message : "Insufficient classes for PR curve.")}</div>`;
+        } else {
+          const highlights = [];
+          if (pr.operating_recall != null && pr.operating_precision != null) {
+            highlights.push({
+              x: pr.operating_recall,
+              y: pr.operating_precision,
+              color: "#f43f5e",
+              label: `thr=${fmt(pr.threshold, 2)}`,
+              tooltipLabel: `Operating Point (thr=${fmt(pr.threshold, 2)})`,
+            });
+          }
+          renderAxisPlot("pr-svg", {
+            xMin: 0, xMax: 1, yMin: 0, yMax: 1,
+            xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            yTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            xLabel: "Recall (Sensitivity)",
+            yLabel: "Precision (PPV)",
+            xFormat: v => v.toFixed(2),
+            yFormat: v => v.toFixed(2),
+            refLines: [{
+              type: "h",
+              value: pr.prevalence,
+              color: "#64748b",
+              dash: "4,4",
+              label: `prevalence=${fmt(pr.prevalence, 2)}`,
+            }],
+            series: [{
+              name: "PR",
+              xs: pr.recall,
+              ys: pr.precision,
+              color: "#10b981",
+              width: 2.3,
+              step: true,
+              stepMode: "pre",
+              markers: true,
+              markerRadius: 2.8,
+              extra: [null].concat(pr.pr_thresholds || []),
+            }],
+            highlightPoints: highlights,
+            legendHtml: _renderLegend([
+              { color: "#10b981", label: `PR (AUPRC=${fmt(pr.auprc, 3)})` },
+              { color: "#64748b", dash: true, label: `Baseline prevalence=${fmt(pr.prevalence, 2)}` },
+              { color: "#f43f5e", label: `Threshold ${fmt(pr.threshold, 2)}` },
+            ]),
+            tooltipFormatter: pt => {
+              const thrTxt = pt.idx > 0 && typeof pt.extra === "number" ? `<br/>thr=${pt.extra.toFixed(3)}` : "";
+              return `<strong>${esc(pt.seriesName)}</strong><br/>Recall=${pt.x.toFixed(3)}, Precision=${pt.y.toFixed(3)}${thrTxt}`;
+            },
+          });
+        }
+        document.getElementById("pr-stats").textContent =
+          `AUPRC=${fmt(pr.auprc, 3)}${auprcCiLabel} | prev=${fmt(pr.prevalence * 100, 1)}% | n=${pr.n_samples}`;
+      }
+
+      // 3. Calibration Reliability Diagram
       if (an.calibration) {
         const c = an.calibration;
-        const W = 380, H = 240, p = 36, sW = W - 2 * p, sH = H - 2 * p;
-        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/><line x1="${p}" y1="${12 + sH}" x2="${p + sW}" y2="12" stroke="#64748b" stroke-dasharray="4,4"/>`;
-        const pts = [];
-        for (let i = 0; i < c.bin_confidences.length; i++) {
-          if (c.bin_confidences[i] != null && c.bin_accuracies[i] != null) pts.push([p + c.bin_confidences[i] * sW, 12 + (1 - c.bin_accuracies[i]) * sH]);
+        const cxs = [], cys = [], counts = [];
+        for (let i = 0; i < (c.bin_confidences || []).length; i++) {
+          if (c.bin_confidences[i] != null && c.bin_accuracies[i] != null) {
+            cxs.push(c.bin_confidences[i]);
+            cys.push(c.bin_accuracies[i]);
+            counts.push((c.bin_counts || [])[i] ?? null);
+          }
         }
-        if (pts.length) {
-          svg += `<polyline fill="none" stroke="#00d2ff" stroke-width="2.2" points="${pts.map(q => q.join(",")).join(" ")}"/>`;
-          pts.forEach(q => { svg += `<circle cx="${q[0]}" cy="${q[1]}" r="4" fill="#2563eb" stroke="#00d2ff"/>`; });
-        }
-        document.getElementById("cal-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Confidence -> Accuracy</text></svg>`;
-        document.getElementById("cal-stats").textContent = `ECE=${fmt(c.expected_calibration_error, 4)} | MCE=${fmt(c.max_calibration_error, 4)} | Brier=${fmt(c.brier_score, 4)} | n=${c.n_samples}`;
+        renderAxisPlot("cal-svg", {
+          xMin: 0, xMax: 1, yMin: 0, yMax: 1,
+          xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+          yTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+          xLabel: "Mean Predicted Confidence (prob)",
+          yLabel: "Observed Accuracy (fraction)",
+          xFormat: v => v.toFixed(1),
+          yFormat: v => v.toFixed(1),
+          refLines: [{ type: "diag", color: "#64748b", dash: "4,4" }],
+          series: [{
+            name: "Reliability",
+            xs: cxs,
+            ys: cys,
+            color: "#00d2ff",
+            width: 2.3,
+            markers: true,
+            markerRadius: 4.0,
+            extra: counts,
+          }],
+          legendHtml: _renderLegend([
+            { color: "#00d2ff", label: "Observed bin reliability" },
+            { color: "#64748b", dash: true, label: "Perfect calibration (y = x)" },
+          ]),
+          tooltipFormatter: pt => {
+            const cnt = pt.extra != null ? `<br/>bin n=${pt.extra}` : "";
+            return `<strong>Calibration Bin</strong><br/>Confidence=${pt.x.toFixed(3)}, Accuracy=${pt.y.toFixed(3)}${cnt}`;
+          },
+        });
+        document.getElementById("cal-stats").textContent =
+          `ECE=${fmt(c.expected_calibration_error, 4)} | MCE=${fmt(c.max_calibration_error, 4)} | Brier=${fmt(c.brier_score, 4)} | n=${c.n_samples}`;
       }
+
+      // 4. Risk-Coverage Curve
       if (an.risk_coverage) {
         const r = an.risk_coverage;
-        const W = 380, H = 240, p = 36, sW = W - 2 * p, sH = H - 2 * p, maxR = Math.max(0.1, ...r.risks);
-        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
-        const pts = r.coverages.map((cov, i) => [p + cov * sW, 12 + (1 - r.risks[i] / maxR) * sH]);
-        svg += `<polyline fill="none" stroke="#f59e0b" stroke-width="2.2" points="${pts.map(q => q.join(",")).join(" ")}"/>`;
-        pts.forEach(q => { svg += `<circle cx="${q[0]}" cy="${q[1]}" r="4" fill="#f59e0b"/>`; });
-        document.getElementById("rc-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Coverage -> Selective Risk</text></svg>`;
+        const maxR = Math.max(0.1, ...(r.risks || [0.1]));
+        const yCeil = Math.min(1.0, Math.max(0.1, Math.ceil((maxR + 0.02) * 10) / 10));
+        renderAxisPlot("rc-svg", {
+          xMin: 0, xMax: 1, yMin: 0, yMax: yCeil,
+          xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+          yTicks: _linearTicks(0, yCeil, 5),
+          xLabel: "Coverage (fraction retained)",
+          yLabel: "Selective Risk (error rate)",
+          xFormat: v => v.toFixed(1),
+          yFormat: v => v.toFixed(2),
+          series: [{
+            name: "Risk-Coverage",
+            xs: r.coverages || [],
+            ys: r.risks || [],
+            color: "#f59e0b",
+            width: 2.3,
+            markers: true,
+            markerRadius: 3.4,
+          }],
+          legendHtml: _renderLegend([
+            { color: "#f59e0b", label: `Selective Risk (AURC=${fmt(r.aurc, 4)})` },
+          ]),
+          tooltipFormatter: pt =>
+            `<strong>Risk-Coverage</strong><br/>Coverage=${pt.x.toFixed(3)}, Risk=${pt.y.toFixed(3)}`,
+        });
         document.getElementById("rc-stats").textContent = `AURC=${fmt(r.aurc, 4)} | n=${r.n_samples}`;
       }
+
+      // 5. Kaplan-Meier Survival Curve
+      if (an.kaplan_meier) {
+        const km = an.kaplan_meier;
+        const unit = km.time_unit || "months";
+        const maxT = Math.max(1.0, ...(km.times || [1.0]));
+        const refLines = [{ type: "h", value: 0.5, color: "#64748b", dash: "4,4", label: "S=0.50" }];
+        const highlights = [];
+        if (typeof km.median_survival === "number") {
+          refLines.push({ type: "v", value: km.median_survival, color: "#f59e0b", dash: "3,3", label: `median=${fmt(km.median_survival, 1)}` });
+          highlights.push({
+            x: km.median_survival, y: 0.5, color: "#f59e0b", radius: 4.5,
+            tooltipLabel: "Median Survival",
+            tooltip: `${fmt(km.median_survival, 2)} ${unit}`,
+          });
+        }
+        const bands = (km.ci_low && km.ci_high && km.ci_low.length === km.times.length)
+          ? [{ xs: km.times, yLow: km.ci_low, yHigh: km.ci_high, color: "#00d2ff", opacity: 0.16, step: true }]
+          : [];
+        const kmSeries = [{
+          name: "KM Survival",
+          xs: km.times,
+          ys: km.survival,
+          color: "#00d2ff",
+          width: 2.3,
+          step: true,
+        }];
+        if ((km.censored_times || []).length) {
+          kmSeries.push({
+            name: "Censored",
+            xs: km.censored_times,
+            ys: km.censored_survival,
+            color: "#f59e0b",
+            width: 0.01,
+            ticks: true,
+            tickHalfH: 5.5,
+          });
+        }
+        const ciPct = Math.round((km.ci_level || 0.95) * 100);
+        renderAxisPlot("km-svg", {
+          xMin: 0, xMax: maxT, yMin: 0, yMax: 1.0,
+          xTicks: _linearTicks(0, maxT, 5),
+          yTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+          xLabel: `Follow-up Time (${unit})`,
+          yLabel: "Survival Probability S(t)",
+          xFormat: v => v.toFixed(1),
+          yFormat: v => v.toFixed(2),
+          bands: bands,
+          refLines: refLines,
+          series: kmSeries,
+          highlightPoints: highlights,
+          legendHtml: _renderLegend([
+            { color: "#00d2ff", label: `KM step curve (+ Greenwood ${ciPct}% CI)` },
+            { color: "#f59e0b", label: "Censored tick (|)" },
+          ]),
+          tooltipFormatter: pt => {
+            if (pt.seriesName === "Median Survival") {
+              return `<strong>Median Survival</strong><br/>${pt.x.toFixed(2)} ${esc(unit)} (S=0.50)`;
+            }
+            const kind = pt.seriesName === "Censored" ? "Censored" : "KM S(t)";
+            return `<strong>${kind}</strong><br/>t=${pt.x.toFixed(2)} ${esc(unit)}, S(t)=${pt.y.toFixed(3)}`;
+          },
+        });
+        const ar = km.at_risk_table || [];
+        if (ar.length) {
+          const step = Math.max(1, Math.ceil(ar.length / 8));
+          const cols = ar.filter((_, i) => i === 0 || i === ar.length - 1 || i % step === 0);
+          document.getElementById("km-at-risk").innerHTML =
+            `<table><thead><tr><th>Time (${esc(unit)})</th>${cols.map(r => `<th>${fmt(r.time, 1)}</th>`).join("")}</tr></thead>` +
+            `<tbody><tr><td>At risk</td>${cols.map(r => `<td>${r.n_at_risk}</td>`).join("")}</tr>` +
+            `<tr><td>Events</td>${cols.map(r => `<td>${r.n_events}</td>`).join("")}</tr>` +
+            `<tr><td>Censored</td>${cols.map(r => `<td>${r.n_censored}</td>`).join("")}</tr></tbody></table>`;
+        }
+        const medTxt = typeof km.median_survival === "number" ? `${fmt(km.median_survival, 1)} ${unit}` : "NR";
+        document.getElementById("km-stats").textContent =
+          `n=${km.n_samples} | events=${km.n_events} | censored=${km.n_censored} | median=${medTxt} | CI=${ciPct}% Greenwood`;
+      }
+
+      // 6. Aalen-Johansen Competing-Risks CIF
+      if (an.competing_risks) {
+        const cr = an.competing_risks;
+        const unit = (an.kaplan_meier && an.kaplan_meier.time_unit) || "time";
+        const biasWarn = (cr.findings || []).find(f => f.code === "naive_km_competing_risk_upward_bias");
+        const evT = cr.event_times || [];
+        if (!evT.length) {
+          document.getElementById("cr-svg").innerHTML = "<p class='muted'>No events recorded for competing-risks CIF.</p>";
+        } else {
+          const maxT = Math.max(1.0, ...evT);
+          const xsStep = [0.0].concat(evT);
+          const ajStep = [0.0].concat(cr.aalen_johansen_cif || []);
+          const nkStep = [0.0].concat(cr.naive_one_minus_km || []);
+          const maxY = Math.min(1.0, Math.max(0.2, Math.ceil((Math.max(...ajStep, ...nkStep) + 0.08) * 10) / 10));
+          const warnHtml = biasWarn
+            ? `<div class="banner" style="margin-bottom:8px;"><strong>Competing-Risk Bias Warning (<code>naive_km_competing_risk_upward_bias</code>):</strong> ${esc(biasWarn.message)}</div>`
+            : "";
+          document.getElementById("cr-svg").innerHTML = warnHtml + `<div id="cr-svg-inner"></div>`;
+          renderAxisPlot("cr-svg-inner", {
+            xMin: 0, xMax: maxT, yMin: 0, yMax: maxY,
+            xTicks: _linearTicks(0, maxT, 5),
+            yTicks: _linearTicks(0, maxY, 5),
+            xLabel: `Follow-up Time (${unit})`,
+            yLabel: "Cumulative Incidence",
+            xFormat: v => v.toFixed(1),
+            yFormat: v => v.toFixed(2),
+            series: [
+              { name: "Aalen-Johansen CIF", xs: xsStep, ys: ajStep, color: "#10b981", width: 2.3, step: true },
+              { name: "Naive 1 - KM", xs: xsStep, ys: nkStep, color: "#ef4444", width: 2.0, dash: "5,3", step: true },
+            ],
+            legendHtml: _renderLegend([
+              { color: "#10b981", label: `Aalen-Johansen CIF (event=${cr.target_event})` },
+              { color: "#ef4444", dash: true, label: "Naive 1 - KM (biased upward)" },
+            ]),
+            tooltipFormatter: pt =>
+              `<strong>${esc(pt.seriesName)}</strong><br/>t=${pt.x.toFixed(2)} ${esc(unit)}, CIF=${pt.y.toFixed(3)}`,
+          });
+        }
+        const hStr = Object.entries(cr.cif_by_horizon || {}).map(([k, v]) => `CIF@${k}=${fmt(v, 3)}`).join(" | ");
+        const cStr = cr.cause_specific_c_index != null ? ` | CS-C=${fmt(cr.cause_specific_c_index, 3)}` : "";
+        document.getElementById("cr-stats").textContent =
+          `n=${cr.n_samples} (target=${cr.n_target_events}, competing=${cr.n_competing_events}, cens=${cr.n_censored})${cStr}${hStr ? " | " + hStr : ""}`;
+      }
+
+      // 7. Decision Curve Analysis (Net Benefit)
+      if (an.decision_curve) {
+        const dc = an.decision_curve;
+        const ths = dc.thresholds || [];
+        const nbM = dc.net_benefit_model || [];
+        const nbA = dc.net_benefit_all || [];
+        const nbN = dc.net_benefit_none || [];
+        if (ths.length) {
+          const minModel = Math.min(...nbM, 0);
+          const maxModel = Math.max(...nbM, dc.prevalence || 0, 0.05);
+          // Sensibly clip Y so the steep negative Treat-All tail never collapses the plot scale
+          const yMin = Math.max(-0.15, Math.min(-0.05, minModel - 0.04));
+          const yMax = Math.max((dc.prevalence || 0) + 0.06, maxModel + 0.04, 0.10);
+          const clippedAll = nbA.some(v => v < yMin);
+          renderAxisPlot("dca-svg", {
+            xMin: 0, xMax: 1, yMin: yMin, yMax: yMax,
+            xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            yTicks: _linearTicks(yMin, yMax, 5),
+            xLabel: "Threshold Probability (p_t)",
+            yLabel: "Net Benefit",
+            xFormat: v => v.toFixed(2),
+            yFormat: v => v.toFixed(2),
+            refLines: [{ type: "h", value: 0.0, color: "#94a3b8", dash: "", width: 1.0 }],
+            series: [
+              { name: "Model", xs: ths, ys: nbM, color: "#00d2ff", width: 2.3, markers: true, markerRadius: 2.6 },
+              { name: "Treat-All", xs: ths, ys: nbA, color: "#f59e0b", width: 1.8, dash: "4,3" },
+              { name: "Treat-None", xs: ths, ys: nbN, color: "#64748b", width: 1.5, dash: "2,3" },
+            ],
+            legendHtml: _renderLegend([
+              { color: "#00d2ff", label: "Model" },
+              { color: "#f59e0b", dash: true, label: clippedAll ? "Treat-All (clipped below yMin)" : "Treat-All" },
+              { color: "#64748b", dash: true, label: "Treat-None (NB = 0)" },
+            ]),
+            tooltipFormatter: pt =>
+              `<strong>${esc(pt.seriesName)}</strong><br/>p_t=${pt.x.toFixed(2)}, NB=${pt.y.toFixed(3)}`,
+          });
+          document.getElementById("dca-stats").textContent =
+            `n=${dc.n_samples} | prevalence=${fmt((dc.prevalence || 0) * 100, 1)}%${clippedAll ? " | Treat-All tail clipped below " + yMin.toFixed(2) : ""}`;
+        }
+      }
+
+      // 8. Cumulative DVH Curves
       const dvhs = Object.entries(an.dvh_curves || {});
       if (dvhs.length) {
-        const W = 440, H = 230, p = 38, sW = W - 2 * p, sH = H - 2 * p;
         const maxD = Math.max(1, ...dvhs.flatMap(([_, d]) => d.curve_dose_gy || [d.max_gy]));
-        const colors = ["#00d2ff", "#10b981", "#f59e0b", "#ef4444"];
-        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
-        let legend = `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:12px;">`;
+        const colors = ["#00d2ff", "#10b981", "#f59e0b", "#ef4444", "#a78bfa", "#f472b6"];
+        const series = [];
+        const legendItems = [];
+        const highlights = [];
+        const refLines = [];
         let tbl = `<table><thead><tr><th>ROI</th><th>Vol(cc)</th><th>D95(Gy)</th><th>Mean(Gy)</th><th>D2(Gy)</th></tr></thead><tbody>`;
         dvhs.forEach(([name, d], idx) => {
           const col = colors[idx % colors.length];
           const ds = d.curve_dose_gy || [], vs = d.curve_volume_pct || [];
-          if (ds.length) svg += `<polyline fill="none" stroke="${col}" stroke-width="2.2" points="${ds.map((gx, i) => `${p + (gx / maxD) * sW},${12 + (1 - (vs[i] || 0) / 100.0) * sH}`).join(" ")}"/>`;
-          legend += `<span style="color:${col};font-weight:600;word-break:break-word;">— ${esc(name)}</span>`;
+          if (ds.length) {
+            series.push({ name: name, xs: ds, ys: vs, color: col, width: 2.2 });
+          }
+          if (idx === 0 && typeof d.d95_gy === "number") {
+            refLines.push({ type: "v", value: d.d95_gy, color: col, dash: "3,3", label: `D95=${fmt(d.d95_gy, 1)} Gy` });
+            highlights.push({
+              x: d.d95_gy, y: 95.0, color: col, radius: 4.2,
+              tooltipLabel: `${name} D95`,
+            });
+          }
+          legendItems.push({ color: col, label: name });
           tbl += `<tr><td><strong>${esc(name)}</strong></td><td>${fmt(d.volume_cc, 2)}</td><td>${fmt(d.d95_gy, 2)}</td><td>${fmt(d.mean_gy, 2)}</td><td>${fmt(d.d2_gy, 2)}</td></tr>`;
         });
-        legend += `</div>`;
-        document.getElementById("dvh-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Dose (Gy) -> Volume (%)</text></svg>` + legend;
+        renderAxisPlot("dvh-svg", {
+          xMin: 0, xMax: maxD, yMin: 0, yMax: 100,
+          xTicks: _linearTicks(0, maxD, 5),
+          yTicks: [0, 20, 40, 60, 80, 100],
+          xLabel: "Dose (Gy)",
+          yLabel: "Volume (%)",
+          xFormat: v => v.toFixed(1),
+          yFormat: v => v.toFixed(0),
+          refLines: refLines,
+          series: series,
+          highlightPoints: highlights,
+          legendHtml: _renderLegend(legendItems),
+          tooltipFormatter: pt =>
+            `<strong>${esc(pt.seriesName)}</strong><br/>Dose=${pt.x.toFixed(2)} Gy, Volume=${pt.y.toFixed(1)}%`,
+        });
         document.getElementById("dvh-table").innerHTML = tbl + "</tbody></table>";
       }
+
+      // 9. Dose Evaluation, Classification, Survival & External Validation Summary Cards
       let rHtml = "";
       if (an.dose_evaluation) {
         const de = an.dose_evaluation;
@@ -1903,16 +2618,62 @@
       const blocks = [];
       if (an.classification) {
         const cl = an.classification;
-        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong>${demoBadge}<div class="mono muted">AUROC=${fmt(cl.auroc, 3)} | AUPRC=${fmt(cl.auprc, 3)} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | F1=${fmt(cl.f1, 3)}</div></div>`);
+        const calPill = cl.probabilities_calibrated
+          ? `<span class="pill pill-ok">CALIBRATED</span>`
+          : `<span class="pill pill-warn-sm">UNCALIBRATED SCORES</span>`;
+        const clFindings = (cl.findings || []).map(f =>
+          `<div class="muted" style="margin-top:3px;"><code>${esc(f.code)}</code>: ${esc(f.message)}</div>`
+        ).join("");
+        blocks.push(
+          `<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong>${demoBadge} ${calPill}` +
+          `<div class="mono muted" style="margin-top:4px;">n=${cl.n_samples} (pos=${cl.n_positive}, neg=${cl.n_negative}, prev=${fmt((cl.prevalence ?? 0) * 100, 1)}%) | thr=${fmt(cl.threshold, 2)}</div>` +
+          `<div class="mono muted">AUROC=${fmt(cl.auroc, 3)}${aurocCiLabel} | AUPRC=${fmt(cl.auprc, 3)}${auprcCiLabel} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | PPV=${fmt(cl.ppv, 3)} | NPV=${fmt(cl.npv, 3)} | F1=${fmt(cl.f1, 3)} | BalAcc=${fmt(cl.balanced_accuracy, 3)}</div>` +
+          `${clFindings}</div>`
+        );
       }
       if (an.survival) {
         const sv = an.survival;
-        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Survival</strong>${demoBadge}<div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} (pairs=${sv.n_comparable_pairs}) | Censored=${fmt((sv.censoring_fraction ?? 0) * 100, 0)}%</div></div>`);
+        const nCens = Math.max(0, (sv.n_samples ?? 0) - (sv.n_events ?? 0));
+        const unitLabel = an.kaplan_meier && an.kaplan_meier.time_unit ? an.kaplan_meier.time_unit : null;
+        const medStr = an.kaplan_meier
+          ? (typeof an.kaplan_meier.median_survival === "number" ? `${fmt(an.kaplan_meier.median_survival, 1)} ${unitLabel}` : "NR")
+          : "—";
+        const brierEntries = Object.entries(sv.ipcw_brier_by_horizon || {})
+          .map(([h, v]) => `t=${h}${unitLabel ? " " + unitLabel : ""}: ${v == null ? "beyond support" : fmt(v, 3)}`)
+          .join(", ");
+        blocks.push(
+          `<div class="card-muted" style="margin-bottom:8px;"><strong>Survival</strong>${demoBadge}` +
+          `<div class="mono muted" style="margin-top:4px;">n=${sv.n_samples} | events=${sv.n_events} | censored=${nCens} (${fmt((sv.censoring_fraction ?? 0) * 100, 1)}%) | pairs=${sv.n_comparable_pairs}${unitLabel ? " | unit=" + esc(unitLabel) : ""}</div>` +
+          `<div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} | median=${esc(medStr)}${brierEntries ? " | IPCW Brier [" + esc(brierEntries) + "]" : ""}</div></div>`
+        );
       }
       if (an.external_validation) {
         const ex = an.external_validation;
-        const rows = Object.entries(ex.comparisons || {}).map(([site, mp]) => `${site}: dice_delta=${fmt(mp.dice?.delta_mean, 3)}`).join("; ");
-        blocks.push(`<div class="card-muted"><strong>External Validation vs ${esc(ex.reference_site_name)}</strong><div class="mono muted">${esc(rows)}</div></div>`);
+        const refC = ex.reference_cohort || {};
+        const refCases = refC.n_included_cases ?? "—";
+        const refPats = refC.n_included_patients ?? refC.n_patients ?? "—";
+        const extCards = Object.entries(ex.comparisons || {}).map(([site, mp]) => {
+          const siteC = (ex.external_cohorts || {})[site] || {};
+          const sCases = siteC.n_included_cases ?? "—";
+          const sPats = siteC.n_included_patients ?? siteC.n_patients ?? "—";
+          const metricRows = Object.entries(mp || {}).map(([mName, cmp]) => {
+            const ciTxt = (cmp.delta_ci_low != null && cmp.delta_ci_high != null)
+              ? `[${fmt(cmp.delta_ci_low, 3)}, ${fmt(cmp.delta_ci_high, 3)}]`
+              : "[no CI]";
+            const statusPill = cmp.degradation_detected
+              ? `<span class="pill pill-bad">DEGRADED</span>`
+              : `<span class="pill pill-ok">OK</span>`;
+            const pairN = (cmp.reference_n_patients != null && cmp.external_n_patients != null)
+              ? ` (pts ref=${cmp.reference_n_patients}, ext=${cmp.external_n_patients})`
+              : "";
+            return `<div class="mono muted">${esc(mName)}: ref=${fmt(cmp.reference_mean, 3)}, ext=${fmt(cmp.external_mean, 3)}, &Delta;=${cmp.delta_mean >= 0 ? "+" : ""}${fmt(cmp.delta_mean, 3)} ${esc(ciTxt)}${pairN} ${statusPill}</div>`;
+          }).join("");
+          return `<div style="margin-top:6px;"><strong>${esc(site)}</strong> <span class="muted">(ext n_cases=${sCases}, n_patients=${sPats})</span>${metricRows}</div>`;
+        }).join("");
+        blocks.push(
+          `<div class="card-muted"><strong>External Validation vs ${esc(ex.reference_site_name)}</strong>${demoBadge} ` +
+          `<span class="muted">(ref n_cases=${refCases}, n_patients=${refPats})</span>${extCards}</div>`
+        );
       }
       document.getElementById("dose-eval-body").innerHTML = rHtml || "<p class='muted'>No dose prediction evaluation in session.</p>";
       document.getElementById("cls-surv-ext-body").innerHTML = blocks.length

@@ -41,13 +41,22 @@ from pynumbra.errors import (
     InputError,
     UnsupportedInputError,
 )
-from pynumbra.evaluation.classification import evaluate_classification
+from pynumbra.evaluation.classification import (
+    bootstrap_classification_ci,
+    compute_classification_curves,
+    evaluate_classification,
+)
 from pynumbra.evaluation.cohort import CaseMetricRecord, aggregate_cohort_metrics
+from pynumbra.evaluation.decision import decision_curve_analysis
 from pynumbra.evaluation.dose import evaluate_dose_prediction
 from pynumbra.evaluation.external import evaluate_external_validation
 from pynumbra.evaluation.extraction import evaluate_structured_extraction
 from pynumbra.evaluation.segmentation import build_error_map, evaluate_segmentation
-from pynumbra.evaluation.survival import evaluate_survival
+from pynumbra.evaluation.survival import (
+    compute_kaplan_meier,
+    evaluate_competing_risks,
+    evaluate_survival,
+)
 from pynumbra.models.callable import CallableModelAdapter
 from pynumbra.models.contracts import (
     ModelAdapter,
@@ -799,10 +808,29 @@ def build_brain_multimodal_session() -> StudioSession:
         case_ref=CaseRef(case_id="BRAIN_01", timepoint="post_srs_6m"),
     )
     cls_eval = evaluate_classification(cls_labels, cls_probs, threshold=0.5)
+    cls_curves = compute_classification_curves(cls_labels, cls_probs, threshold=0.5)
+    cls_ci = bootstrap_classification_ci(
+        cls_labels, cls_probs, n_bootstrap=500, ci_level=0.95, seed=7
+    )
+    dca = decision_curve_analysis(cls_labels, cls_probs)
+    brain_surv_times = [5.0, 12.0, 7.0, 9.0, 15.0, 11.0]
+    brain_surv_events = [1, 0, 1, 1, 0, 1]
     surv_eval = evaluate_survival(
-        [5.0, 12.0, 7.0, 9.0, 15.0, 11.0],
-        [1, 0, 1, 1, 0, 1],
+        brain_surv_times,
+        brain_surv_events,
         cls_probs,
+    )
+    km_res = compute_kaplan_meier(
+        brain_surv_times, brain_surv_events, time_unit="months", ci_level=0.95
+    )
+    # event_types: 0=censored, 1=local progression/recurrence, 2=competing non-progression event
+    brain_cr_types = [1, 0, 2, 1, 0, 1]
+    competing_res = evaluate_competing_risks(
+        brain_surv_times,
+        brain_cr_types,
+        target_event=1,
+        risk_scores=cls_probs,
+        horizons=[6.0, 12.0],
     )
 
     clin_tbl = FeatureTable(
@@ -993,7 +1021,12 @@ def build_brain_multimodal_session() -> StudioSession:
         dvh_curves={"SRS_Target": dvh_ptv, "Brainstem_OAR": dvh_bs},
         dose_evaluation=dose_eval,
         classification=cls_eval,
+        classification_curves=cls_curves,
+        classification_ci=cls_ci,
         survival=surv_eval,
+        kaplan_meier=km_res,
+        competing_risks=competing_res,
+        decision_curve=dca,
         external_validation=ext_val,
         modality_ablation=mod_ablation,
         failure_discovery=fail_disc,
@@ -1419,7 +1452,12 @@ class StudioWorkspace:
                 dvh_curves=merged_live_dvhs,
                 dose_evaluation=None,
                 classification=None,
+                classification_curves=None,
+                classification_ci=None,
                 survival=None,
+                kaplan_meier=None,
+                competing_risks=None,
+                decision_curve=None,
                 external_validation=None,
                 occlusion_result=None,
                 attribution_result=None,
@@ -1683,6 +1721,11 @@ class StudioWorkspace:
         ch_diag: Any,
     ) -> None:
         s = self._session
+        preserved_cache = {
+            k: v
+            for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+            if k not in {"model_spec", "executed_graph", "channel_diagnostics"}
+        }
         self._session = StudioSession(
             title=s.title,
             cases=s.cases,
@@ -1698,7 +1741,12 @@ class StudioWorkspace:
             dvh_curves=s.dvh_curves,
             dose_evaluation=s.dose_evaluation,
             classification=s.classification,
+            classification_curves=s.classification_curves,
+            classification_ci=s.classification_ci,
             survival=s.survival,
+            kaplan_meier=s.kaplan_meier,
+            competing_risks=s.competing_risks,
+            decision_curve=s.decision_curve,
             external_validation=s.external_validation,
             occlusion_result=s.occlusion_result,
             attribution_result=s.attribution_result,
@@ -1709,6 +1757,7 @@ class StudioWorkspace:
             case_manifests=s.case_manifests,
             is_synthetic_demo=s.is_synthetic_demo,
             modality_ablation_meta=s.modality_ablation_meta,
+            _cached_sections=preserved_cache,
         )
 
     def evaluate_active_model(
@@ -2014,6 +2063,11 @@ class StudioWorkspace:
                 outputs=manifest_outputs,
                 findings=tuple(findings),
             )
+            preserved_cache = {
+                k: v
+                for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+                if k not in {"cohort", "model_spec", "manifests"}
+            }
             self._session = StudioSession(
                 title=s.title,
                 cases=updated_cases,
@@ -2029,7 +2083,12 @@ class StudioWorkspace:
                 dvh_curves=s.dvh_curves,
                 dose_evaluation=s.dose_evaluation,
                 classification=s.classification,
+                classification_curves=s.classification_curves,
+                classification_ci=s.classification_ci,
                 survival=s.survival,
+                kaplan_meier=s.kaplan_meier,
+                competing_risks=s.competing_risks,
+                decision_curve=s.decision_curve,
                 external_validation=s.external_validation,
                 occlusion_result=s.occlusion_result,
                 attribution_result=s.attribution_result,
@@ -2040,6 +2099,7 @@ class StudioWorkspace:
                 case_manifests=s.case_manifests,
                 is_synthetic_demo=s.is_synthetic_demo,
                 modality_ablation_meta=s.modality_ablation_meta,
+                _cached_sections=preserved_cache,
             )
             return {
                 "model_key": self._active_model_key,

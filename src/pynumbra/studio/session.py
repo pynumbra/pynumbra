@@ -43,13 +43,28 @@ from pynumbra.core.image import SpatialImage
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
 from pynumbra.errors import ContractViolationError, InputError
-from pynumbra.evaluation.classification import ClassificationMetrics, evaluate_classification
+from pynumbra.evaluation.classification import (
+    ClassificationCI,
+    ClassificationCurves,
+    ClassificationMetrics,
+    bootstrap_classification_ci,
+    compute_classification_curves,
+    evaluate_classification,
+)
 from pynumbra.evaluation.cohort import CaseMetricRecord, CohortResult, aggregate_cohort_metrics
+from pynumbra.evaluation.decision import DecisionCurveResult, decision_curve_analysis
 from pynumbra.evaluation.dose import DoseEvaluationResult, evaluate_dose_prediction
 from pynumbra.evaluation.external import ExternalValidationReport, evaluate_external_validation
 from pynumbra.evaluation.extraction import ExtractionAuditResult, evaluate_structured_extraction
 from pynumbra.evaluation.segmentation import build_error_map, evaluate_segmentation
-from pynumbra.evaluation.survival import SurvivalMetrics, evaluate_survival
+from pynumbra.evaluation.survival import (
+    CompetingRisksResult,
+    KaplanMeierResult,
+    SurvivalMetrics,
+    compute_kaplan_meier,
+    evaluate_competing_risks,
+    evaluate_survival,
+)
 from pynumbra.models.callable import CallableModelAdapter
 from pynumbra.models.contracts import ModelSpec, ModelTask, TargetSpec
 from pynumbra.models.graph import ExecutedGraph, trace_executed_graph
@@ -332,7 +347,12 @@ class StudioSession:
     dvh_curves: Mapping[str, DVHResult] = field(default_factory=lambda: MappingProxyType({}))
     dose_evaluation: DoseEvaluationResult | None = None
     classification: ClassificationMetrics | None = None
+    classification_curves: ClassificationCurves | None = None
+    classification_ci: ClassificationCI | None = None
     survival: SurvivalMetrics | None = None
+    kaplan_meier: KaplanMeierResult | None = None
+    competing_risks: CompetingRisksResult | None = None
+    decision_curve: DecisionCurveResult | None = None
     external_validation: ExternalValidationReport | None = None
     occlusion_result: AnalysisResult | None = None
     attribution_result: AnalysisResult | None = None
@@ -449,8 +469,33 @@ class StudioSession:
                 if self.classification is not None
                 else cached_map.get("classification")
             ),
+            "classification_curves": (
+                self.classification_curves.to_dict()
+                if self.classification_curves is not None
+                else cached_map.get("classification_curves")
+            ),
+            "classification_ci": (
+                self.classification_ci.to_dict()
+                if self.classification_ci is not None
+                else cached_map.get("classification_ci")
+            ),
             "survival": (
                 self.survival.to_dict() if self.survival is not None else cached_map.get("survival")
+            ),
+            "kaplan_meier": (
+                self.kaplan_meier.to_dict()
+                if self.kaplan_meier is not None
+                else cached_map.get("kaplan_meier")
+            ),
+            "competing_risks": (
+                self.competing_risks.to_dict()
+                if self.competing_risks is not None
+                else cached_map.get("competing_risks")
+            ),
+            "decision_curve": (
+                self.decision_curve.to_dict()
+                if self.decision_curve is not None
+                else cached_map.get("decision_curve")
             ),
             "external_validation": (
                 self.external_validation.to_dict()
@@ -1248,6 +1293,11 @@ def build_demo_session() -> StudioSession:
     cls_metrics = evaluate_classification(
         cal_labels, cal_probs, threshold=0.5, probabilities_calibrated=True
     )
+    cls_curves = compute_classification_curves(cal_labels, cal_probs, threshold=0.5)
+    cls_ci = bootstrap_classification_ci(
+        cal_labels, cal_probs, n_bootstrap=500, ci_level=0.95, seed=42
+    )
+    dca = decision_curve_analysis(cal_labels, cal_probs)
     surv_times = np.array([6.0, 9.5, 12.0, 15.0, 18.0, 21.0, 24.0, 28.0, 30.0, 34.0])
     surv_events = np.array([True, True, False, True, False, True, False, True, False, False])
     surv_risks = np.array([0.88, 0.64, 0.71, 0.79, 0.52, 0.43, 0.36, 0.50, 0.22, 0.14])
@@ -1259,6 +1309,16 @@ def build_demo_session() -> StudioSession:
             12.0: 1.0 - surv_risks * 0.45,
             24.0: 1.0 - surv_risks * 0.75,
         },
+    )
+    km_res = compute_kaplan_meier(surv_times, surv_events, time_unit="months", ci_level=0.95)
+    # event_types: 0=censored, 1=target progression/failure, 2=competing non-target mortality
+    cr_event_types = np.array([1, 2, 0, 1, 0, 2, 0, 1, 0, 0], dtype=np.int64)
+    competing_res = evaluate_competing_risks(
+        surv_times,
+        cr_event_types,
+        target_event=1,
+        risk_scores=surv_risks,
+        horizons=[12.0, 24.0],
     )
 
     # Multi-modal case & controlled modality ablation
@@ -1575,7 +1635,12 @@ def build_demo_session() -> StudioSession:
         dvh_curves={"PTV": dvh_ptv, "OAR_SpinalCord": dvh_oar},
         dose_evaluation=dose_eval,
         classification=cls_metrics,
+        classification_curves=cls_curves,
+        classification_ci=cls_ci,
         survival=surv_metrics,
+        kaplan_meier=km_res,
+        competing_risks=competing_res,
+        decision_curve=dca,
         external_validation=ext_val,
         occlusion_result=occ_result,
         attribution_result=attr_result,

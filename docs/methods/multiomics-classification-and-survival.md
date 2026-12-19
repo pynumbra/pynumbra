@@ -2,7 +2,7 @@
 
 ## 1. Purpose & Scope
 
-Provide leakage-free multi-omic/tabular data contracts (`FeatureTable`, `MultimodalCase`), analytical binary classification discrimination and threshold metrics (`evaluate_classification`), right-censored survival discrimination and calibration (`evaluate_survival`), and controlled leave-one-modality-out ablations (`run_modality_ablation`) in pure NumPy.
+Provide leakage-free multi-omic/tabular data contracts (`FeatureTable`, `MultimodalCase`), analytical binary classification discrimination, threshold metrics, tie-aware ROC/PR curves, and stratified bootstrap CIs (`evaluate_classification`, `compute_classification_curves`, `bootstrap_classification_ci`), right-censored survival discrimination, calibration, and Kaplan–Meier step curves with Greenwood pointwise CIs (`evaluate_survival`, `compute_kaplan_meier`), and controlled leave-one-modality-out ablations (`run_modality_ablation`) in pure NumPy.
 
 ## 2. Algorithms & Equations
 
@@ -21,8 +21,14 @@ Applied to all rows with missing entries kept explicitly as `np.nan` and constan
 - **Step-function AUPRC:** Grouped across unique descending score thresholds $t_k$: $\sum_k (r_k - r_{k-1}) p_k$.
 - Emits `Finding(code="single_class_cohort")` when $N_+ = 0$ or $N_- = 0$, and `Finding(code="uncalibrated_scores")` unless `probabilities_calibrated=True`.
 
-### Right-Censored Survival (`evaluate_survival`)
+- **Tie-aware ROC & Precision–Recall Curves (`compute_classification_curves`):** Aggregates counts across unique descending score thresholds $t_k$ (`np.argsort(-scores, kind="mergesort")`), returning immutable `ClassificationCurves` with `(fpr, tpr, roc_thresholds)` (starting at `(0, 0)` with `roc_thresholds[0] = np.inf`, serialized as `None` in `to_dict()` for strict RFC 8259 JSON), `(precision, recall, pr_thresholds)` anchored at `(recall=0.0, precision=1.0)` matching step-function AUPRC ($\sum_k (r_k - r_{k-1}) p_k$), positive class `prevalence`, and operating-point coordinates (`operating_fpr`, `operating_tpr`, `operating_precision`, `operating_recall`) at `threshold`. Single-class cohorts return empty curve arrays and `Finding(code="single_class_cohort")` rather than fabricated curves.
+- **Stratified Bootstrap CIs (`bootstrap_classification_ci`):** Optional deterministic pure-NumPy stratified resampling (preserving exact `n_positive` and `n_negative` per replicate under explicit `n_bootstrap >= 10`, `ci_level in (0, 1)`, and integer `seed`) returning percentile CIs for both AUROC and AUPRC (`ClassificationCI`). Never computed or fabricated implicitly when omitted.
 
+### Right-Censored Survival (`evaluate_survival`, `compute_kaplan_meier`)
+
+- **Kaplan–Meier Step Curve & Greenwood CIs (`compute_kaplan_meier`):** Uses standard **events-before-censoring** tie handling: subjects censored at time $t$ stay in the risk set $n_k$ for events at $t$, and censoring ticks (`censored_times`, `censored_survival`) are placed at the post-event survival level $\hat{S}(t)$. Returns frozen `KaplanMeierResult` with explicit `time_unit`, step arrays `(times, survival, ci_low, ci_high)` extended flatly to maximum follow-up time, `at_risk_table` (`time`, `n_at_risk`, `n_events`, `n_censored`), `median_survival` (`None` when $\hat{S}(t)$ never reaches $\le 0.5$), and Greenwood pointwise Wald bounds using stdlib `statistics.NormalDist().inv_cdf`:
+  $$\mathrm{Var}(\hat{S}(t)) = \hat{S}(t)^2 \sum_{t_k \le t} \frac{d_k}{n_k (n_k - d_k)}$$
+  clamped to $[0, 1]$. When $d_k = n_k$ ($\hat{S}(t_k) = 0$), the zero-denominator term is skipped and bounds collapse cleanly to $[0, 0]$ without `NaN`/`Inf`. All-censored cohorts emit `Finding(code="km_all_censored")`.
 - **Harrell's C-index:** Evaluates comparable pairs $(i, j)$ where $(T_i < T_j \land E_i = 1)$ or $(T_i = T_j \land E_i = 1 \land E_j = 0)$, awarding $1.0$ if $r_i > r_j$ and $0.5$ on tied risks $r_i = r_j$.
 - **Graf IPCW Brier Score at horizon $\tau > 0$:** Uses Kaplan–Meier censoring survival $\hat{G}(t) = \hat{P}(C > t)$:
   $$\widehat{\text{BS}}_{\text{IPCW}}(\tau) = \frac{1}{N} \sum_{i=1}^N \left[ \frac{\mathbb{I}(T_i \le \tau \land E_i = 1)}{\hat{G}(T_i^-)} (0 - \hat{S}_i(\tau))^2 + \frac{\mathbb{I}(T_i > \tau)}{\hat{G}(\tau)} (1 - \hat{S}_i(\tau))^2 \right]$$
@@ -39,7 +45,7 @@ Drops one present modality at a time via `MultimodalCase.with_ablated_modalities
 ## 4. Validation Evidence & References
 
 - `tests/unit/test_tabular_and_multimodal.py`: leakage isolation, NaN preservation, zero-variance features, and first-class missing modalities.
-- `tests/scientific/test_classification_survival_ablation.py`: closed-form hand-derived AUROC ties, AUPRC, Harrell C, Graf IPCW Brier (including identity with ordinary Brier when uncensored), and additive multi-omic oracle ablation.
+- `tests/scientific/test_classification_survival_ablation.py`: closed-form hand-derived AUROC ties, AUPRC, ROC/PR curve integrals, deterministic stratified bootstrap CIs, Kaplan–Meier events-before-censoring ties, Greenwood pointwise CIs (including zero-survival and all-censored edge cases), Harrell C, Graf IPCW Brier (including identity with ordinary Brier when uncensored), and additive multi-omic oracle ablation.
 - References:
   - Harrell, F. E., Califf, R. M., Pryor, D. B., Lee, K. L., & Rosati, R. A. (1982). *Evaluating the yield of medical tests.* JAMA.
   - Graf, E., Schmoor, C., Sauerbrei, W., & Schumacher, M. (1999). *Assessment and comparison of prognostic classification schemes for survival data.* Statistics in Medicine.
