@@ -571,7 +571,10 @@ class StudioSession:
             "has_channels": any(v is not None for v in self.channels_payload().values()),
             "has_comparison": self.comparison_payload() is not None,
             "has_analytics": any(bool(v) for v in analytics.values()),
-            "has_interventions": any(v is not None for v in interventions.values()),
+            "has_interventions": any(
+                interventions.get(k) is not None
+                for k in ("occlusion", "attribution", "modality_ablation")
+            ),
             "has_discovery": (
                 discovery.get("failure_discovery") is not None
                 or bool(discovery.get("representation_points"))
@@ -1001,7 +1004,11 @@ class StudioSession:
             if raw.get(k) is not None
         }
         raw_is_demo = raw.get("is_synthetic_demo", False)
-        is_synthetic_demo = raw_is_demo if isinstance(raw_is_demo, bool) else False
+        if not isinstance(raw_is_demo, bool):
+            raise ContractViolationError(
+                "Studio session 'is_synthetic_demo' must be a boolean when present."
+            )
+        is_synthetic_demo = raw_is_demo
         raw_mod_meta = raw.get("modality_ablation_meta")
         if raw_mod_meta is None:
             interventions_raw = raw.get("interventions")

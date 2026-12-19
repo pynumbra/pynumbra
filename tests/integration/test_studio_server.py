@@ -2555,11 +2555,31 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
     assert probe_same["active_branches"]["rcbv_perfusion"] is False
     assert probe_same["branch_norms"]["rcbv_perfusion"] == 0.0
 
-    # Enabling an absent branch fails loudly.
+    # Enabling an absent branch or passing unknown/non-bool values fails loudly.
     with pytest.raises(InputError, match="absent modality branch"):
         ws.explorer_multimodal_probe("BRAIN_03", active_modalities={"rcbv_perfusion": True})
     with pytest.raises(InputError, match="Unknown multimodal branch"):
         ws.explorer_multimodal_probe("BRAIN_03", active_modalities={"pet_fdg": True})
+    for bad_val in ("false", 1, None):
+        with pytest.raises(InputError, match="must be a bool"):
+            ws.explorer_multimodal_probe(
+                "BRAIN_03",
+                active_modalities={"flair_mri": bad_val},  # type: ignore[dict-item]
+            )
+
+    # Baseline evaluate_active_model records effective active_modalities in RunManifest.
+    eval_base = ws.evaluate_active_model(case_ids=["BRAIN_03"])
+    base_params = eval_base["manifest"]["parameters"]
+    assert base_params["active_modalities_by_case"]["BRAIN_03"] == {
+        "t1c_mri": True,
+        "flair_mri": True,
+        "rcbv_perfusion": False,
+        "clinical_history": True,
+    }
+    base_short_hash = eval_base["manifest"]["run_id"].rsplit("_", 1)[-1]
+    base_digest = eval_base["manifest"]["outputs"]["output_digests"][
+        "case:BRAIN_03:prediction_mask"
+    ]
 
     # Toggling flair_mri off persists across overview, layer maps, ablation, occlusion, evaluate.
     probe_off = ws.explorer_multimodal_probe("BRAIN_03", active_modalities={"flair_mri": False})
@@ -2577,8 +2597,19 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
     assert adapter.module.active_branches["flair_mri"] is False  # type: ignore[attr-defined]
     ws.explorer_occlude_region("BRAIN_03", s=10, r=20, c=20, radius=2, fill_value=0.0)
     assert adapter.module.active_branches["flair_mri"] is False  # type: ignore[attr-defined]
-    ws.evaluate_active_model(case_ids=["BRAIN_03"])
+    eval_off = ws.evaluate_active_model(case_ids=["BRAIN_03"])
     assert adapter.module.active_branches["flair_mri"] is False  # type: ignore[attr-defined]
+    off_params = eval_off["manifest"]["parameters"]
+    assert off_params["active_modalities_by_case"]["BRAIN_03"] == {
+        "t1c_mri": True,
+        "flair_mri": False,
+        "rcbv_perfusion": False,
+        "clinical_history": True,
+    }
+    off_short_hash = eval_off["manifest"]["run_id"].rsplit("_", 1)[-1]
+    off_digest = eval_off["manifest"]["outputs"]["output_digests"]["case:BRAIN_03:prediction_mask"]
+    assert off_short_hash != base_short_hash
+    assert off_digest != base_digest
     # Provenance flags stay preserved after explorer_overview and evaluate_active_model.
     assert ws.session.is_synthetic_demo is True
     assert ws.session.interventions_payload()["modality_ablation_meta"]["case_id"] == "BRAIN_01"
@@ -2645,21 +2676,52 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
         server.server_close()
         thread.join(timeout=2)
 
-    # Non-append load_dicom_directory clears per-case toggles.
+    # Non-append load_dicom_directory clears per-case toggles; CT-only DICOM case is zero-branch.
     ct_dir = tmp_path / "ct_clear_toggles"
     write_synthetic_ct_series(ct_dir, spec=SyntheticCTSpec(shape=(4, 16, 16)))
-    ws._active_modalities_by_case["BRAIN_03"] = {"flair_mri": False}
     ws_with_loader = StudioWorkspace(
         brain_sess,
         preset_key="brain_rn_multimodal",
         dicom_scanner=_scan_dicom_for_studio,
         dicom_loader=_load_dicom_for_studio,
     )
+    # HTTP rejects non-boolean active_modalities entries with HTTP 400 (no silent coercion).
+    srv_bool = create_studio_server(ws_with_loader, host="127.0.0.1", port=0)
+    bool_base = f"http://127.0.0.1:{int(srv_bool.server_address[1])}"
+    bool_thread = threading.Thread(target=srv_bool.serve_forever, daemon=True)
+    bool_thread.start()
+    try:
+        for bad_val in ("false", 1, None):
+            code, _, _ = _http_post(
+                f"{bool_base}/api/explorer/multimodal-probe",
+                {"case_id": "BRAIN_03", "active_modalities": {"flair_mri": bad_val}},
+            )
+            assert code == 400
+    finally:
+        srv_bool.shutdown()
+        srv_bool.server_close()
+        bool_thread.join(timeout=2)
+
     ws_with_loader.explorer_multimodal_probe("BRAIN_03", active_modalities={"flair_mri": False})
     assert "BRAIN_03" in ws_with_loader._active_modalities_by_case
     ws_with_loader.load_dicom_directory(str(ct_dir), case_id="CT_NEW_01", recursive=False)
     assert ws_with_loader._active_modalities_by_case == {}
     assert ws_with_loader.session.is_synthetic_demo is False
+
+    ct_case = ws_with_loader.session.cases["CT_NEW_01"]
+    ct_in, *_ = ws_with_loader._model_input_with_slices(ct_case, ws_with_loader.active_adapter)
+    assert isinstance(ct_in, np.ndarray)
+    assert ct_in.shape == (4, 4, 16, 16)
+    assert np.all(ct_in == 0.0)
+    ct_ov = ws_with_loader.explorer_overview(case_id="CT_NEW_01")
+    assert ct_ov["compatible_with_case"] is False
+    assert all(v is False for v in ct_ov["branch_present"].values())
+    assert all(v is False for v in ct_ov["active_branches"].values())
+    assert all(v == 0.0 for v in ct_ov["branch_norms"].values())
+    with pytest.raises(CapabilityError):
+        ws_with_loader.explorer_multimodal_probe("CT_NEW_01", active_modalities={"t1c_mri": False})
+    with pytest.raises(CapabilityError):
+        ws_with_loader.evaluate_active_model(case_ids=["CT_NEW_01"])
 
 
 def test_studio_demo_metrics_realistic_provenance_roundtrip_and_ui_contract(
@@ -2715,6 +2777,35 @@ def test_studio_demo_metrics_realistic_provenance_roundtrip_and_ui_contract(
         assert legacy.is_synthetic_demo is False
         assert legacy.overview_dict()["is_synthetic_demo"] is False
         assert legacy.interventions_payload()["modality_ablation_meta"] is None
+
+        # Non-boolean is_synthetic_demo in session.json raises ContractViolationError.
+        from pynumbra.errors import ContractViolationError
+
+        for bad_flag in ("true", 1, None):
+            bad_raw = dict(raw)
+            bad_raw["is_synthetic_demo"] = bad_flag
+            bad_json = out_dir / "bad_flag_session.json"
+            bad_json.write_text(json.dumps(bad_raw), encoding="utf-8")
+            with pytest.raises(ContractViolationError, match="is_synthetic_demo"):
+                StudioSession.load(bad_json)
+
+    # modality_ablation_meta alone must not set has_interventions=True.
+    from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
+
+    empty_case = StudioCaseBundle(
+        case_id="META_ONLY",
+        image=SpatialImage(
+            array=np.zeros((2, 4, 4), dtype=np.float32),
+            geometry=SpatialGeometry(shape=(2, 4, 4), affine=np.eye(4), coordinate_system="LPS"),
+            intensity_unit="HU",
+        ),
+    )
+    meta_only_sess = StudioSession(
+        title="Meta Only",
+        cases={"META_ONLY": empty_case},
+        modality_ablation_meta={"case_id": "META_ONLY", "scope": "single_case"},
+    )
+    assert meta_only_sess.overview_dict()["has_interventions"] is False
 
     html = (
         resources.files("pynumbra.studio")

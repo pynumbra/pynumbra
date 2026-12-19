@@ -1765,6 +1765,7 @@ class StudioWorkspace:
             input_digests: dict[str, str] = {}
             output_digests: dict[str, str] = {}
             case_scopes: dict[str, str] = {}
+            effective_modalities_by_case: dict[str, dict[str, bool]] = {}
             output_names_seen: set[str] = set()
             evaluated_full = 0
             evaluated_cropped = 0
@@ -1772,6 +1773,7 @@ class StudioWorkspace:
 
             for cid in target_ids:
                 bundle = s.cases[cid]
+                eff_mods: dict[str, bool] | None = None
                 if _is_brain_fusion_adapter(adapter):
                     branch_present, _ = _brain_branch_availability(bundle)
                     if not any(branch_present.values()):
@@ -1782,7 +1784,10 @@ class StudioWorkspace:
                             f"({list(_BRAIN_FUSION_BRANCHES)}); switch to a compatible "
                             "single-modality adapter before evaluating.",
                         )
-                eff_mods = self._effective_active_modalities(cid, bundle)
+                    eff_mods = self._effective_active_modalities(cid, bundle)
+                    effective_modalities_by_case[cid] = {
+                        k: eff_mods[k] for k in _BRAIN_FUSION_BRANCHES
+                    }
                 model_in, crop_geom, ref_crop, crop_slices, _mid_s, was_cropped, crop_shape = (
                     self._model_input_with_slices(bundle, adapter, active_modalities=eff_mods)
                 )
@@ -1956,6 +1961,10 @@ class StudioWorkspace:
                 "threshold": thr,
                 "requested_case_ids": target_ids,
             }
+            if effective_modalities_by_case:
+                params["active_modalities_by_case"] = dict(
+                    sorted(effective_modalities_by_case.items())
+                )
             sorted_inputs = dict(sorted(input_digests.items()))
             sorted_outputs = dict(sorted(output_digests.items()))
             digest_seed = json.dumps(
@@ -2474,6 +2483,14 @@ class StudioWorkspace:
                     "adapter to run inference or probing.",
                 )
 
+            for raw_k, raw_v in cast(Mapping[Any, Any], active_modalities).items():
+                if not isinstance(raw_k, str):
+                    raise InputError("Keys in active_modalities must be strings.")
+                if not isinstance(raw_v, bool):
+                    raise InputError(
+                        f"active_modalities[{raw_k!r}] must be a bool, got {type(raw_v).__name__}."
+                    )
+
             unknown_branches = sorted(set(active_modalities) - set(_BRAIN_FUSION_BRANCHES))
             if unknown_branches:
                 raise InputError(
@@ -2485,7 +2502,7 @@ class StudioWorkspace:
             requested: dict[str, bool] = {}
             for k in _BRAIN_FUSION_BRANCHES:
                 if k in active_modalities:
-                    want_on = bool(active_modalities[k])
+                    want_on = active_modalities[k]
                     if want_on and not branch_present[k]:
                         raise InputError(
                             f"Cannot enable absent modality branch {k!r} for case {case_id!r}."

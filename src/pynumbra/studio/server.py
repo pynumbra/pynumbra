@@ -386,12 +386,21 @@ def create_studio_server(
                     raw_mods = body.get("active_modalities", {})
                     if not isinstance(raw_mods, dict):
                         raise InputError("Field 'active_modalities' must be a JSON object.")
-                    mods = cast(dict[str, Any], raw_mods)
+                    validated_mods: dict[str, bool] = {}
+                    for raw_k, raw_v in cast(dict[Any, Any], raw_mods).items():
+                        if not isinstance(raw_k, str):
+                            raise InputError("Keys in 'active_modalities' must be strings.")
+                        if not isinstance(raw_v, bool):
+                            raise InputError(
+                                f"Field 'active_modalities[{raw_k!r}]' must be a boolean, "
+                                f"got {type(raw_v).__name__}."
+                            )
+                        validated_mods[raw_k] = raw_v
                     self._send_json(
                         HTTPStatus.OK,
                         workspace.explorer_multimodal_probe(
                             cid,
-                            active_modalities={str(k): bool(v) for k, v in mods.items()},
+                            active_modalities=validated_mods,
                         ),
                     )
                     return
