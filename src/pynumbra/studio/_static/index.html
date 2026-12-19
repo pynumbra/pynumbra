@@ -2180,10 +2180,24 @@
       ).join("") + `</div>`;
     }
 
-    function _formatCi(lo, hi, digits = 3) {
-      return (typeof lo === "number" && typeof hi === "number")
-        ? ` [95% CI ${lo.toFixed(digits)}–${hi.toFixed(digits)}]`
-        : "";
+    function _formatCi(lo, hi, digits = 3, ciLevel = null) {
+      if (typeof lo !== "number" || typeof hi !== "number") return "";
+      let prefix = "";
+      if (typeof ciLevel === "number" && Number.isFinite(ciLevel) && ciLevel > 0 && ciLevel < 1) {
+        const pct = ciLevel * 100;
+        const pctStr = Math.abs(pct - Math.round(pct)) < 1e-6
+          ? String(Math.round(pct))
+          : pct.toFixed(1).replace(/\.0$/, "");
+        prefix = `${pctStr}% CI `;
+      }
+      return ` [${prefix}${lo.toFixed(digits)}–${hi.toFixed(digits)}]`;
+    }
+
+    function _renderFindingsBanners(findings) {
+      return (findings || []).map(f => {
+        const cls = (f.severity === "warning" || f.severity === "error") ? "banner" : "card-muted";
+        return `<div class="${cls}" style="margin-bottom:8px;"><code>${esc(f.code)}</code>: ${esc(f.message)}</div>`;
+      }).join("");
     }
 
     function renderAnalytics(an) {
@@ -2214,8 +2228,8 @@
       document.getElementById("dvh-table").innerHTML = "";
 
       const clsCi = an.classification_ci || null;
-      const aurocCiLabel = clsCi && clsCi.auroc_ci_low != null ? _formatCi(clsCi.auroc_ci_low, clsCi.auroc_ci_high, 3) : "";
-      const auprcCiLabel = clsCi && clsCi.auprc_ci_low != null ? _formatCi(clsCi.auprc_ci_low, clsCi.auprc_ci_high, 3) : "";
+      const aurocCiLabel = clsCi && clsCi.auroc_ci_low != null ? _formatCi(clsCi.auroc_ci_low, clsCi.auroc_ci_high, 3, clsCi.ci_level) : "";
+      const auprcCiLabel = clsCi && clsCi.auprc_ci_low != null ? _formatCi(clsCi.auprc_ci_low, clsCi.auprc_ci_high, 3, clsCi.ci_level) : "";
 
       // 1. ROC Curve
       if (an.classification_curves) {
@@ -2441,7 +2455,9 @@
           });
         }
         const ciPct = Math.round((km.ci_level || 0.95) * 100);
-        renderAxisPlot("km-svg", {
+        const kmFindingsHtml = _renderFindingsBanners(km.findings);
+        document.getElementById("km-svg").innerHTML = kmFindingsHtml + `<div id="km-svg-inner"></div>`;
+        renderAxisPlot("km-svg-inner", {
           xMin: 0, xMax: maxT, yMin: 0, yMax: 1.0,
           xTicks: _linearTicks(0, maxT, 5),
           yTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
@@ -2465,15 +2481,22 @@
             return `<strong>${kind}</strong><br/>t=${pt.x.toFixed(2)} ${esc(unit)}, S(t)=${pt.y.toFixed(3)}`;
           },
         });
-        const ar = km.at_risk_table || [];
-        if (ar.length) {
-          const step = Math.max(1, Math.ceil(ar.length / 8));
-          const cols = ar.filter((_, i) => i === 0 || i === ar.length - 1 || i % step === 0);
+        const arCols = (Array.isArray(an.kaplan_meier_at_risk_summary) && an.kaplan_meier_at_risk_summary.length)
+          ? an.kaplan_meier_at_risk_summary
+          : (km.at_risk_table || []);
+        if (arCols.length) {
+          const isBinned = Boolean(arCols[0] && arCols[0].is_binned);
+          const timeHeader = r => (isBinned && r.time_end != null && r.time_end !== r.time)
+            ? `${fmt(r.time, 1)}–${fmt(r.time_end, 1)}`
+            : fmt(r.time, 1);
+          const riskLabel = isBinned ? "At risk (start)" : "At risk";
+          const evLabel = isBinned ? "Events (bin)" : "Events";
+          const censLabel = isBinned ? "Censored (bin)" : "Censored";
           document.getElementById("km-at-risk").innerHTML =
-            `<table><thead><tr><th>Time (${esc(unit)})</th>${cols.map(r => `<th>${fmt(r.time, 1)}</th>`).join("")}</tr></thead>` +
-            `<tbody><tr><td>At risk</td>${cols.map(r => `<td>${r.n_at_risk}</td>`).join("")}</tr>` +
-            `<tr><td>Events</td>${cols.map(r => `<td>${r.n_events}</td>`).join("")}</tr>` +
-            `<tr><td>Censored</td>${cols.map(r => `<td>${r.n_censored}</td>`).join("")}</tr></tbody></table>`;
+            `<table><thead><tr><th>Time (${esc(unit)})</th>${arCols.map(r => `<th>${esc(timeHeader(r))}</th>`).join("")}</tr></thead>` +
+            `<tbody><tr><td>${riskLabel}</td>${arCols.map(r => `<td>${r.n_at_risk}</td>`).join("")}</tr>` +
+            `<tr><td>${evLabel}</td>${arCols.map(r => `<td>${r.n_events}</td>`).join("")}</tr>` +
+            `<tr><td>${censLabel}</td>${arCols.map(r => `<td>${r.n_censored}</td>`).join("")}</tr></tbody></table>`;
         }
         const medTxt = typeof km.median_survival === "number" ? `${fmt(km.median_survival, 1)} ${unit}` : "NR";
         document.getElementById("km-stats").textContent =
@@ -2538,7 +2561,10 @@
           const yMin = Math.max(-0.15, Math.min(-0.05, minModel - 0.04));
           const yMax = Math.max((dc.prevalence || 0) + 0.06, maxModel + 0.04, 0.10);
           const clippedAll = nbA.some(v => v < yMin);
-          renderAxisPlot("dca-svg", {
+          const clippedModel = nbM.some(v => v < yMin);
+          const dcaFindingsHtml = _renderFindingsBanners(dc.findings);
+          document.getElementById("dca-svg").innerHTML = dcaFindingsHtml + `<div id="dca-svg-inner"></div>`;
+          renderAxisPlot("dca-svg-inner", {
             xMin: 0, xMax: 1, yMin: yMin, yMax: yMax,
             xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
             yTicks: _linearTicks(yMin, yMax, 5),
@@ -2553,21 +2579,25 @@
               { name: "Treat-None", xs: ths, ys: nbN, color: "#64748b", width: 1.5, dash: "2,3" },
             ],
             legendHtml: _renderLegend([
-              { color: "#00d2ff", label: "Model" },
+              { color: "#00d2ff", label: clippedModel ? "Model (clipped below yMin)" : "Model" },
               { color: "#f59e0b", dash: true, label: clippedAll ? "Treat-All (clipped below yMin)" : "Treat-All" },
               { color: "#64748b", dash: true, label: "Treat-None (NB = 0)" },
             ]),
             tooltipFormatter: pt =>
               `<strong>${esc(pt.seriesName)}</strong><br/>p_t=${pt.x.toFixed(2)}, NB=${pt.y.toFixed(3)}`,
           });
+          const clipNotes = [];
+          if (clippedModel) clipNotes.push(`Model clipped below ${yMin.toFixed(2)}`);
+          if (clippedAll) clipNotes.push(`Treat-All tail clipped below ${yMin.toFixed(2)}`);
           document.getElementById("dca-stats").textContent =
-            `n=${dc.n_samples} | prevalence=${fmt((dc.prevalence || 0) * 100, 1)}%${clippedAll ? " | Treat-All tail clipped below " + yMin.toFixed(2) : ""}`;
+            `n=${dc.n_samples} | prevalence=${fmt((dc.prevalence || 0) * 100, 1)}%${clipNotes.length ? " | " + clipNotes.join("; ") : ""}`;
         }
       }
 
       // 8. Cumulative DVH Curves
       const dvhs = Object.entries(an.dvh_curves || {});
       if (dvhs.length) {
+        const refRoi = an.dvh_reference_roi || null;
         const maxD = Math.max(1, ...dvhs.flatMap(([_, d]) => d.curve_dose_gy || [d.max_gy]));
         const colors = ["#00d2ff", "#10b981", "#f59e0b", "#ef4444", "#a78bfa", "#f472b6"];
         const series = [];
@@ -2581,8 +2611,8 @@
           if (ds.length) {
             series.push({ name: name, xs: ds, ys: vs, color: col, width: 2.2 });
           }
-          if (idx === 0 && typeof d.d95_gy === "number") {
-            refLines.push({ type: "v", value: d.d95_gy, color: col, dash: "3,3", label: `D95=${fmt(d.d95_gy, 1)} Gy` });
+          if (refRoi && name === refRoi && typeof d.d95_gy === "number") {
+            refLines.push({ type: "v", value: d.d95_gy, color: col, dash: "3,3", label: `${name} D95=${fmt(d.d95_gy, 1)} Gy` });
             highlights.push({
               x: d.d95_gy, y: 95.0, color: col, radius: 4.2,
               tooltipLabel: `${name} D95`,

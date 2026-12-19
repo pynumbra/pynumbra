@@ -2972,3 +2972,73 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
     tab5_end = html.index('id="tab-discovery"')
     tab5_html = html[tab5_start:tab5_end]
     assert tab5_html.count("<h3>") == tab5_html.count("tab5-demo-badge")
+
+    # CA-001: DVH D95 reference marker selects explicit target ROI, never alphabetical OAR
+    from pynumbra.studio.session import _select_dvh_reference_roi, _summarize_km_at_risk
+
+    rt_an = build_demo_session().analytics_payload()
+    br_an = build_brain_multimodal_session().analytics_payload()
+    assert rt_an["dvh_reference_roi"] == "PTV"
+    assert br_an["dvh_reference_roi"] == "SRS_Target"
+    assert _select_dvh_reference_roi(["OAR_SpinalCord", "Brainstem_OAR"]) is None
+    assert _select_dvh_reference_roi(["DEMO_01:OAR_Cord", "DEMO_01:PTV"]) == "DEMO_01:PTV"
+    assert _select_dvh_reference_roi(["PTV_54", "PTV_60"]) is None
+    assert _select_dvh_reference_roi(["PTV_OAR_avoid"]) is None
+    assert "const refRoi = an.dvh_reference_roi || null;" in html
+    assert "if (idx === 0 && typeof d.d95_gy" not in html
+
+    # CA-002: KM at-risk summary reconciles exact events & censorings (exact & binned)
+    rt_ar = rt_an["kaplan_meier_at_risk_summary"]
+    assert len(rt_ar) == len(rt_an["kaplan_meier"]["at_risk_table"]) == 11
+    assert all(not r["is_binned"] for r in rt_ar)
+    assert sum(r["n_events"] for r in rt_ar) == rt_an["kaplan_meier"]["n_events"] == 5
+    assert sum(r["n_censored"] for r in rt_ar) == rt_an["kaplan_meier"]["n_censored"] == 5
+
+    from pynumbra import compute_kaplan_meier
+
+    big_km = compute_kaplan_meier(
+        list(range(1, 37)),
+        [1 if i % 2 == 0 else 0 for i in range(36)],
+    ).to_dict()
+    big_summary = _summarize_km_at_risk(big_km)
+    assert big_summary is not None
+    assert len(big_summary) == 12
+    assert all(r["is_binned"] for r in big_summary)
+    assert sum(r["n_events"] for r in big_summary) == 18
+    assert sum(r["n_censored"] for r in big_summary) == 18
+    assert "an.kaplan_meier_at_risk_summary" in html
+
+    # CA-004 & CA-006: _formatCi honors classification_ci.ci_level; km/dc findings & clippedModel
+    assert "clsCi.ci_level" in html
+    assert "function _renderFindingsBanners(" in html
+    assert "_renderFindingsBanners(km.findings)" in html
+    assert "_renderFindingsBanners(dc.findings)" in html
+    assert "const clippedModel = nbM.some(v => v < yMin);" in html
+    assert "Model (clipped below yMin)" in html
+
+    import shutil
+    import subprocess
+
+    if shutil.which("node"):
+        fmt_start = html.index("function _formatCi(")
+        fmt_end = html.index("function _renderFindingsBanners(")
+        fmt_src = html[fmt_start:fmt_end]
+        node_probe = (
+            fmt_src
+            + "\nconsole.log(JSON.stringify(["
+            + "_formatCi(0.5, 0.9, 3, 0.90),"
+            + "_formatCi(0.5, 0.9, 3, 0.95),"
+            + "_formatCi(0.5, 0.9, 3, 0.995),"
+            + "_formatCi(0.5, 0.9, 3, null)"
+            + "]));"
+        )
+        proc = subprocess.run(
+            ["node", "-e", node_probe], capture_output=True, text=True, check=True
+        )
+        labels = json.loads(proc.stdout)
+        assert labels == [
+            " [90% CI 0.500\u20130.900]",
+            " [95% CI 0.500\u20130.900]",
+            " [99.5% CI 0.500\u20130.900]",
+            " [0.500\u20130.900]",
+        ]

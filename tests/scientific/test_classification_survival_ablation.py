@@ -239,8 +239,14 @@ def test_compute_classification_curves_and_bootstrap_ci_analytical() -> None:
         compute_classification_curves([0, 1], [0.1, np.inf])
     with pytest.raises(ContractViolationError, match="not booleans"):
         compute_classification_curves([0, 1], [False, True])
-    with pytest.raises(ContractViolationError, match="finite scalar"):
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
         compute_classification_curves([0, 1], [0.2, 0.8], threshold=True)
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        compute_classification_curves([0, 1], [0.2, 0.8], threshold=np.bool_(True))  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        compute_classification_curves([0, 1], [0.2, 0.8], threshold=1 + 0j)  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        compute_classification_curves([0, 1], [0.2, 0.8], threshold="0.5")  # type: ignore[arg-type]
 
     # Deterministic stratified bootstrap CI helper
     y_boot = [0, 0, 0, 0, 1, 1, 1, 1]
@@ -267,6 +273,12 @@ def test_compute_classification_curves_and_bootstrap_ci_analytical() -> None:
         bootstrap_classification_ci(y_boot, s_boot, n_bootstrap=5)
     with pytest.raises(ContractViolationError, match="ci_level"):
         bootstrap_classification_ci(y_boot, s_boot, ci_level=1.0)
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        bootstrap_classification_ci(y_boot, s_boot, ci_level=np.bool_(True))  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        bootstrap_classification_ci(y_boot, s_boot, ci_level="0.95")  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        bootstrap_classification_ci(y_boot, s_boot, ci_level=0.9 + 0j)  # type: ignore[arg-type]
     with pytest.raises(ContractViolationError, match="seed"):
         bootstrap_classification_ci(y_boot, s_boot, seed=True)
 
@@ -349,3 +361,24 @@ def test_compute_kaplan_meier_analytical_ties_greenwood_and_edges() -> None:
         compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=0.0)
     with pytest.raises(ContractViolationError, match="ci_level"):
         compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=True)
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=np.bool_(True))  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level="0.95")  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=0.95 + 0j)  # type: ignore[arg-type]
+
+
+def test_compute_kaplan_meier_exact_rational_median_survival() -> None:
+    # CA-003: telescoping exact survival at t = n // 2 equals Fraction(1, 2),
+    # whereas iterative float64 multiplication drifts slightly above 0.5.
+    for n in (24, 28, 30, 38, 44, 46, 54, 62, 66, 74):
+        half = n // 2
+        ev_times = list(range(1, n + 1))
+        ev_obs = [1] * half + [0] * half
+        km = compute_kaplan_meier(ev_times, ev_obs)
+        assert km.median_survival == pytest.approx(float(half)), f"failed median for n={n}"
+
+    # Counterexample strictly above 0.5 (13/25 = 0.52 > 0.5) must return None.
+    km_above = compute_kaplan_meier(list(range(1, 26)), [1] * 12 + [0] * 13)
+    assert km_above.median_survival is None

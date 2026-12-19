@@ -608,6 +608,20 @@ class KaplanMeierResult:
         }
 
 
+def _validate_ci_level(ci_level: Any) -> float:
+    """Validate that ``ci_level`` is a finite real scalar strictly inside ``(0, 1)``."""
+    if isinstance(ci_level, bool | np.bool_) or not isinstance(
+        ci_level, int | float | np.integer | np.floating
+    ):
+        raise ContractViolationError(
+            f"ci_level must be a finite real scalar in (0, 1), got {ci_level!r}."
+        )
+    level = float(ci_level.item() if isinstance(ci_level, np.generic) else ci_level)
+    if not math.isfinite(level) or not (0.0 < level < 1.0):
+        raise ContractViolationError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
+    return level
+
+
 def compute_kaplan_meier(
     event_times: Sequence[float] | NDArray[Any] | ArrayLike,
     event_observed: Sequence[int] | Sequence[bool] | NDArray[Any] | ArrayLike,
@@ -654,11 +668,9 @@ def compute_kaplan_meier(
     times, events = _validate_time_event_arrays(event_times, event_observed)
     if type(time_unit) is not str or not time_unit.strip():
         raise ContractViolationError("time_unit must be a non-empty string.")
-    if type(ci_level) is bool or not np.isfinite(ci_level) or not (0.0 < float(ci_level) < 1.0):
-        raise ContractViolationError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
+    level = _validate_ci_level(ci_level)
 
     unit = time_unit.strip()
-    level = float(ci_level)
     z_crit = float(NormalDist().inv_cdf(1.0 - (1.0 - level) / 2.0))
 
     n_samples = int(times.size)
@@ -676,6 +688,9 @@ def compute_kaplan_meier(
     curve_hi: list[float] = [1.0]
 
     s_curr = 1.0
+    # Track exact reduced rational survival strictly for S(t) <= 1/2 median detection.
+    surv_num = 1
+    surv_den = 1
     gw_sum = 0.0
     median_survival: float | None = None
     event_s_by_time: list[tuple[float, float]] = []
@@ -684,8 +699,14 @@ def compute_kaplan_meier(
         t_val = float(ut)
         n_risk = int(np.count_nonzero(times >= ut))
         d_ev = int(np.count_nonzero((times == ut) & events))
+        step_num = n_risk - d_ev
+        step_den = n_risk
+        g1 = math.gcd(surv_num, step_den)
+        g2 = math.gcd(step_num, surv_den)
+        surv_num = (surv_num // g1) * (step_num // g2)
+        surv_den = (surv_den // g2) * (step_den // g1)
         s_curr *= 1.0 - (d_ev / float(n_risk))
-        if s_curr <= 0.0:
+        if s_curr <= 0.0 or surv_num == 0:
             s_curr = 0.0
             lo = 0.0
             hi = 0.0
@@ -703,7 +724,7 @@ def compute_kaplan_meier(
         curve_lo.append(lo)
         curve_hi.append(hi)
         event_s_by_time.append((t_val, s_curr))
-        if median_survival is None and s_curr <= 0.5:
+        if median_survival is None and 2 * surv_num <= surv_den:
             median_survival = t_val
 
     if max_t > curve_t[-1]:

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -149,6 +150,18 @@ def _step_auprc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:
     return float(np.sum((recalls - recall_prev) * precisions))
 
 
+def _validate_real_scalar(name: str, value: Any) -> float:
+    """Validate that ``value`` is a finite real numeric scalar (rejecting bools/complex)."""
+    if isinstance(value, bool | np.bool_) or not isinstance(
+        value, int | float | np.integer | np.floating
+    ):
+        raise ContractViolationError(f"{name} must be a finite real scalar, got {value!r}.")
+    fval = float(value.item() if isinstance(value, np.generic) else value)
+    if not math.isfinite(fval):
+        raise ContractViolationError(f"{name} must be a finite real scalar, got {value!r}.")
+    return fval
+
+
 def _validate_binary_inputs(
     y_true: Sequence[int] | Sequence[bool] | NDArray[Any],
     y_score: Sequence[float] | NDArray[Any],
@@ -174,8 +187,8 @@ def _validate_binary_inputs(
 
     if not np.all(np.isfinite(scores)):
         raise InputError("y_score must contain only finite numbers.")
-    if threshold is not None and (type(threshold) is bool or not np.isfinite(threshold)):
-        raise ContractViolationError("threshold must be a finite scalar float.")
+    if threshold is not None:
+        _validate_real_scalar("threshold", threshold)
 
     if np.issubdtype(y_raw.dtype, np.bool_):
         y = y_raw.astype(np.int64)
@@ -484,7 +497,8 @@ def bootstrap_classification_ci(
     y, scores = _validate_binary_inputs(y_true, y_score)
     if type(n_bootstrap) is not int or n_bootstrap < 10:
         raise ContractViolationError(f"n_bootstrap must be an integer >= 10, got {n_bootstrap!r}.")
-    if type(ci_level) is bool or not np.isfinite(ci_level) or not (0.0 < float(ci_level) < 1.0):
+    ci_val = _validate_real_scalar("ci_level", ci_level)
+    if not (0.0 < ci_val < 1.0):
         raise ContractViolationError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
     if type(seed) is not int:
         raise ContractViolationError(f"seed must be an integer, got {seed!r}.")
@@ -537,7 +551,7 @@ def bootstrap_classification_ci(
         boot_aurocs[b_idx] = _tie_aware_auroc(boot_y, boot_scores)
         boot_auprcs[b_idx] = _step_auprc(boot_y, boot_scores)
 
-    alpha = 1.0 - float(ci_level)
+    alpha = 1.0 - ci_val
     low_pct = 100.0 * (alpha / 2.0)
     high_pct = 100.0 * (1.0 - alpha / 2.0)
     return ClassificationCI(
@@ -545,7 +559,7 @@ def bootstrap_classification_ci(
         n_positive=n_pos,
         n_negative=n_neg,
         n_bootstrap=n_bootstrap,
-        ci_level=float(ci_level),
+        ci_level=ci_val,
         seed=seed,
         auroc=point_auroc,
         auroc_ci_low=float(np.percentile(boot_aurocs, low_pct)),

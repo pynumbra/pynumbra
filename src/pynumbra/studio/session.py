@@ -85,6 +85,95 @@ _VALID_OVERLAY_KINDS: frozenset[str] = frozenset(
 )
 _VALID_COLORMAPS: frozenset[str] = frozenset({"inferno", "viridis", "rdbu", "turbo"})
 _REF_MASK_KEY_RE = re.compile(r"^ref_mask__\d+$")
+_DVH_TARGET_TOKENS: frozenset[str] = frozenset({"ptv", "gtv", "ctv", "itv", "target"})
+_DVH_OAR_TOKENS: frozenset[str] = frozenset(
+    {
+        "oar",
+        "cord",
+        "spinal",
+        "spinalcord",
+        "brainstem",
+        "parotid",
+        "lung",
+        "heart",
+        "esophagus",
+        "chiasm",
+        "optic",
+        "cochlea",
+        "lens",
+        "retina",
+    }
+)
+
+
+def _select_dvh_reference_roi(dvh_keys: list[str] | tuple[str, ...]) -> str | None:
+    """Return a single unambiguous target ROI key for DVH D95 annotation, or ``None``.
+
+    Inspects the ROI portion after any ``<case_id>:`` prefix, excludes any ROI
+    containing organ-at-risk tokens, and requires exactly one target match.
+    """
+    candidates: list[str] = []
+    for key in sorted(dvh_keys):
+        roi_part = key.split(":", 1)[1] if ":" in key else key
+        raw_lower = roi_part.lower()
+        tokens = {tok for tok in re.split(r"[^a-z0-9]+", raw_lower) if tok}
+        if tokens & _DVH_OAR_TOKENS or any(
+            sub in raw_lower for sub in ("spinalcord", "brainstem", "esophagus", "parotid")
+        ):
+            continue
+        if tokens & _DVH_TARGET_TOKENS:
+            candidates.append(key)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _summarize_km_at_risk(
+    km_payload: Mapping[str, Any] | None,
+    *,
+    max_exact_rows: int = 24,
+    max_bins: int = 12,
+) -> list[dict[str, Any]] | None:
+    """Build display-ready KM at-risk rows that never drop events or censorings.
+
+    Returns exact timepoint rows when ``len(at_risk_table) <= max_exact_rows``.
+    For larger tables, aggregates contiguous non-overlapping intervals strictly
+    in Python so summed ``n_events`` and ``n_censored`` reconcile exactly with
+    the cohort totals.
+    """
+    if not isinstance(km_payload, Mapping):
+        return None
+    raw_rows = km_payload.get("at_risk_table")
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return None
+    rows = cast(list[dict[str, Any]], raw_rows)
+    if len(rows) <= max_exact_rows:
+        return [
+            {
+                "time": float(r["time"]),
+                "time_end": float(r["time"]),
+                "n_at_risk": int(r["n_at_risk"]),
+                "n_events": int(r["n_events"]),
+                "n_censored": int(r["n_censored"]),
+                "is_binned": False,
+            }
+            for r in rows
+        ]
+    n_bins = min(max_bins, len(rows))
+    out: list[dict[str, Any]] = []
+    for b_idx in range(n_bins):
+        start = (b_idx * len(rows)) // n_bins
+        end = ((b_idx + 1) * len(rows)) // n_bins
+        chunk = rows[start:end]
+        out.append(
+            {
+                "time": float(chunk[0]["time"]),
+                "time_end": float(chunk[-1]["time"]),
+                "n_at_risk": int(chunk[0]["n_at_risk"]),
+                "n_events": sum(int(r["n_events"]) for r in chunk),
+                "n_censored": sum(int(r["n_censored"]) for r in chunk),
+                "is_binned": True,
+            }
+        )
+    return out
 
 
 def _resolve_reference_mask(
@@ -443,6 +532,20 @@ class StudioSession:
         """Return serialized calibration, risk-coverage, DVH, dose, classification & survival."""
         cached = self._cached_sections.get("analytics")
         cached_map = dict(cast(dict[str, Any], cached)) if isinstance(cached, dict) else {}
+        raw_dvh_payload = (
+            {k: _serialize_dvh(v) for k, v in sorted(self.dvh_curves.items())}
+            if self.dvh_curves
+            else cached_map.get("dvh_curves", {})
+        )
+        dvh_payload: dict[str, Any] = (
+            cast(dict[str, Any], raw_dvh_payload) if isinstance(raw_dvh_payload, dict) else {}
+        )
+        dvh_ref_roi = _select_dvh_reference_roi(sorted(dvh_payload)) if dvh_payload else None
+        km_payload = (
+            self.kaplan_meier.to_dict()
+            if self.kaplan_meier is not None
+            else cached_map.get("kaplan_meier")
+        )
         return {
             "calibration": (
                 self.calibration.to_dict()
@@ -454,11 +557,8 @@ class StudioSession:
                 if self.risk_coverage is not None
                 else cached_map.get("risk_coverage")
             ),
-            "dvh_curves": (
-                {k: _serialize_dvh(v) for k, v in sorted(self.dvh_curves.items())}
-                if self.dvh_curves
-                else cached_map.get("dvh_curves", {})
-            ),
+            "dvh_curves": dvh_payload,
+            "dvh_reference_roi": dvh_ref_roi,
             "dose_evaluation": (
                 self.dose_evaluation.to_dict()
                 if self.dose_evaluation is not None
@@ -482,11 +582,8 @@ class StudioSession:
             "survival": (
                 self.survival.to_dict() if self.survival is not None else cached_map.get("survival")
             ),
-            "kaplan_meier": (
-                self.kaplan_meier.to_dict()
-                if self.kaplan_meier is not None
-                else cached_map.get("kaplan_meier")
-            ),
+            "kaplan_meier": km_payload,
+            "kaplan_meier_at_risk_summary": _summarize_km_at_risk(km_payload),
             "competing_risks": (
                 self.competing_risks.to_dict()
                 if self.competing_risks is not None
