@@ -105,27 +105,98 @@ class TabularCohort:
     lineage: tuple[ProcessingStep, ...] = ()
 
     def __post_init__(self) -> None:
-        """Validate cohort name and freeze optional numeric target arrays."""
+        """Validate cohort alignment, target domains, and freeze optional arrays."""
         if type(self.cohort_name) is not str or not self.cohort_name.strip():
             raise ContractViolationError("TabularCohort.cohort_name must be a non-empty string.")
         object.__setattr__(self, "cohort_name", self.cohort_name.strip())
+
+        sample_ids = tuple(self.sample_ids)
+        patient_ids = tuple(self.patient_ids)
+        if sample_ids != self.features.sample_ids:
+            raise ContractViolationError("TabularCohort.sample_ids must match features.sample_ids.")
+        if patient_ids != self.features.patient_ids:
+            raise ContractViolationError(
+                "TabularCohort.patient_ids must match features.patient_ids."
+            )
+        object.__setattr__(self, "sample_ids", sample_ids)
+        object.__setattr__(self, "patient_ids", patient_ids)
+
+        n_samples = self.features.n_samples
         if (self.event_times is None) != (self.event_observed is None):
             raise ContractViolationError(
                 "TabularCohort event_times and event_observed must be provided together."
             )
-        for name, dtype in (
-            ("event_times", np.float64),
-            ("event_observed", np.int64),
-            ("labels", np.int64),
-            ("scores", np.float64),
-        ):
+        if self.event_times is not None:
+            if type(self.time_unit) is not str or not self.time_unit.strip():
+                raise ContractViolationError(
+                    "TabularCohort.time_unit must be a non-empty string when survival arrays "
+                    "are provided."
+                )
+            object.__setattr__(self, "time_unit", self.time_unit.strip())
+
+        for name in ("event_times", "scores"):
             raw_arr = getattr(self, name)
-            if raw_arr is not None:
-                frozen = np.array(raw_arr, dtype=dtype, copy=True)
-                frozen.flags.writeable = False
-                object.__setattr__(self, name, frozen)
+            if raw_arr is None:
+                continue
+            arr = np.asarray(raw_arr)
+            if arr.ndim != 1 or arr.shape[0] != n_samples:
+                raise ContractViolationError(
+                    f"TabularCohort.{name} must be 1D with length {n_samples}, got {arr.shape}."
+                )
+            if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.number):
+                raise ContractViolationError(
+                    f"TabularCohort.{name} must have a real numeric dtype, got {arr.dtype}."
+                )
+            frozen_f = np.array(arr, dtype=np.float64, copy=True)
+            if not np.all(np.isfinite(frozen_f)):
+                raise ContractViolationError(f"TabularCohort.{name} must contain finite values.")
+            if name == "event_times" and np.any(frozen_f < 0.0):
+                raise ContractViolationError(
+                    "TabularCohort.event_times must contain non-negative values."
+                )
+            frozen_f.flags.writeable = False
+            object.__setattr__(self, name, frozen_f)
+
+        for name in ("event_observed", "labels"):
+            raw_arr = getattr(self, name)
+            if raw_arr is None:
+                continue
+            arr = np.asarray(raw_arr)
+            if arr.ndim != 1 or arr.shape[0] != n_samples:
+                raise ContractViolationError(
+                    f"TabularCohort.{name} must be 1D with length {n_samples}, got {arr.shape}."
+                )
+            if np.issubdtype(arr.dtype, np.floating):
+                raise ContractViolationError(
+                    f"TabularCohort.{name} must contain exact binary {{0, 1}} integer or "
+                    f"boolean values, got float dtype {arr.dtype}."
+                )
+            if not (np.issubdtype(arr.dtype, np.integer) or arr.dtype == np.bool_):
+                raise ContractViolationError(
+                    f"TabularCohort.{name} must contain exact binary {{0, 1}} integer or "
+                    f"boolean values, got dtype {arr.dtype}."
+                )
+            frozen_i = np.array(arr, dtype=np.int64, copy=True)
+            if not np.all((frozen_i == 0) | (frozen_i == 1)):
+                raise ContractViolationError(
+                    f"TabularCohort.{name} must contain only binary {{0, 1}} values."
+                )
+            frozen_i.flags.writeable = False
+            object.__setattr__(self, name, frozen_i)
+
         if self.subgroups is not None:
-            object.__setattr__(self, "subgroups", tuple(self.subgroups))
+            subgroups = tuple(self.subgroups)
+            if len(subgroups) != n_samples:
+                raise ContractViolationError(
+                    f"TabularCohort.subgroups must have length {n_samples}, got {len(subgroups)}."
+                )
+            object.__setattr__(self, "subgroups", subgroups)
+        case_records = tuple(self.case_records)
+        if case_records and len(case_records) != n_samples:
+            raise ContractViolationError(
+                f"TabularCohort.case_records must have length {n_samples}, got {len(case_records)}."
+            )
+        object.__setattr__(self, "case_records", case_records)
         object.__setattr__(self, "lineage", tuple(self.lineage))
 
 
@@ -275,6 +346,7 @@ def load_cohort_csv(
                 ("patient_col", patient_col),
             )
             reserved: set[str] = set()
+            role_by_col: dict[str, str] = {}
             for arg_name, col_name in optional_cols:
                 if col_name is not None:
                     if type(col_name) is not str or not col_name.strip():
@@ -283,6 +355,12 @@ def load_cohort_csv(
                         raise InputError(
                             f"Requested {arg_name}={col_name!r} not found in CSV header."
                         )
+                    if col_name in role_by_col:
+                        raise InputError(
+                            f"CSV column {col_name!r} cannot be assigned to both "
+                            f"{role_by_col[col_name]} and {arg_name}."
+                        )
+                    role_by_col[col_name] = arg_name
                     reserved.add(col_name)
 
             feature_cols = tuple(col for col in header if col not in reserved)

@@ -3384,6 +3384,12 @@ def test_studio_tabular_csv_cli_curves_subgroup_missingness_and_ui_contract(
         "/api/workspace/load-tabular",
     ):
         assert marker in html, f"Missing expected UC-003 UI marker: {marker!r}"
+    # CA-003: renderTabularCohortTab must escape tab.format and tab.time_unit exactly once
+    fn_start = html.index("function renderTabularCohortTab(tab)")
+    fn_end = html.index("const sgDists", fn_start)
+    kpi_block = html[fn_start:fn_end]
+    assert "${esc(tab.format)}" not in kpi_block
+    assert '${esc(tab.time_unit || "months")}' not in kpi_block
 
     # Verify out-of-[0, 1] raw risk scores still compute Harrell C & AUROC without DCA crash
     raw_csv = tmp_path / "raw_scores.csv"

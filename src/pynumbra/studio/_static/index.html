@@ -1973,9 +1973,9 @@
       const statsDiv = document.getElementById("cohort-stats");
       statsDiv.innerHTML = "";
       const kpis = [
-        ["Patients / Samples", `${tab.n_patients} / ${tab.n_samples}`, `${esc(tab.format)} · pseudonymous IDs`],
+        ["Patients / Samples", `${tab.n_patients} / ${tab.n_samples}`, `${tab.format} · pseudonymous IDs`],
         ["Features / Modalities", `${tab.n_features_total}`, `${(tab.modalities || []).length} modality table(s)`],
-        ["Survival Status", tab.has_survival ? `${tab.n_events ?? 0} ev / ${tab.n_censored ?? 0} cens` : "Not supplied", tab.has_survival ? `unit: ${esc(tab.time_unit || "months")}` : "Pass --time-col/--event-col"],
+        ["Survival Status", tab.has_survival ? `${tab.n_events ?? 0} ev / ${tab.n_censored ?? 0} cens` : "Not supplied", tab.has_survival ? `unit: ${tab.time_unit || "months"}` : "Pass --time-col/--event-col"],
         ["Labels / Scores", `${tab.has_labels ? "Labels: YES" : "Labels: NO"}`, `${tab.has_scores ? "Scores: YES" : "Scores: NO (never fabricated)"}`],
       ];
       kpis.forEach(([lbl, val, sub]) => {

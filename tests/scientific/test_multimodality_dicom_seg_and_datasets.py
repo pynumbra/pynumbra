@@ -751,3 +751,126 @@ def test_load_cohort_csv_rejects_malformed_and_invalid_inputs(tmp_path: Path) ->
     bad_score.write_text("a,s\n1,inf\n", encoding="utf-8")
     with pytest.raises(InputError, match="Non-finite"):
         load_cohort_csv(bad_score, score_col="s")
+
+    # CA-001: Duplicate role column mappings must fail loudly without leaking raw IDs
+    dup_roles = tmp_path / "dup_roles.csv"
+    dup_roles.write_text(
+        "pid,a,os_t,os_e\nRAW_MRN_0001,1.0,5.0,1\nRAW_MRN_0002,2.0,8.0,0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(InputError, match="cannot be assigned to both") as exc_pid:
+        load_cohort_csv(
+            dup_roles,
+            time_col="os_t",
+            event_col="os_e",
+            patient_col="pid",
+            subgroup_col="pid",
+        )
+    assert "RAW_MRN_" not in str(exc_pid.value)
+
+    dup_ep = tmp_path / "dup_ep.csv"
+    dup_ep.write_text("a,x\n1.0,0\n2.0,1\n", encoding="utf-8")
+    with pytest.raises(InputError, match="cannot be assigned to both"):
+        load_cohort_csv(dup_ep, time_col="x", event_col="x")
+
+
+def test_tabular_cohort_post_init_validation() -> None:
+    """CA-002: TabularCohort.__post_init__ enforces alignment, shape, and domain invariants."""
+    from pynumbra.core.splits import CaseRecord
+    from pynumbra.core.tabular import FeatureTable
+    from pynumbra.imaging.datasets import TabularCohort
+
+    feats = FeatureTable(
+        values=np.array([[1.0], [2.0]], dtype=np.float64),
+        feature_names=("f1",),
+        sample_ids=("CASE_0000", "CASE_0001"),
+        patient_ids=("PAT_0000", "PAT_0001"),
+        modality="clinical",
+    )
+
+    with pytest.raises(ContractViolationError, match="sample_ids"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_9999",),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+        )
+    with pytest.raises(ContractViolationError, match="patient_ids"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_9999", "PAT_0001"),
+            features=feats,
+        )
+    with pytest.raises(ContractViolationError, match="time_unit"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            event_times=np.array([1.0, 2.0]),
+            event_observed=np.array([0, 1]),
+            time_unit="  ",
+        )
+    with pytest.raises(ContractViolationError, match="event_times must be 1D"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            event_times=np.array([1.0]),
+            event_observed=np.array([1]),
+            time_unit="months",
+        )
+    with pytest.raises(ContractViolationError, match="non-negative"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            event_times=np.array([-5.0, 2.0]),
+            event_observed=np.array([0, 1]),
+            time_unit="months",
+        )
+    with pytest.raises(ContractViolationError, match="finite"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            scores=np.array([0.5, np.inf]),
+        )
+    with pytest.raises(ContractViolationError, match="float dtype"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            event_times=np.array([1.0, 2.0]),
+            event_observed=np.array([0.7, 2.7]),  # type: ignore[arg-type]
+            time_unit="months",
+        )
+    with pytest.raises(ContractViolationError, match="binary"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            labels=np.array([0, 9]),
+        )
+    with pytest.raises(ContractViolationError, match="subgroups"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            subgroups=("a",),
+        )
+    with pytest.raises(ContractViolationError, match="case_records"):
+        TabularCohort(
+            cohort_name="c",
+            sample_ids=("CASE_0000", "CASE_0001"),
+            patient_ids=("PAT_0000", "PAT_0001"),
+            features=feats,
+            case_records=(CaseRecord(case_id="CASE_0000", patient_id="PAT_0000"),),
+        )
