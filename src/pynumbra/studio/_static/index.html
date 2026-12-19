@@ -487,23 +487,20 @@
           <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
             <button id="btn-copy-byo-recipe" class="btn btn-sm" type="button">Copy Python Recipe</button>
           </div>
-          <pre id="byo-recipe-code" class="mono">from pynumbra.models.contracts import ModelSpec, ModelTask
+          <pre id="byo-recipe-code" class="mono">from pynumbra.models.contracts import ModelTask
 from pynumbra.models.pytorch import PyTorchModelAdapter
 from pynumbra.studio import StudioWorkspace, build_demo_session, serve_studio
 
-model = MySegmentationNet()
-spec = ModelSpec(
+adapter = PyTorchModelAdapter.from_state_dict(
+    MySegmentationNet(),
+    "path/to/weights.pt",  # enforces weights_only=True + SHA-256
     name="my_segnet_v1",
     task=ModelTask.SEGMENTATION,
-    framework="pytorch",
-    input_modalities=("ct",),
-    output_names=("foreground_prob",),
-)
-adapter = PyTorchModelAdapter.from_state_dict(
-    model, "path/to/weights.pt", spec=spec  # enforces weights_only=True + SHA-256
+    output_name="foreground_prob",
+    output_kind="probabilities",
 )
 ws = StudioWorkspace(build_demo_session())
-ws.register_adapter("my_segnet_v1", adapter, activate=True)
+ws.register_adapter("my_segnet_v1", adapter, set_active=True)
 serve_studio(ws, open_browser=True)</pre>
         </details>
       </div>
@@ -906,7 +903,7 @@ serve_studio(ws, open_browser=True)</pre>
         <input type="text" id="dir-current-input" style="flex:1;" />
         <button id="btn-dir-go" class="btn btn-sm" type="button">Go</button>
       </div>
-      <div id="dir-browse-error" class="muted" style="color:var(--rose);display:none;"></div>
+      <div id="dir-browse-error" class="status-toast is-error" style="display:none;"></div>
       <div id="dir-entries" class="dir-list"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span id="dir-footer-meta" class="muted mono"></span>
@@ -2719,13 +2716,13 @@ serve_studio(ws, open_browser=True)</pre>
           const py = sy(rl.value).toFixed(2);
           svg += `<line x1="${pL}" y1="${py}" x2="${pL + sW}" y2="${py}" stroke="${col}" stroke-width="${sw}"${dash}/>`;
           if (rl.label) {
-            svg += `<text x="${pL + sW - 4}" y="${(parseFloat(py) - 4).toFixed(2)}" fill="${col}" font-size="9.5" text-anchor="end">${esc(rl.label)}</text>`;
+            svg += `<text x="${pL + sW - 4}" y="${(parseFloat(py) - 4).toFixed(2)}" fill="var(--text)" font-size="9.5" text-anchor="end">${esc(rl.label)}</text>`;
           }
         } else if (rl.type === "v") {
           const px = sx(rl.value).toFixed(2);
           svg += `<line x1="${px}" y1="${pT}" x2="${px}" y2="${pT + sH}" stroke="${col}" stroke-width="${sw}"${dash}/>`;
           if (rl.label) {
-            svg += `<text x="${(parseFloat(px) + 4).toFixed(2)}" y="${pT + 12}" fill="${col}" font-size="9.5" text-anchor="start">${esc(rl.label)}</text>`;
+            svg += `<text x="${(parseFloat(px) + 4).toFixed(2)}" y="${pT + 12}" fill="var(--text)" font-size="9.5" text-anchor="start">${esc(rl.label)}</text>`;
           }
         }
       });
@@ -2785,7 +2782,7 @@ serve_studio(ws, open_browser=True)</pre>
           const anchor = px > pL + sW * 0.68 ? "end" : "start";
           const dx = anchor === "end" ? -8 : 8;
           const dy = py < pT + 18 ? 14 : -7;
-          svg += `<text x="${(px + dx).toFixed(1)}" y="${(py + dy).toFixed(1)}" fill="${col}" font-size="9.5" font-weight="700" text-anchor="${anchor}">${esc(hp.label)}</text>`;
+          svg += `<text x="${(px + dx).toFixed(1)}" y="${(py + dy).toFixed(1)}" fill="var(--text)" font-size="9.5" font-weight="700" text-anchor="${anchor}">${esc(hp.label)}</text>`;
         }
         hoverPts.push({
           px: px,
@@ -3250,9 +3247,14 @@ serve_studio(ws, open_browser=True)</pre>
             return `<strong>${kind}</strong><br/>t=${pt.x.toFixed(2)} ${esc(unit)}, S(t)=${pt.y.toFixed(3)}`;
           },
         });
-        const arCols = (!activeEpKey || activeEpKey === "OS") && Array.isArray(an.kaplan_meier_at_risk_summary) && an.kaplan_meier_at_risk_summary.length
-          ? an.kaplan_meier_at_risk_summary
-          : (km.at_risk_table || []).slice(0, 12);
+        const epAtRiskSummary = activeEp && Array.isArray(activeEp.kaplan_meier_at_risk_summary) && activeEp.kaplan_meier_at_risk_summary.length
+          ? activeEp.kaplan_meier_at_risk_summary
+          : null;
+        const arCols = epAtRiskSummary
+          ? epAtRiskSummary
+          : ((!activeEpKey || activeEpKey === "OS") && Array.isArray(an.kaplan_meier_at_risk_summary) && an.kaplan_meier_at_risk_summary.length
+            ? an.kaplan_meier_at_risk_summary
+            : (km.at_risk_table || []));
         if (arCols.length) {
           const isBinned = Boolean(arCols[0] && arCols[0].is_binned);
           const timeHeader = r => (isBinned && r.time_end != null && r.time_end !== r.time)
@@ -3755,10 +3757,23 @@ serve_studio(ws, open_browser=True)</pre>
         cmpA.innerHTML = optHtml;
         cmpB.innerHTML = optHtml;
         if ([...cmpA.options].some(o => o.value === prevA)) cmpA.value = prevA;
+        else if (ws.active_model_key && [...cmpA.options].some(o => o.value === ws.active_model_key)) cmpA.value = ws.active_model_key;
         else if (ws.available_models[0]) cmpA.value = ws.available_models[0].key;
-        if ([...cmpB.options].some(o => o.value === prevB)) cmpB.value = prevB;
-        else if (ws.available_models[1]) cmpB.value = ws.available_models[1].key;
-        else if (ws.available_models[0]) cmpB.value = ws.available_models[0].key;
+        if ([...cmpB.options].some(o => o.value === prevB)) {
+          cmpB.value = prevB;
+        } else {
+          const metaA = ws.available_models.find(m => m.key === cmpA.value);
+          const outsA = new Set(metaA?.output_names || []);
+          const hasActA = (metaA?.capabilities || []).includes("activations");
+          const isMmA = Boolean(metaA?.is_multimodal);
+          const compatB = ws.available_models.find(m =>
+            m.key !== cmpA.value &&
+            Boolean(m.is_multimodal) === isMmA &&
+            (m.capabilities || []).includes("activations") === hasActA &&
+            (outsA.size === 0 || (m.output_names || []).some(n => outsA.has(n)))
+          );
+          cmpB.value = compatB ? compatB.key : cmpA.value;
+        }
       }
     }
 
@@ -3848,11 +3863,8 @@ serve_studio(ws, open_browser=True)</pre>
         const fmtVal = document.getElementById("tabular-format-select").value || "auto";
         const msg = document.getElementById("tabular-load-msg");
         const wMsg = document.getElementById("workspace-status-msg");
-        msg.style.color = "";
-        wMsg.style.color = "";
         if (!pathVal) {
-          msg.style.color = "var(--rose)";
-          msg.textContent = "Please enter a cBioPortal JSON or CSV cohort file path.";
+          setToast(msg, "Please enter a cBioPortal JSON or CSV cohort file path.", true);
           return;
         }
         const optVal = id => {
@@ -3871,20 +3883,19 @@ serve_studio(ws, open_browser=True)</pre>
           time_unit: (document.getElementById("tab-time-unit")?.value || "months").trim() || "months",
         };
         btn.disabled = true;
-        msg.textContent = `Loading tabular cohort ${folderBasename(pathVal)}...`;
+        setToast(msg, `Loading tabular cohort ${folderBasename(pathVal)}...`);
+        setToast(wMsg, "");
         try {
           await postJson("/api/workspace/load-tabular", payload);
           await refreshSessionViews();
           const t = state.tabular;
           const evTxt = t?.has_survival ? `, ${t.n_events ?? 0} events` : "";
           const doneMsg = `Loaded ${t?.format || fmtVal} cohort '${t?.cohort_name || folderBasename(pathVal)}' (n=${t?.n_samples ?? 0}${evTxt}, ${t?.n_features_total ?? 0} features). Inspect Tab 4 (Cohort) & Tab 5 (Analytics).`;
-          msg.textContent = doneMsg;
-          wMsg.textContent = doneMsg;
+          setToast(msg, doneMsg);
+          setToast(wMsg, doneMsg);
         } catch (err) {
-          msg.style.color = "var(--rose)";
-          wMsg.style.color = "var(--rose)";
-          msg.textContent = `Error (HTTP ${err.status ?? "err"}): ${err.message}`;
-          wMsg.textContent = `Error: ${err.message}`;
+          setToast(msg, `Error (HTTP ${err.status ?? "err"}): ${err.message}`, true);
+          setToast(wMsg, `Error: ${err.message}`, true);
         } finally {
           btn.disabled = false;
         }
@@ -4000,10 +4011,8 @@ serve_studio(ws, open_browser=True)</pre>
             const appendCohort = Boolean(document.getElementById("pick-append-cohort")?.checked);
             const wMsg = document.getElementById("workspace-status-msg");
             btn.disabled = true;
-            dMsg.style.color = "";
-            wMsg.style.color = "";
-            dMsg.textContent = appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...";
-            wMsg.textContent = appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...";
+            setToast(dMsg, appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...");
+            setToast(wMsg, appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...");
             try {
               await postJson("/api/workspace/load-dicom", {
                 path: folder,
@@ -4020,14 +4029,12 @@ serve_studio(ws, open_browser=True)</pre>
               const doneMsg = appendCohort
                 ? `Appended DICOM study '${cid}' from ${folderBasename(folder)} (${state.overview.n_cases} cases in cohort).`
                 : `Loaded DICOM study '${cid}' from ${folderBasename(folder)}.`;
-              dMsg.textContent = doneMsg;
-              wMsg.textContent = doneMsg;
+              setToast(dMsg, doneMsg);
+              setToast(wMsg, doneMsg);
               activateTab("viewer");
             } catch (err) {
-              dMsg.style.color = "var(--rose)";
-              wMsg.style.color = "var(--rose)";
-              dMsg.textContent = "Error: " + err.message;
-              wMsg.textContent = "Error: " + err.message;
+              setToast(dMsg, "Error: " + err.message, true);
+              setToast(wMsg, "Error: " + err.message, true);
             } finally {
               btn.disabled = false;
             }
@@ -4047,18 +4054,16 @@ serve_studio(ws, open_browser=True)</pre>
         const case_id = document.getElementById("ws-run-case").value;
         const wMsg = document.getElementById("workspace-status-msg");
         btn.disabled = true;
-        wMsg.style.color = "";
-        wMsg.textContent = `Running ${model_key} on ${case_id}...`;
+        setToast(wMsg, `Running ${model_key} on ${case_id}...`);
         try {
           await postJson("/api/workspace/run-model", { model_key, case_id });
           state.wsStatus = await fetchJson("/api/workspace/status");
           renderWorkspaceControls();
           await refreshSessionViews(case_id);
-          wMsg.textContent = `Executed ${model_key} on ${case_id}.`;
+          setToast(wMsg, `Executed ${model_key} on ${case_id}.`);
           activateTab("explorer");
         } catch (err) {
-          wMsg.style.color = "var(--rose)";
-          wMsg.textContent = "Error: " + err.message;
+          setToast(wMsg, "Error: " + err.message, true);
         } finally {
           btn.disabled = false;
         }
@@ -4070,8 +4075,7 @@ serve_studio(ws, open_browser=True)</pre>
         const case_id = document.getElementById("ws-run-case").value;
         const wMsg = document.getElementById("workspace-status-msg");
         btn.disabled = true;
-        wMsg.style.color = "";
-        wMsg.textContent = `Evaluating cohort with ${selectedKey} and updating provenance...`;
+        setToast(wMsg, `Evaluating cohort with ${selectedKey} and updating provenance...`);
         try {
           if (selectedKey && selectedKey !== state.wsStatus.active_model_key) {
             await postJson("/api/workspace/run-model", { model_key: selectedKey, case_id });
@@ -4081,17 +4085,18 @@ serve_studio(ws, open_browser=True)</pre>
           const shaShort = evalRes.model_spec?.checkpoint_sha256
             ? ` · sha256:${evalRes.model_spec.checkpoint_sha256.slice(0, 12)}`
             : "";
-          wMsg.textContent =
+          setToast(
+            wMsg,
             `Evaluated ${evalRes.model_key} (${evalRes.evaluation_scope}: ` +
             `${evalRes.n_evaluated_full} full, ${evalRes.n_evaluated_cropped} cropped, ` +
-            `${evalRes.n_missing_reference} missing ref)${shaShort}.`;
+            `${evalRes.n_missing_reference} missing ref)${shaShort}.`
+          );
         } catch (err) {
           try {
             state.wsStatus = await fetchJson("/api/workspace/status");
             renderWorkspaceControls();
           } catch (_) {}
-          wMsg.style.color = "var(--rose)";
-          wMsg.textContent = "Evaluation error: " + err.message;
+          setToast(wMsg, "Evaluation error: " + err.message, true);
         } finally {
           btn.disabled = false;
         }
@@ -4136,19 +4141,16 @@ serve_studio(ws, open_browser=True)</pre>
         const outDir = document.getElementById("slicer-export-dir").value.trim();
         const overwrite = Boolean(document.getElementById("slicer-export-overwrite").checked);
         const msg = document.getElementById("slicer-export-msg");
-        msg.style.color = "";
         if (!cid) {
-          msg.style.color = "var(--rose)";
-          msg.textContent = "No active case selected for export.";
+          setToast(msg, "No active case selected for export.", true);
           return;
         }
         if (!outDir) {
-          msg.style.color = "var(--rose)";
-          msg.textContent = "Please enter or browse to an output directory.";
+          setToast(msg, "Please enter or browse to an output directory.", true);
           return;
         }
         btn.disabled = true;
-        msg.textContent = `Exporting 3D Slicer bundle for '${cid}'...`;
+        setToast(msg, `Exporting 3D Slicer bundle for '${cid}'...`);
         try {
           const res = await postJson("/api/workspace/export-slicer", {
             case_id: cid,
@@ -4156,12 +4158,15 @@ serve_studio(ws, open_browser=True)</pre>
             overwrite,
           });
           const names = Object.values(res.files || {});
-          msg.textContent = `Exported ${names.length} files for '${res.case_id}' (${res.modality}): ${names.join(", ")}.`;
+          setToast(msg, `Exported ${names.length} files for '${res.case_id}' (${res.modality}): ${names.join(", ")}.`);
         } catch (err) {
-          msg.style.color = "var(--rose)";
-          msg.textContent = err.status === 422
-            ? `3D Slicer export unavailable (HTTP 422): ${err.message}`
-            : `Export error: ${err.message}`;
+          setToast(
+            msg,
+            err.status === 422
+              ? `3D Slicer export unavailable (HTTP 422): ${err.message}`
+              : `Export error: ${err.message}`,
+            true
+          );
         } finally {
           btn.disabled = false;
         }

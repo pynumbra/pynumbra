@@ -23,6 +23,7 @@ from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, E
 from pynumbra.errors import ContractViolationError
 from pynumbra.evaluation.extraction import evaluate_structured_extraction
 from pynumbra.imaging.datasets import load_cbioportal_study_json
+from pynumbra.models.contracts import ModelTask
 from pynumbra.studio.server import create_studio_server
 from pynumbra.studio.session import StudioCaseBundle, StudioSession, build_demo_session
 from pynumbra.studio.workspace import StudioWorkspace
@@ -125,6 +126,52 @@ def test_real_hnsc_tcga_mutation_missingness_and_stratified_km() -> None:
     assert "CLINICAL_STAGE" in an["stratified_km"]
     assert an["stratified_km"]["CLINICAL_STAGE"]["n_missing_excluded"] == 0
     assert an["stratified_km"]["TP53_MUT"]["n_missing_excluded"] == 34
+
+    # CA-003: Both OS and DFS endpoints carry full-span binned KM at-risk summaries
+    for ep_key in ("OS", "DFS"):
+        for container in (sess.survival_endpoints, an["survival_endpoints"]):
+            ep = container[ep_key]
+            summary = ep["kaplan_meier_at_risk_summary"]
+            raw_rows = ep["kaplan_meier"]["at_risk_table"]
+            assert isinstance(summary, list)
+            assert len(summary) > 0
+            assert summary[0]["time"] == pytest.approx(raw_rows[0]["time"])
+            assert summary[-1]["time_end"] == pytest.approx(raw_rows[-1]["time"])
+            assert sum(r["n_events"] for r in summary) == ep["n_events"]
+            assert sum(r["n_censored"] for r in summary) == ep["n_censored"]
+    dfs_ep = an["survival_endpoints"]["DFS"]
+    assert dfs_ep["n_events"] == 35
+    assert dfs_ep["n_censored"] == 52
+    assert sum(r["n_events"] for r in dfs_ep["kaplan_meier_at_risk_summary"]) == 35
+    assert sum(r["n_censored"] for r in dfs_ep["kaplan_meier_at_risk_summary"]) == 52
+
+
+def test_analytics_payload_enriches_missing_endpoint_at_risk_summary() -> None:
+    raw_rows = [
+        {"time": float(i + 1), "n_at_risk": 30 - i, "n_events": 1, "n_censored": 0}
+        for i in range(30)
+    ]
+    sess = StudioSession(
+        title="KM Enrich Test",
+        cases={},
+        tabular_cohort={"cohort_name": "synth", "n_samples": 30, "modalities": []},
+        survival_endpoints={
+            "DFS": {
+                "label": "Disease-Free Survival (DFS)",
+                "n_samples": 30,
+                "n_events": 30,
+                "n_censored": 0,
+                "kaplan_meier": {"at_risk_table": raw_rows, "time_unit": "months"},
+            }
+        },
+    )
+    an = sess.analytics_payload()
+    summary = an["survival_endpoints"]["DFS"]["kaplan_meier_at_risk_summary"]
+    assert len(summary) == 12
+    assert summary[0]["time"] == pytest.approx(1.0)
+    assert summary[-1]["time_end"] == pytest.approx(30.0)
+    assert sum(r["n_events"] for r in summary) == 30
+    assert sum(r["n_censored"] for r in summary) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -317,10 +364,238 @@ def test_studio_compare_models_endpoint() -> None:
             assert res_pt["prediction_max_abs_diff"] == pytest.approx(0.0)
             assert res_pt["target_delta"] == pytest.approx(0.0)
             assert len(res_pt["layer_cka"]) >= 1
+
+            # CA-002: All 6 built-in cross-model pairs return clean 4xx JSON (never disconnect)
+            cross_pairs = [
+                ("hu_threshold_blackbox", "pytorch_3d_cnn", 400),
+                ("pytorch_3d_cnn", "hu_threshold_blackbox", 400),
+                ("hu_threshold_blackbox", "multimodal_fusion", 422),
+                ("multimodal_fusion", "hu_threshold_blackbox", 422),
+                ("pytorch_3d_cnn", "multimodal_fusion", 422),
+                ("multimodal_fusion", "pytorch_3d_cnn", 422),
+            ]
+            for mod_a, mod_b, expected_status in cross_pairs:
+                st_x, err_x = _post_json(
+                    f"http://127.0.0.1:{port}/api/workspace/compare-models",
+                    {"model_a": mod_a, "model_b": mod_b},
+                )
+                assert st_x == expected_status, f"{mod_a} vs {mod_b} returned {st_x}: {err_x}"
+                assert isinstance(err_x.get("error"), str)
+                assert err_x["error"]
+
+            # Two distinct compatible PyTorch checkpoints compare cleanly with diff + CKA
+            torch = pytest.importorskip("torch")
+            nn = pytest.importorskip("torch.nn")
+            from pynumbra.models.pytorch import PyTorchModelAdapter
+
+            class _TinySeg(nn.Module):  # type: ignore[misc]
+                def __init__(self, bias_shift: float) -> None:
+                    super().__init__()
+                    self.conv = nn.Conv3d(1, 2, kernel_size=1)
+                    with torch.no_grad():
+                        self.conv.weight.zero_()
+                        self.conv.weight[0, 0] = 0.01
+                        self.conv.weight[1, 0] = -0.01
+                        self.conv.bias.copy_(torch.tensor([0.0, bias_shift]))
+
+                def forward(self, x: Any) -> Any:
+                    return self.conv(x)
+
+            adp_a = PyTorchModelAdapter(
+                _TinySeg(0.1),
+                name="ckpt_a",
+                task=ModelTask.SEGMENTATION,
+                output_name="seg",
+                apply_softmax=True,
+            )
+            adp_b = PyTorchModelAdapter(
+                _TinySeg(0.6),
+                name="ckpt_b",
+                task=ModelTask.SEGMENTATION,
+                output_name="seg",
+                apply_softmax=True,
+            )
+            adp_2ch = PyTorchModelAdapter(
+                nn.Conv3d(2, 2, kernel_size=1),
+                name="ckpt_2ch",
+                task=ModelTask.SEGMENTATION,
+                output_name="seg",
+                apply_softmax=True,
+            )
+            ws.register_adapter("ckpt_a", adp_a)
+            ws.register_adapter("ckpt_b", adp_b)
+            ws.register_adapter("ckpt_2ch", adp_2ch)
+
+            st_diff, res_diff = _post_json(
+                f"http://127.0.0.1:{port}/api/workspace/compare-models",
+                {"model_a": "ckpt_a", "model_b": "ckpt_b"},
+            )
+            assert st_diff == 200
+            assert res_diff["prediction_max_abs_diff"] > 0.01
+            assert res_diff["target_delta"] is not None
+            assert res_diff["target_delta"] > 0.01
+            assert "conv" in res_diff["layer_cka"]
+
+            # Custom PyTorch shape RuntimeError translates cleanly to HTTP 400 JSON
+            st_rt, err_rt = _post_json(
+                f"http://127.0.0.1:{port}/api/workspace/compare-models",
+                {"model_a": "ckpt_a", "model_b": "ckpt_2ch"},
+            )
+            assert st_rt == 400
+            assert "ckpt_2ch" in err_rt["error"]
     finally:
         srv.shutdown()
         srv.server_close()
         t.join(timeout=2.0)
+
+
+def test_byo_checkpoint_recipe_matches_and_executes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    torch = pytest.importorskip("torch")
+    nn = pytest.importorskip("torch.nn")
+
+    readme_text = Path("README.md").read_text(encoding="utf-8")
+    m_readme = re.search(
+        r"### Attach Your Own Checkpoint in Studio.*?```python\n(.*?)\n```",
+        readme_text,
+        re.S,
+    )
+    assert m_readme is not None
+    readme_recipe = m_readme.group(1).strip()
+
+    html = Path("src/pynumbra/studio/_static/index.html").read_text(encoding="utf-8")
+    m_html = re.search(r'<pre id="byo-recipe-code"[^>]*>(.*?)</pre>', html, re.S)
+    assert m_html is not None
+    html_recipe = m_html.group(1).strip()
+
+    assert readme_recipe == html_recipe
+    assert len(readme_recipe.splitlines()) <= 20
+
+    class _DummySegNet(nn.Module):  # type: ignore[misc]
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv3d(1, 2, kernel_size=1)
+
+        def forward(self, x: Any) -> Any:
+            return torch.softmax(self.conv(x), dim=1)
+
+    ckpt_path = tmp_path / "weights.pt"
+    torch.save(_DummySegNet().state_dict(), ckpt_path)
+
+    captured: dict[str, Any] = {}
+
+    def _fake_serve(ws: StudioWorkspace, *, open_browser: bool = False) -> None:
+        captured["ws"] = ws
+        captured["open_browser"] = open_browser
+
+    import pynumbra.studio as studio_pkg
+
+    monkeypatch.setattr(studio_pkg, "serve_studio", _fake_serve)
+    patched_recipe = readme_recipe.replace("path/to/weights.pt", str(ckpt_path))
+    ns: dict[str, Any] = {"MySegmentationNet": _DummySegNet}
+    exec(patched_recipe, ns)
+
+    ws = captured["ws"]
+    assert captured["open_browser"] is True
+    status = ws.status_dict()
+    assert status["active_model_key"] == "my_segnet_v1"
+    entry = next(m for m in status["available_models"] if m["key"] == "my_segnet_v1")
+    assert entry["is_demo_adapter"] is False
+    assert isinstance(entry["checkpoint_sha256"], str)
+    assert len(entry["checkpoint_sha256"]) == 64
+
+
+def test_workspace_rebuilds_preserve_stratified_km_and_survival_endpoints() -> None:
+    geom = SpatialGeometry(shape=(4, 8, 8), affine=np.eye(4))
+    img = SpatialImage(
+        array=np.full((4, 8, 8), 80.0, dtype=np.float32), geometry=geom, intensity_unit="HU"
+    )
+    mask_arr = np.zeros((4, 8, 8), dtype=np.bool_)
+    mask_arr[1:3, 2:6, 2:6] = True
+    mask_img = SpatialImage(array=mask_arr, geometry=geom, intensity_unit="mask")
+
+    strat_km = {"STAGE": {"n_missing_excluded": 0, "strata": [{"label": "I", "n": 10}]}}
+    surv_eps = {
+        "OS": {"label": "Overall Survival (OS)", "n_samples": 10, "n_events": 4, "n_censored": 6},
+        "DFS": {
+            "label": "Disease-Free Survival (DFS)",
+            "n_samples": 10,
+            "n_events": 3,
+            "n_censored": 7,
+        },
+    }
+    tab = {"cohort_name": "synth_cbio", "n_samples": 10, "modalities": []}
+
+    # Path 1: combined session with cached analytics -> append merges analytics & preserves fields
+    cached_sess = StudioSession(
+        title="Cached Combined",
+        cases={"CASE_0": StudioCaseBundle(case_id="CASE_0", image=img, reference_mask=mask_img)},
+        tabular_cohort=tab,
+        _cached_sections={
+            "analytics": {
+                "dvh_curves": {"PTV": {"doses_gy": [0.0, 1.0], "volumes_pct": [100.0, 0.0]}},
+                "stratified_km": strat_km,
+                "survival_endpoints": surv_eps,
+            }
+        },
+    )
+
+    def _fake_loader(*_args: Any, **_kwargs: Any) -> StudioSession:
+        return StudioSession(
+            title="New DICOM",
+            cases={
+                "CASE_1": StudioCaseBundle(case_id="CASE_1", image=img, reference_mask=mask_img)
+            },
+            _cached_sections={
+                "analytics": {
+                    "dvh_curves": {"GTV": {"doses_gy": [0.0, 2.0], "volumes_pct": [100.0, 0.0]}}
+                }
+            },
+        )
+
+    ws_cached = StudioWorkspace(
+        cached_sess,
+        dicom_scanner=lambda *_a, **_k: {"series": []},
+        dicom_loader=_fake_loader,
+    )
+    ws_cached.load_dicom_directory("/fake", case_id="CASE_1", append=True)
+    an_cached = ws_cached.session.analytics_payload()
+    assert an_cached["stratified_km"] == strat_km
+    assert an_cached["survival_endpoints"] == surv_eps
+    assert "CASE_0:PTV" in an_cached["dvh_curves"]
+    assert "CASE_1:GTV" in an_cached["dvh_curves"]
+
+    # Path 2: live session -> append DICOM, _replace_session_analysis, evaluate_active_model
+    live_sess = StudioSession(
+        title="Live Combined",
+        cases={"CASE_0": StudioCaseBundle(case_id="CASE_0", image=img, reference_mask=mask_img)},
+        tabular_cohort=tab,
+        stratified_km=strat_km,
+        survival_endpoints=surv_eps,
+    )
+    ws_live = StudioWorkspace(
+        live_sess,
+        dicom_scanner=lambda *_a, **_k: {"series": []},
+        dicom_loader=_fake_loader,
+        default_model_key="hu_threshold_blackbox",
+    )
+    ws_live.load_dicom_directory("/fake", case_id="CASE_1", append=True)
+    assert ws_live.session.analytics_payload()["stratified_km"] == strat_km
+    assert ws_live.session.analytics_payload()["survival_endpoints"] == surv_eps
+
+    ws_live._replace_session_analysis(  # pyright: ignore[reportPrivateUsage]
+        case_id="CASE_0",
+        model_spec=None,
+        executed_graph=None,
+        ch_diag=None,
+    )
+    assert ws_live.session.analytics_payload()["stratified_km"] == strat_km
+    assert ws_live.session.analytics_payload()["survival_endpoints"] == surv_eps
+
+    ws_live.evaluate_active_model()
+    assert ws_live.session.analytics_payload()["stratified_km"] == strat_km
+    assert ws_live.session.analytics_payload()["survival_endpoints"] == surv_eps
 
 
 # ---------------------------------------------------------------------------
@@ -361,19 +636,26 @@ def test_studio_html_wcag_aa_contrast_and_accessibility_contracts() -> None:
         m = re.search(pat, html, re.S)
         assert m is not None
         tv = {k: v.strip() for k, v in re.findall(r"--([\w-]+):\s*([^;]+);", m.group(1))}
-        card_rgb = hex_to_rgb(tv["card"])
-        for fg_k, bg_k in (
-            ("info-fg", "info-bg"),
-            ("warn-fg", "warn-bg"),
-            ("ok-fg", "ok-bg"),
-            ("bad-fg", "bad-bg"),
-            ("toast-fg", None),
-            ("muted", None),
-            ("text", None),
-        ):
-            fg = hex_to_rgb(tv[fg_k])
-            bg = rgba_blend(tv[bg_k], card_rgb) if bg_k else card_rgb
-            assert contrast(fg, bg) >= 4.5, f"{fg_k} on {bg_k or 'card'} < 4.5:1"
+        for base_key in ("card", "surface", "card-alt"):
+            base_rgb = hex_to_rgb(tv[base_key])
+            for fg_k, bg_k in (
+                ("info-fg", "info-bg"),
+                ("warn-fg", "warn-bg"),
+                ("ok-fg", "ok-bg"),
+                ("bad-fg", "bad-bg"),
+                ("toast-fg", None),
+                ("muted", None),
+                ("text", None),
+            ):
+                fg = hex_to_rgb(tv[fg_k])
+                bg = rgba_blend(tv[bg_k], base_rgb) if bg_k else base_rgb
+                assert contrast(fg, bg) >= 4.5, f"{fg_k} on {bg_k or base_key} < 4.5:1"
+
+    # CA-004: forbid inline var(--rose) text errors and raw-hue SVG <text> fills
+    assert 'style.color = "var(--rose)"' not in html
+    assert "style.color = 'var(--rose)'" not in html
+    assert not re.search(r"(?<![-\w])color\s*:\s*var\(--rose\)", html)
+    assert not re.search(r'<text\b[^>]*fill="\$\{col\}"', html)
 
     # Key structural & accessibility markers
     for marker in (

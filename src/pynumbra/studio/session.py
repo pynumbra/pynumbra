@@ -176,6 +176,26 @@ def _summarize_km_at_risk(
     return out
 
 
+def _enrich_survival_endpoints(raw_endpoints: Any) -> dict[str, Any]:
+    """Ensure each survival endpoint carries a non-truncating KM at-risk summary."""
+    if not isinstance(raw_endpoints, Mapping):
+        return {}
+    enriched: dict[str, Any] = {}
+    for ep_key, ep_val in cast(Mapping[str, Any], raw_endpoints).items():
+        if isinstance(ep_val, Mapping):
+            ep_copy = dict(cast(Mapping[str, Any], ep_val))
+            if not ep_copy.get("kaplan_meier_at_risk_summary") and isinstance(
+                ep_copy.get("kaplan_meier"), Mapping
+            ):
+                ep_copy["kaplan_meier_at_risk_summary"] = _summarize_km_at_risk(
+                    cast(Mapping[str, Any], ep_copy["kaplan_meier"])
+                )
+            enriched[str(ep_key)] = ep_copy
+        else:
+            enriched[str(ep_key)] = ep_val
+    return enriched
+
+
 def _resolve_reference_mask(
     bundle: StudioCaseBundle,
     case_id: str,
@@ -722,8 +742,8 @@ class StudioSession:
                 if self.stratified_km
                 else cached_map.get("stratified_km", {})
             ),
-            "survival_endpoints": (
-                dict(self.survival_endpoints)
+            "survival_endpoints": _enrich_survival_endpoints(
+                self.survival_endpoints
                 if self.survival_endpoints
                 else cached_map.get("survival_endpoints", {})
             ),

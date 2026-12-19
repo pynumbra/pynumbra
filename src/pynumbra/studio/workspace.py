@@ -1255,6 +1255,8 @@ class StudioWorkspace:
                         "is_demo_adapter": meta[0],
                         "weights_status": meta[1],
                         "checkpoint_sha256": adp.spec.checkpoint_sha256,
+                        "is_multimodal": _is_brain_fusion_adapter(adp),
+                        "output_names": list(adp.spec.output_names),
                     }
                     for k, adp in sorted(self._adapters.items())
                     for meta in (self._adapter_meta.get(k, (False, "external_registered")),)
@@ -1381,6 +1383,17 @@ class StudioWorkspace:
 
             merged_cases = {**existing.cases, **new_sess.cases}
             cached_sections: dict[str, Any] = {}
+            existing_cached_analytics_raw = existing._cached_sections.get("analytics")  # pyright: ignore[reportPrivateUsage]  # internal studio merge
+            existing_cached_analytics: dict[str, Any] = (
+                dict(cast(Mapping[str, Any], existing_cached_analytics_raw))
+                if isinstance(existing_cached_analytics_raw, Mapping)
+                else {}
+            )
+            preserved_tabular_analytics = {
+                k: existing_cached_analytics[k]
+                for k in ("stratified_km", "survival_endpoints")
+                if existing_cached_analytics.get(k)
+            }
 
             existing_has_live_dvhs = bool(existing.dvh_curves)
             existing_cached_dvhs_raw: object = (
@@ -1430,8 +1443,14 @@ class StudioWorkspace:
                         existing_keys=merged_cached_dvhs,
                     )
                 )
-                cached_sections["analytics"] = {"dvh_curves": merged_cached_dvhs}
+                merged_analytics: dict[str, Any] = {
+                    **preserved_tabular_analytics,
+                    "dvh_curves": merged_cached_dvhs,
+                }
+                cached_sections["analytics"] = merged_analytics
             else:
+                if preserved_tabular_analytics:
+                    cached_sections["analytics"] = preserved_tabular_analytics
                 merged_live_dvhs = _prefix_dvh_keys(existing.dvh_curves, existing.cases)
                 merged_live_dvhs.update(
                     _prefix_dvh_keys(
@@ -1502,6 +1521,8 @@ class StudioWorkspace:
                 is_synthetic_demo=False,
                 modality_ablation_meta={},
                 tabular_cohort=existing.tabular_cohort,
+                stratified_km=existing.stratified_km,
+                survival_endpoints=existing.survival_endpoints,
                 _cached_sections=cached_sections,
             )
             self._preset_key = "dicom_study"
@@ -1867,6 +1888,8 @@ class StudioWorkspace:
             is_synthetic_demo=s.is_synthetic_demo,
             modality_ablation_meta=s.modality_ablation_meta,
             tabular_cohort=s.tabular_cohort,
+            stratified_km=s.stratified_km,
+            survival_endpoints=s.survival_endpoints,
             _cached_sections=preserved_cache,
         )
 
@@ -2217,6 +2240,8 @@ class StudioWorkspace:
                 is_synthetic_demo=s.is_synthetic_demo,
                 modality_ablation_meta=s.modality_ablation_meta,
                 tabular_cohort=s.tabular_cohort,
+                stratified_km=s.stratified_km,
+                survival_endpoints=s.survival_endpoints,
                 _cached_sections=preserved_cache,
             )
             return {
@@ -2261,10 +2286,68 @@ class StudioWorkspace:
             bundle = self._session.cases[cid]
             adapter_a = self._adapters[model_a_key]
             adapter_b = self._adapters[model_b_key]
+            is_mm_a = _is_brain_fusion_adapter(adapter_a)
+            is_mm_b = _is_brain_fusion_adapter(adapter_b)
+            if is_mm_a != is_mm_b:
+                raise CapabilityError(
+                    "compatible_model_input",
+                    f"{model_a_key}_vs_{model_b_key}",
+                    f"Cannot compare {model_a_key!r} and {model_b_key!r}: one adapter expects "
+                    "a 4-branch multimodal tensor (4, S, R, C) while the other expects a "
+                    "single-channel 3D volume (S, R, C). Select adapters with matching input "
+                    "contracts.",
+                )
             eff_mods = self._effective_active_modalities(cid, bundle)
             model_in, _geom, _ref, _mid_s, was_cropped, crop_shape = self._model_input_for_case(
                 bundle, adapter_a, active_modalities=eff_mods
             )
+
+            def _safe_predict(adp: ModelAdapter, key: str) -> PredictionBundle:
+                try:
+                    return adp.predict(model_in)
+                except RuntimeError as exc:
+                    raise ContractViolationError(
+                        f"Adapter {key!r} failed on the shared comparison input: {exc}"
+                    ) from exc
+
+            pred_a_probe = _safe_predict(adapter_a, model_a_key)
+            pred_b_probe = _safe_predict(adapter_b, model_b_key)
+
+            # Verify a compatible shared output bucket/name/shape before running graph tracing.
+            output_buckets = ("probabilities", "logits", "masks", "continuous_maps")
+            shared_output_found = False
+            for src_bucket in output_buckets:
+                map_a: Mapping[str, Any] = getattr(pred_a_probe, src_bucket)
+                map_b: Mapping[str, Any] = getattr(pred_b_probe, src_bucket)
+                for out_nm in sorted(set(map_a) & set(map_b)):
+                    shape_a = np.asarray(map_a[out_nm]).shape
+                    shape_b = np.asarray(map_b[out_nm]).shape
+                    if shape_a != shape_b:
+                        raise ContractViolationError(
+                            f"Shared output {out_nm!r} in {src_bucket!r} has incompatible shapes: "
+                            f"{model_a_key!r} {shape_a} vs {model_b_key!r} {shape_b}."
+                        )
+                    shared_output_found = True
+                    break
+                if shared_output_found:
+                    break
+            if not shared_output_found:
+
+                def _describe_outputs(pred: PredictionBundle) -> str:
+                    parts = [
+                        f"{b}={sorted(getattr(pred, b))}"
+                        for b in output_buckets
+                        if getattr(pred, b)
+                    ]
+                    return ", ".join(parts) if parts else "none"
+
+                raise ContractViolationError(
+                    f"No compatible shared output bucket between {model_a_key!r} "
+                    f"({_describe_outputs(pred_a_probe)}) and {model_b_key!r} "
+                    f"({_describe_outputs(pred_b_probe)}). Compare adapters that emit the same "
+                    "output bucket (e.g., probabilities vs probabilities) and output name."
+                )
+
             # Determine shared 5D/activation layer names only when both expose ACTIVATIONS.
             both_act = (
                 ModelCapability.ACTIVATIONS in adapter_a.capabilities()
@@ -2273,8 +2356,13 @@ class StudioWorkspace:
             shared_layers: tuple[str, ...] | None = None
             extra_findings: list[Finding] = []
             if both_act:
-                ex_a = trace_executed_graph(adapter_a, model_in)
-                ex_b = trace_executed_graph(adapter_b, model_in)
+                try:
+                    ex_a = trace_executed_graph(adapter_a, model_in)
+                    ex_b = trace_executed_graph(adapter_b, model_in)
+                except RuntimeError as exc:
+                    raise ContractViolationError(
+                        f"Graph tracing failed during model comparison: {exc}"
+                    ) from exc
                 names_a = [n.module_name for n in ex_a.nodes if n.output_shapes]
                 names_b = {n.module_name for n in ex_b.nodes if n.output_shapes}
                 common = tuple(dict.fromkeys(nm for nm in names_a if nm in names_b))
@@ -2302,14 +2390,13 @@ class StudioWorkspace:
                         ),
                     )
                 )
+
             # Build a default TargetSpec on the first shared differentiable output so
             # Tab 7 reports numeric target_scalar_a/b and target_delta.
-            pred_a_probe = adapter_a.predict(model_in)
-            pred_b_probe = adapter_b.predict(model_in)
             default_target: TargetSpec | None = None
             for src_bucket in ("probabilities", "logits", "continuous_maps"):
-                map_a: Mapping[str, Any] = getattr(pred_a_probe, src_bucket)
-                map_b: Mapping[str, Any] = getattr(pred_b_probe, src_bucket)
+                map_a = getattr(pred_a_probe, src_bucket)
+                map_b = getattr(pred_b_probe, src_bucket)
                 shared_out = sorted(set(map_a) & set(map_b))
                 if shared_out:
                     out_nm = shared_out[0]
@@ -2322,14 +2409,38 @@ class StudioWorkspace:
                         reduction="mean",
                     )
                     break
-            cmp_res = compare_model_adapters(
-                adapter_a,
-                adapter_b,
-                model_in,
-                target=default_target,
-                layers=shared_layers,
-                max_cka_samples=max_cka_samples,
-            )
+
+            class _CachedPredictAdapter:
+                """Reuse the already-computed PredictionBundle to avoid duplicate forward passes."""
+
+                def __init__(self, inner: ModelAdapter, cached: PredictionBundle) -> None:
+                    self._inner = inner
+                    self._cached = cached
+                    self.spec = inner.spec
+
+                def capabilities(self) -> frozenset[ModelCapability]:
+                    return self._inner.capabilities()
+
+                def predict(self, image: Any) -> PredictionBundle:
+                    _ = image
+                    return self._cached
+
+                def inspect(self, *args: Any, **kwargs: Any) -> Any:
+                    return self._inner.inspect(*args, **kwargs)
+
+            try:
+                cmp_res = compare_model_adapters(
+                    cast(ModelAdapter, _CachedPredictAdapter(adapter_a, pred_a_probe)),
+                    cast(ModelAdapter, _CachedPredictAdapter(adapter_b, pred_b_probe)),
+                    model_in,
+                    target=default_target,
+                    layers=shared_layers,
+                    max_cka_samples=max_cka_samples,
+                )
+            except RuntimeError as exc:
+                raise ContractViolationError(
+                    f"Model comparison failed for {model_a_key!r} vs {model_b_key!r}: {exc}"
+                ) from exc
             out = cmp_res.to_dict()
             out["model_a_key"] = model_a_key
             out["model_b_key"] = model_b_key

@@ -1662,6 +1662,10 @@ def _assemble_tabular_studio_session(
     survival_endpoints_map: dict[str, Any] = {}
 
     if norm_fmt == "cbioportal":
+        from pynumbra.studio.session import (
+            _summarize_km_at_risk,  # pyright: ignore[reportPrivateUsage]  # shared binned KM summary helper
+        )
+
         cb_cohort = load_cbioportal_study_json(target)
         findings.extend(cb_cohort.findings)
         tables = (cb_cohort.clinical, cb_cohort.mutations, cb_cohort.transcriptomics)
@@ -1676,6 +1680,7 @@ def _assemble_tabular_studio_session(
             time_unit="months",
             ci_level=0.95,
         )
+        os_km_dict = km_res.to_dict()
         findings.extend(km_res.findings)
         stratified_km_map = _build_cbioportal_stratified_km(cb_cohort, time_unit="months")
         survival_endpoints_map["OS"] = {
@@ -1684,7 +1689,8 @@ def _assemble_tabular_studio_session(
             "n_samples": n_samples,
             "n_events": n_events,
             "n_censored": n_censored,
-            "kaplan_meier": km_res.to_dict(),
+            "kaplan_meier": os_km_dict,
+            "kaplan_meier_at_risk_summary": _summarize_km_at_risk(os_km_dict),
             "stratified_km": stratified_km_map,
         }
         # Optional DFS endpoint when present in the cBioPortal JSON bundle.
@@ -1700,13 +1706,15 @@ def _assemble_tabular_studio_session(
                 time_unit="months",
                 ci_level=0.95,
             )
+            dfs_km_dict = dfs_km.to_dict()
             survival_endpoints_map["DFS"] = {
                 "label": "Disease-Free Survival (DFS)",
                 "time_unit": "months",
                 "n_samples": len(dfs_cohort.sample_ids),
                 "n_events": int(np.count_nonzero(dfs_cohort.event_observed == 1)),
                 "n_censored": int(np.count_nonzero(dfs_cohort.event_observed == 0)),
-                "kaplan_meier": dfs_km.to_dict(),
+                "kaplan_meier": dfs_km_dict,
+                "kaplan_meier_at_risk_summary": _summarize_km_at_risk(dfs_km_dict),
                 "stratified_km": _build_cbioportal_stratified_km(dfs_cohort, time_unit="months"),
             }
         except InputError:

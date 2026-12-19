@@ -96,24 +96,20 @@ uv run pynumbra rt export-slicer /tmp/pynumbra_demo --out /tmp/slicer_bundle --c
 PyNumbra Studio never accepts pickled model uploads over HTTP. Register your own checkpoint directly in Python and launch Studio:
 
 ```python
-from pynumbra.models.contracts import ModelSpec, ModelTask
+from pynumbra.models.contracts import ModelTask
 from pynumbra.models.pytorch import PyTorchModelAdapter
 from pynumbra.studio import StudioWorkspace, build_demo_session, serve_studio
 
-spec = ModelSpec(
-    name="my_segnet_v1",
-    task=ModelTask.SEGMENTATION,
-    framework="pytorch",
-    input_modalities=("ct",),
-    output_names=("foreground_prob",),
-)
 adapter = PyTorchModelAdapter.from_state_dict(
     MySegmentationNet(),
-    "path/to/weights.pt",
-    spec=spec,  # weights_only=True + SHA-256
+    "path/to/weights.pt",  # enforces weights_only=True + SHA-256
+    name="my_segnet_v1",
+    task=ModelTask.SEGMENTATION,
+    output_name="foreground_prob",
+    output_kind="probabilities",
 )
 ws = StudioWorkspace(build_demo_session())
-ws.register_adapter("my_segnet_v1", adapter, activate=True)
+ws.register_adapter("my_segnet_v1", adapter, set_active=True)
 serve_studio(ws, open_browser=True)
 ```
 
