@@ -444,6 +444,18 @@
           Click/drag: sync crosshairs (Rose=Axial, Emerald=Coronal, Amber=Sagittal) | Wheel: slices | Pinch or Ctrl+Wheel / +/-: zoom | Shift-drag or Right-drag: pan.
         </div>
       </div>
+
+      <div class="card" id="slicer-export-card" style="margin-top:14px;">
+        <h3>Export 3D Slicer Bundle (NIfTI-1 + Identifier-Free Manifest)</h3>
+        <div class="controls">
+          <input type="text" id="slicer-export-dir" placeholder="/path/to/slicer_bundle" style="flex:1;min-width:220px;" />
+          <button id="btn-browse-slicer-dir" class="btn" type="button">Browse...</button>
+          <label><input type="checkbox" id="slicer-export-overwrite" /> Overwrite</label>
+          <button id="btn-export-slicer" class="btn btn-primary" type="button">Export 3D Slicer Bundle</button>
+        </div>
+        <div id="slicer-export-hint" class="muted" style="font-size:12px;"></div>
+        <div id="slicer-export-msg" class="status-toast" style="margin-top:6px;"></div>
+      </div>
     </section>
 
     <!-- 3. Neural Explorer (Live) -->
@@ -697,7 +709,11 @@
     async function fetchJson(url, opts = undefined) {
       const res = await fetch(url, opts);
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) {
+        const err = new Error(data.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
       return data;
     }
 
@@ -1959,6 +1975,13 @@
         vBanner.style.display = "none";
       }
 
+      const slicerHint = document.getElementById("slicer-export-hint");
+      if (slicerHint) {
+        slicerHint.textContent = ws.can_export_slicer
+          ? "Exports the active case's anatomy, reference masks, aligned overlays/dose, prediction mask, error map, and identifier-free case.manifest.json."
+          : "Unavailable in this session (HTTP 422): launch via `pynumbra studio` with the optional 'nifti' extra to enable 3D Slicer export.";
+      }
+
       const hints = document.getElementById("local-hints");
       hints.innerHTML = (ws.local_data_hints || []).map(p =>
         `<button class="btn btn-sm hint-btn" data-path="${esc(p)}">${esc(p.split("/").slice(-1)[0])}</button>`
@@ -2074,6 +2097,7 @@
       document.getElementById("btn-banner-load-real").addEventListener("click", () => activateTab("workspace"));
       document.getElementById("btn-browse-dicom").addEventListener("click", () => openDirBrowser("dicom-path-input", true));
       document.getElementById("btn-browse-session").addEventListener("click", () => openDirBrowser("session-dir-input", false));
+      document.getElementById("btn-browse-slicer-dir").addEventListener("click", () => openDirBrowser("slicer-export-dir", false));
       document.getElementById("btn-dir-cancel").addEventListener("click", closeDirBrowser);
       document.getElementById("btn-dir-close-x").addEventListener("click", closeDirBrowser);
       document.getElementById("dir-browser-modal").addEventListener("click", e => {
@@ -2139,6 +2163,8 @@
           html += `<label>RTDOSE: <select id="pick-rtdose"><option value="">None</option>${doses.map(d => `<option value="${esc(d.series_key)}" selected>${esc(d.series_key)}</option>`).join("")}</select></label>`;
           html += `<label>SEG: <select id="pick-seg"><option value="none">None</option>${segs.map((g, i) => `<option value="${esc(g.series_key)}"${segs.length === 1 && i === 0 ? " selected" : ""}>${esc(g.series_key)}</option>`).join("")}</select></label>`;
           html += `<label>Case ID: <input type="text" id="pick-case-id" value="DICOM_CASE_01" style="width:130px;"/></label>`;
+          html += `<label>Patient ID: <input type="text" id="pick-patient-id" placeholder="optional" style="width:120px;"/></label>`;
+          html += `<label><input type="checkbox" id="pick-append-cohort" /> Append to current cohort</label>`;
           html += `<button id="btn-load-dicom-sel" class="btn btn-primary" type="button">Load Selected Series into Studio</button></div>`;
           box.innerHTML = html;
           document.getElementById("btn-load-dicom-sel").addEventListener("click", async () => {
@@ -2148,18 +2174,30 @@
             const dosePicked = document.getElementById("pick-rtdose").value || null;
             const segPicked = document.getElementById("pick-seg")?.value || "none";
             const cid = document.getElementById("pick-case-id").value.trim() || "DICOM_CASE_01";
+            const pidRaw = (document.getElementById("pick-patient-id")?.value || "").trim();
+            const appendCohort = Boolean(document.getElementById("pick-append-cohort")?.checked);
             const wMsg = document.getElementById("workspace-status-msg");
             btn.disabled = true;
             dMsg.style.color = "";
             wMsg.style.color = "";
-            dMsg.textContent = "Loading DICOM volume & RT overlays...";
-            wMsg.textContent = "Loading DICOM volume & RT overlays...";
+            dMsg.textContent = appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...";
+            wMsg.textContent = appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...";
             try {
               await postJson("/api/workspace/load-dicom", {
-                path: folder, ct_series: ctPicked, rtstruct_series: rtPicked, rtdose_series: dosePicked, seg_series: segPicked, case_id: cid, recursive,
+                path: folder,
+                ct_series: ctPicked,
+                rtstruct_series: rtPicked,
+                rtdose_series: dosePicked,
+                seg_series: segPicked,
+                case_id: cid,
+                patient_id: pidRaw || null,
+                append: appendCohort,
+                recursive,
               });
               await refreshSessionViews(cid);
-              const doneMsg = `Loaded DICOM study '${cid}' from ${folderBasename(folder)}.`;
+              const doneMsg = appendCohort
+                ? `Appended DICOM study '${cid}' from ${folderBasename(folder)} (${state.overview.n_cases} cases in cohort).`
+                : `Loaded DICOM study '${cid}' from ${folderBasename(folder)}.`;
               dMsg.textContent = doneMsg;
               wMsg.textContent = doneMsg;
               activateTab("viewer");
@@ -2252,6 +2290,43 @@
           const res = await postJson("/api/workspace/save-session", { path: p });
           msg.textContent = `Saved session to ${res.saved_path}.`;
         } catch (err) { msg.textContent = err.message; }
+      });
+
+      document.getElementById("btn-export-slicer").addEventListener("click", async () => {
+        const btn = document.getElementById("btn-export-slicer");
+        const cid = document.getElementById("viewer-case").value;
+        const outDir = document.getElementById("slicer-export-dir").value.trim();
+        const overwrite = Boolean(document.getElementById("slicer-export-overwrite").checked);
+        const msg = document.getElementById("slicer-export-msg");
+        msg.style.color = "";
+        if (!cid) {
+          msg.style.color = "var(--rose)";
+          msg.textContent = "No active case selected for export.";
+          return;
+        }
+        if (!outDir) {
+          msg.style.color = "var(--rose)";
+          msg.textContent = "Please enter or browse to an output directory.";
+          return;
+        }
+        btn.disabled = true;
+        msg.textContent = `Exporting 3D Slicer bundle for '${cid}'...`;
+        try {
+          const res = await postJson("/api/workspace/export-slicer", {
+            case_id: cid,
+            output_dir: outDir,
+            overwrite,
+          });
+          const names = Object.values(res.files || {});
+          msg.textContent = `Exported ${names.length} files for '${res.case_id}' (${res.modality}): ${names.join(", ")}.`;
+        } catch (err) {
+          msg.style.color = "var(--rose)";
+          msg.textContent = err.status === 422
+            ? `3D Slicer export unavailable (HTTP 422): ${err.message}`
+            : `Export error: ${err.message}`;
+        } finally {
+          btn.disabled = false;
+        }
       });
     }
 

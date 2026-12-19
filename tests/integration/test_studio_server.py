@@ -22,7 +22,12 @@ from pynumbra import (
     build_demo_session,
     create_studio_server,
 )
-from pynumbra.cli.main import _load_dicom_for_studio, _scan_dicom_for_studio, main
+from pynumbra.cli.main import (
+    _export_case_for_slicer_from_studio,
+    _load_dicom_for_studio,
+    _scan_dicom_for_studio,
+    main,
+)
 
 
 def _http_get(url: str) -> tuple[int, str, bytes]:
@@ -1957,3 +1962,280 @@ def test_studio_4d_channel_less_ablation_rejected_and_patient_clustering_preserv
     res_all_2 = ws_pat.evaluate_active_model()
     assert res_all_2["cohort"]["n_included_patients"] == 1
     assert res_all_2["cohort"]["overall"]["dice"]["ci_low"] is None
+
+
+def test_studio_multicase_dicom_append_clustering_and_roundtrip(tmp_path: Path) -> None:
+    """Appending heterogeneous CT+MR DICOM studies preserves DVH uniqueness & patient clustering."""
+    import pydicom
+    from pydicom.uid import UID, generate_uid
+
+    from fixtures.rt import (
+        build_synthetic_rtdose,
+        build_synthetic_rtstruct,
+        rect_contour_lps,
+        save_rt_dataset,
+    )
+    from pynumbra.errors import ContractViolationError, InputError
+    from pynumbra.imaging import (
+        SyntheticCTSpec,
+        load_ct_series,
+        write_synthetic_ct_series,
+    )
+
+    def _make_ct_case(folder: Path, shape: tuple[int, int, int], roi: str) -> None:
+        write_synthetic_ct_series(folder, spec=SyntheticCTSpec(shape=shape))
+        ct = load_ct_series(folder)
+        for_uid = ct.image.geometry.frame_of_reference_uid
+        assert for_uid is not None
+        polys = [
+            rect_contour_lps(ct.image.geometry, k, (2.5, 6.5), (2.5, 6.5)) for k in range(1, 3)
+        ]
+        save_rt_dataset(
+            build_synthetic_rtstruct([(1, roi, "OAR", polys)], frame_of_reference_uid=for_uid),
+            folder / "rtstruct.dcm",
+        )
+        save_rt_dataset(
+            build_synthetic_rtdose(
+                np.full(shape, 40.0, dtype=np.float64),
+                pixel_spacing=(ct.image.geometry.spacing[2], ct.image.geometry.spacing[1]),
+                slice_spacing=ct.image.geometry.spacing[0],
+                origin=(
+                    float(ct.image.geometry.origin[0]),
+                    float(ct.image.geometry.origin[1]),
+                    float(ct.image.geometry.origin[2]),
+                ),
+                frame_of_reference_uid=for_uid,
+            ),
+            folder / "rtdose.dcm",
+        )
+
+    ct_dir_1 = tmp_path / "ct_case_1"
+    _make_ct_case(ct_dir_1, (5, 12, 12), "SpinalCord")
+
+    ct_dir_2 = tmp_path / "ct_case_2"
+    _make_ct_case(ct_dir_2, (6, 12, 12), "SpinalCord")
+
+    mr_dir = tmp_path / "mr_case_1"
+    _make_ct_case(mr_dir, (4, 16, 14), "SpinalCord")
+    mr_uid = generate_uid(None)
+    for p in sorted(mr_dir.glob("*.dcm")):
+        if p.name in {"rtstruct.dcm", "rtdose.dcm"}:
+            continue
+        ds = pydicom.dcmread(p)
+        ds.Modality = "MR"
+        ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.4"
+        ds.file_meta.MediaStorageSOPClassUID = UID("1.2.840.10008.5.1.4.1.1.4")
+        ds.SeriesInstanceUID = mr_uid
+        if "RescaleSlope" in ds:
+            del ds.RescaleSlope
+        if "RescaleIntercept" in ds:
+            del ds.RescaleIntercept
+        ds.EchoTime = "10.0"
+        ds.RepetitionTime = "400.0"
+        ds.save_as(p, enforce_file_format=True)
+
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+        slicer_exporter=_export_case_for_slicer_from_studio,
+    )
+
+    # First load (replace)
+    ws.load_dicom_directory(
+        str(ct_dir_1),
+        case_id="CASE_CT_01",
+        patient_id="PAT_A",
+        recursive=False,
+        append=False,
+    )
+    assert ws.status_dict()["preset_key"] == "dicom_study"
+    assert list(ws.session.cases) == ["CASE_CT_01"]
+
+    # Duplicate case_id on append fails loudly
+    with pytest.raises(InputError, match="Duplicate case_id"):
+        ws.load_dicom_directory(str(ct_dir_2), case_id="CASE_CT_01", append=True, recursive=False)
+
+    # Invalid patient_id fails loudly
+    with pytest.raises(ContractViolationError, match="patient_id"):
+        ws.load_dicom_directory(
+            str(mr_dir),
+            case_id="CASE_MR_01",
+            patient_id="bad id with spaces",
+            append=True,
+            recursive=False,
+        )
+
+    # Append heterogeneous MR case with overlapping ROI name "SpinalCord"
+    ov = ws.load_dicom_directory(
+        str(mr_dir),
+        case_id="CASE_MR_01",
+        patient_id="PAT_B",
+        append=True,
+        recursive=False,
+    )
+    assert ov["n_cases"] == 2
+    assert set(ws.session.cases) == {"CASE_CT_01", "CASE_MR_01"}
+    assert ws.session.cases["CASE_CT_01"].image.geometry.shape == (5, 12, 12)
+    assert ws.session.cases["CASE_MR_01"].image.geometry.shape == (4, 16, 14)
+    assert ws.session.cases["CASE_CT_01"].modalities_present["ct"] is True
+    assert ws.session.cases["CASE_MR_01"].modalities_present["mr"] is True
+    assert set(ws.session.dvh_curves) == {"CASE_CT_01:SpinalCord", "CASE_MR_01:SpinalCord"}
+    assert len(ws.session.manifests) == 2
+    assert len(ws.session.case_manifests) == 2
+    assert ws.session.cohort is None
+    assert ws.session.executed_graph is None
+    assert ws.session.channel_diagnostics is None
+    assert ws.session.checkpoint_comparison is None
+    assert ws.status_dict()["preset_key"] == "dicom_study"
+
+    # Append second CT under PAT_A to verify patient-clustered cohort bootstrapping
+    ws.load_dicom_directory(
+        str(ct_dir_2),
+        case_id="CASE_CT_02",
+        patient_id="PAT_A",
+        append=True,
+        recursive=False,
+    )
+    assert len(ws.session.cases) == 3
+    assert set(ws.session.dvh_curves) == {
+        "CASE_CT_01:SpinalCord",
+        "CASE_MR_01:SpinalCord",
+        "CASE_CT_02:SpinalCord",
+    }
+
+    # Evaluate using hu_threshold_blackbox and confirm 3 cases -> 2 patient clusters
+    ws.run_model_on_case("hu_threshold_blackbox", case_id="CASE_CT_01")
+    eval_res = ws.evaluate_active_model()
+    assert eval_res["cohort"]["n_included_cases"] == 3
+    assert eval_res["cohort"]["n_included_patients"] == 2
+
+    # Save and reload heterogeneous session round-trip
+    saved_dir = tmp_path / "saved_hetero"
+    ws.session.save(saved_dir)
+    reloaded = StudioSession.load(saved_dir)
+    assert set(reloaded.cases) == {"CASE_CT_01", "CASE_MR_01", "CASE_CT_02"}
+    assert reloaded.cases["CASE_CT_01"].image.geometry.shape == (5, 12, 12)
+    assert reloaded.cases["CASE_MR_01"].image.geometry.shape == (4, 16, 14)
+    assert set(reloaded.analytics_payload()["dvh_curves"]) == {
+        "CASE_CT_01:SpinalCord",
+        "CASE_MR_01:SpinalCord",
+        "CASE_CT_02:SpinalCord",
+    }
+
+
+def test_studio_export_slicer_http_callback_and_privacy(tmp_path: Path) -> None:
+    """POST /api/workspace/export-slicer enforces 422 without callback and exports cleanly."""
+    pytest.importorskip("nibabel")
+    from pynumbra.imaging import load_nifti
+
+    # 1) Without slicer_exporter -> HTTP 422
+    ws_no_exp = StudioWorkspace(build_demo_session(), preset_key="rt_demo")
+    srv_no_exp = create_studio_server(ws_no_exp, host="127.0.0.1", port=0)
+    port_no = int(srv_no_exp.server_address[1])
+    t_no = threading.Thread(target=srv_no_exp.serve_forever, daemon=True)
+    t_no.start()
+    try:
+        st, _, raw = _http_get(f"http://127.0.0.1:{port_no}/api/workspace/status")
+        assert st == 200
+        assert json.loads(raw)["can_export_slicer"] is False
+
+        st_422, _, raw_422 = _http_post(
+            f"http://127.0.0.1:{port_no}/api/workspace/export-slicer",
+            {"case_id": "DEMO_01", "output_dir": str(tmp_path / "nope"), "overwrite": False},
+        )
+        assert st_422 == 422
+        assert "3D Slicer" in json.loads(raw_422)["error"]
+
+        st_400, _, _ = _http_post(
+            f"http://127.0.0.1:{port_no}/api/workspace/export-slicer",
+            {"case_id": "MISSING_CASE", "output_dir": str(tmp_path / "nope")},
+        )
+        assert st_400 == 400
+    finally:
+        srv_no_exp.shutdown()
+        srv_no_exp.server_close()
+        t_no.join(timeout=2)
+
+    # 2) With injected slicer_exporter -> HTTP 200 + anatomy, masks, dose, pred, error, manifest
+    ws_exp = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        slicer_exporter=_export_case_for_slicer_from_studio,
+    )
+    srv_exp = create_studio_server(ws_exp, host="127.0.0.1", port=0)
+    port_exp = int(srv_exp.server_address[1])
+    t_exp = threading.Thread(target=srv_exp.serve_forever, daemon=True)
+    t_exp.start()
+    try:
+        st, _, raw = _http_get(f"http://127.0.0.1:{port_exp}/api/workspace/status")
+        assert st == 200
+        assert json.loads(raw)["can_export_slicer"] is True
+
+        out_dir = tmp_path / "studio_slicer_out"
+        st_ok, _, raw_ok = _http_post(
+            f"http://127.0.0.1:{port_exp}/api/workspace/export-slicer",
+            {"case_id": "DEMO_01", "output_dir": str(out_dir), "overwrite": False},
+        )
+        assert st_ok == 200
+        resp_text = raw_ok.decode("utf-8")
+        assert str(tmp_path) not in resp_text
+        payload = json.loads(resp_text)
+        assert payload["case_id"] == "DEMO_01"
+        assert payload["has_dose"] is True
+        assert payload["has_prediction_mask"] is True
+        assert payload["has_error_map"] is True
+        assert "extra:prediction_mask" in payload["files"]
+        assert "extra:error_map" in payload["files"]
+        assert "manifest" in payload["files"]
+        assert all("/" not in n and "\\" not in n for n in payload["files"].values())
+
+        reloaded_pred = load_nifti(
+            out_dir / payload["files"]["extra:prediction_mask"], intensity_unit="mask"
+        )
+        assert reloaded_pred.geometry.shape == ws_exp.session.cases["DEMO_01"].image.geometry.shape
+        manifest_text = (out_dir / "case.manifest.json").read_text(encoding="utf-8")
+        assert str(tmp_path) not in manifest_text
+
+        # Existing output refused when overwrite=False
+        st_dup, _, _ = _http_post(
+            f"http://127.0.0.1:{port_exp}/api/workspace/export-slicer",
+            {"case_id": "DEMO_01", "output_dir": str(out_dir), "overwrite": False},
+        )
+        assert st_dup == 400
+
+        # Succeeds with overwrite=True
+        st_ow, _, _ = _http_post(
+            f"http://127.0.0.1:{port_exp}/api/workspace/export-slicer",
+            {"case_id": "DEMO_01", "output_dir": str(out_dir), "overwrite": True},
+        )
+        assert st_ow == 200
+    finally:
+        srv_exp.shutdown()
+        srv_exp.server_close()
+        t_exp.join(timeout=2)
+
+
+def test_studio_html_append_patient_id_and_slicer_export_controls() -> None:
+    """Studio UI exposes append, patient_id, and 3D Slicer bundle export controls."""
+    from importlib import resources
+
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
+    for token in (
+        'id="pick-append-cohort"',
+        'id="pick-patient-id"',
+        "Append to current cohort",
+        'id="slicer-export-dir"',
+        'id="slicer-export-overwrite"',
+        'id="btn-export-slicer"',
+        "Export 3D Slicer Bundle",
+        "/api/workspace/export-slicer",
+        "err.status === 422",
+        "append: appendCohort",
+    ):
+        assert token in html, f"Missing expected Studio UI control/wiring: {token!r}"

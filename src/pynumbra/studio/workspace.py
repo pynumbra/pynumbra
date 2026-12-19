@@ -68,6 +68,7 @@ from pynumbra.studio.session import (
 __all__ = [
     "DicomLoadFn",
     "DicomScanFn",
+    "SlicerExportFn",
     "StudioWorkspace",
     "build_brain_multimodal_session",
 ]
@@ -90,6 +91,21 @@ class DicomLoadFn(Protocol):
         /,
     ) -> StudioSession:
         """Load selected series from ``path`` into a :class:`StudioSession`."""
+        ...
+
+
+class SlicerExportFn(Protocol):
+    """Callback protocol for exporting a Studio case bundle as a 3D Slicer NIfTI bundle."""
+
+    def __call__(
+        self,
+        bundle: StudioCaseBundle,
+        output_dir: str,
+        *,
+        overwrite: bool = False,
+        case_manifest: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Export ``bundle`` into ``output_dir`` and return a sanitized summary mapping."""
         ...
 
 
@@ -920,6 +936,7 @@ class StudioWorkspace:
         preset_key: str = "custom",
         dicom_scanner: DicomScanFn | None = None,
         dicom_loader: DicomLoadFn | None = None,
+        slicer_exporter: SlicerExportFn | None = None,
         adapters: Mapping[str, ModelAdapter] | None = None,
         default_model_key: str | None = None,
         include_demo_adapters: bool = True,
@@ -929,6 +946,7 @@ class StudioWorkspace:
         self._preset_key = preset_key
         self._dicom_scanner = dicom_scanner
         self._dicom_loader = dicom_loader
+        self._slicer_exporter = slicer_exporter
         self._has_torch = importlib.util.find_spec("torch") is not None
         self._adapters: dict[str, ModelAdapter] = {}
         self._adapter_meta: dict[str, tuple[bool, str]] = {}
@@ -1100,6 +1118,7 @@ class StudioWorkspace:
                 ],
                 "can_scan_dicom": self._dicom_scanner is not None
                 and self._dicom_loader is not None,
+                "can_export_slicer": self._slicer_exporter is not None,
                 "has_torch": self._has_torch,
                 "local_data_hints": data_hints,
             }
@@ -1143,14 +1162,49 @@ class StudioWorkspace:
         seg_series: str | None = None,
         case_id: str = "DICOM_CASE_01",
         recursive: bool = True,
+        append: bool = False,
+        patient_id: str | None = None,
     ) -> dict[str, Any]:
-        """Load selected DICOM series (CT/MR/PT + optional RTSTRUCT/RTDOSE/SEG) into Studio."""
+        """Load selected DICOM series (CT/MR/PT + optional RTSTRUCT/RTDOSE/SEG) into Studio.
+
+        Parameters
+        ----------
+        path : str
+            Directory containing DICOM files.
+        ct_series, rtstruct_series, rtdose_series, seg_series : str | None, optional
+            Optional series keys or UIDs (pass ``"none"`` to skip RT/SEG series).
+        case_id : str, optional
+            Pseudonymous case identifier validated against PyNumbra's ID pattern.
+        recursive : bool, optional
+            Whether to scan subdirectories recursively. Defaults to ``True``.
+        append : bool, optional
+            When ``True``, merge the loaded case into the active session cohort
+            (disambiguating DVH curve keys as ``"<case_id>:<roi>"`` and clearing
+            stale cohort/single-case analysis sections) rather than replacing it.
+            Duplicate ``case_id`` values fail loudly with :class:`InputError`.
+        patient_id : str | None, optional
+            Optional pseudonymous patient cluster identifier stored for subsequent
+            patient-clustered bootstrapping in :meth:`evaluate_active_model`.
+            Defaults to ``case_id`` when omitted or empty.
+        """
         if self._dicom_loader is None:
             raise CapabilityError(
                 "dicom_loader",
                 "studio_workspace",
                 "Local DICOM loading unavailable unless Studio runs via `pynumbra studio`.",
             )
+        validate_identifier("case_id", case_id)
+        resolved_pid: str | None = None
+        if patient_id is not None:
+            stripped_pid = patient_id.strip()
+            if stripped_pid:
+                resolved_pid = validate_identifier("patient_id", stripped_pid)
+        if append:
+            with self._lock:
+                if case_id in self._session.cases:
+                    raise InputError(
+                        f"Duplicate case_id {case_id!r} already exists in the current cohort."
+                    )
         if seg_series is None:
             new_sess = self._dicom_loader(
                 path, ct_series, rtstruct_series, rtdose_series, case_id, recursive
@@ -1160,10 +1214,118 @@ class StudioWorkspace:
                 path, ct_series, rtstruct_series, rtdose_series, case_id, recursive, seg_series
             )
         with self._lock:
-            self._session = new_sess
+            if not append:
+                self._session = new_sess
+                self._preset_key = "dicom_study"
+                self._sync_patient_ids(self._session, reset=True)
+                for new_cid in new_sess.cases:
+                    self._patient_ids_by_case[new_cid] = (
+                        resolved_pid if resolved_pid is not None else new_cid
+                    )
+                return self._session.overview_dict()
+
+            existing = self._session
+            for new_cid in new_sess.cases:
+                if new_cid in existing.cases:
+                    raise InputError(
+                        f"Duplicate case_id {new_cid!r} already exists in the current cohort."
+                    )
+
+            merged_cases = {**existing.cases, **new_sess.cases}
+            merged_dvhs: dict[str, Any] = {}
+            if len(existing.cases) == 1:
+                only_existing_cid = next(iter(existing.cases))
+                for roi, dvh in existing.dvh_curves.items():
+                    key = roi if ":" in roi else f"{only_existing_cid}:{roi}"
+                    merged_dvhs[key] = dvh
+            else:
+                merged_dvhs.update(existing.dvh_curves)
+
+            if len(new_sess.cases) == 1:
+                only_new_cid = next(iter(new_sess.cases))
+                for roi, dvh in new_sess.dvh_curves.items():
+                    key = roi if roi.startswith(f"{only_new_cid}:") else f"{only_new_cid}:{roi}"
+                    merged_dvhs[key] = dvh
+            else:
+                for roi, dvh in new_sess.dvh_curves.items():
+                    key = roi if roi not in merged_dvhs else f"{case_id}:{roi}"
+                    merged_dvhs[key] = dvh
+
+            merged_manifests = (*existing.manifests, *new_sess.manifests)
+            merged_case_manifests = (*existing.case_manifests, *new_sess.case_manifests)
+            self._sync_patient_ids(existing, reset=False)
+            for new_cid in new_sess.cases:
+                self._patient_ids_by_case[new_cid] = (
+                    resolved_pid if resolved_pid is not None else new_cid
+                )
+
+            self._session = StudioSession(
+                title=f"PyNumbra Studio — DICOM Cohort ({len(merged_cases)} cases)",
+                cases=merged_cases,
+                cohort=None,
+                model_spec=None,
+                executed_graph=None,
+                channel_diagnostics=None,
+                channel_ablation=None,
+                checkpoint_comparison=None,
+                manifests=merged_manifests,
+                calibration=None,
+                risk_coverage=None,
+                dvh_curves=merged_dvhs,
+                dose_evaluation=None,
+                classification=None,
+                survival=None,
+                external_validation=None,
+                occlusion_result=None,
+                attribution_result=None,
+                modality_ablation=None,
+                failure_discovery=None,
+                representation_points=(),
+                extraction_audit=None,
+                case_manifests=merged_case_manifests,
+            )
             self._preset_key = "dicom_study"
-            self._sync_patient_ids(self._session, reset=True)
             return self._session.overview_dict()
+
+    def export_case_for_slicer(
+        self,
+        case_id: str,
+        output_dir: str,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Export a single case from the active session as a 3D Slicer NIfTI-1 bundle.
+
+        Delegates NIfTI serialization to the injected ``slicer_exporter`` callback so
+        ``pynumbra.studio`` remains completely free of ``imaging/`` and ``pydicom`` imports.
+        """
+        if type(case_id) is not str or not case_id.strip():
+            raise InputError("case_id must be a non-empty string.")
+        if type(output_dir) is not str or not output_dir.strip():
+            raise InputError("output_dir must be a non-empty string.")
+        with self._lock:
+            if case_id not in self._session.cases:
+                raise InputError(f"Unknown case_id {case_id!r}.")
+            bundle = self._session.cases[case_id]
+            case_manifest_dict: Mapping[str, Any] | None = None
+            for cm in self._session.case_manifests:
+                if cm.case is not None and cm.case.case_id == case_id:
+                    case_manifest_dict = cm.to_dict()
+                    break
+            exporter = self._slicer_exporter
+        if exporter is None:
+            raise CapabilityError(
+                "slicer_exporter",
+                "studio_workspace",
+                "3D Slicer NIfTI export unavailable unless Studio runs via `pynumbra studio` "
+                "with the optional 'nifti' extra.",
+            )
+        return exporter(
+            bundle,
+            output_dir.strip(),
+            overwrite=bool(overwrite),
+            case_manifest=case_manifest_dict,
+        )
 
     def load_session_directory(self, path: str) -> dict[str, Any]:
         """Load a previously exported ``StudioSession`` directory."""

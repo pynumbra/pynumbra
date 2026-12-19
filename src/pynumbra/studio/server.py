@@ -273,6 +273,12 @@ def create_studio_server(
                     seg_s: str | None = seg_raw
                     cid = str(body.get("case_id", "DICOM_CASE_01"))
                     rec = bool(body.get("recursive", True))
+                    append_raw = body.get("append", False)
+                    if not isinstance(append_raw, bool):
+                        raise InputError("Field 'append' must be a boolean.")
+                    pid_raw = body.get("patient_id")
+                    if pid_raw is not None and not isinstance(pid_raw, str):
+                        raise InputError("Field 'patient_id' must be a string or null.")
                     self._send_json(
                         HTTPStatus.OK,
                         workspace.load_dicom_directory(
@@ -283,6 +289,25 @@ def create_studio_server(
                             seg_series=seg_s,
                             case_id=cid,
                             recursive=rec,
+                            append=append_raw,
+                            patient_id=pid_raw,
+                        ),
+                    )
+                    return
+                if path == "/api/workspace/export-slicer":
+                    raw_cid = body.get("case_id")
+                    if not isinstance(raw_cid, str) or not raw_cid.strip():
+                        raise InputError("Field 'case_id' must be a non-empty string.")
+                    raw_out = body.get("output_dir")
+                    if not isinstance(raw_out, str) or not raw_out.strip():
+                        raise InputError("Field 'output_dir' must be a non-empty string.")
+                    ow_raw = body.get("overwrite", False)
+                    if not isinstance(ow_raw, bool):
+                        raise InputError("Field 'overwrite' must be a boolean.")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.export_case_for_slicer(
+                            raw_cid.strip(), raw_out.strip(), overwrite=ow_raw
                         ),
                     )
                     return
