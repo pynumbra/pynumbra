@@ -62,6 +62,11 @@ DicomLoadFn = Callable[
 ]
 
 _MAX_LIVE_VOXELS = 24 * 96 * 96
+_DEMO_ADAPTER_WEIGHTS_STATUS: dict[str, str] = {
+    "hu_threshold_blackbox": "rule_based_demo",
+    "pytorch_3d_cnn": "synthetic_untrained",
+    "multimodal_fusion": "synthetic_untrained",
+}
 
 
 def _downsample_map_2d(arr2d: np.ndarray, *, max_dim: int = 64) -> list[list[float]]:
@@ -818,6 +823,8 @@ class StudioWorkspace:
                         "name": adp.spec.name,
                         "framework": adp.spec.framework,
                         "capabilities": sorted(c.value for c in adp.capabilities()),
+                        "is_demo_adapter": k in _DEMO_ADAPTER_WEIGHTS_STATUS,
+                        "weights_status": _DEMO_ADAPTER_WEIGHTS_STATUS.get(k, "external_unknown"),
                     }
                     for k, adp in sorted(self._adapters.items())
                 ],
@@ -1338,7 +1345,23 @@ class StudioWorkspace:
         radius: int = 3,
         fill_value: float = -1000.0,
     ) -> dict[str, Any]:
-        """Run a localized 3D spherical input occlusion intervention and return slice deltas."""
+        """Run a localized 3D spherical input occlusion intervention and return slice deltas.
+
+        Parameters
+        ----------
+        case_id : str
+            Identifier of the loaded Studio case.
+        s, r, c : int
+            Occlusion sphere center in ``(slice, row, column)`` voxel indices. When
+            ``was_cropped=True`` (volumes exceeding the live CPU voxel budget), these
+            coordinates refer to cropped model-input coordinates and are clamped to
+            ``[0, crop_shape[i] - 1]``.
+        radius : int, optional
+            Sphere radius in voxels (must lie in ``[1, 24]``), by default ``3``.
+        fill_value : float, optional
+            Replacement intensity inside the sphere in the active image's intensity units
+            (default ``-1000.0``, e.g., air in HU).
+        """
         with self._lock:
             if case_id not in self._session.cases:
                 raise InputError(f"Unknown case_id {case_id!r}.")
@@ -1346,14 +1369,12 @@ class StudioWorkspace:
                 raise ContractViolationError(f"Occlusion radius must be in [1, 24], got {radius}.")
             bundle = self._session.cases[case_id]
             adapter = self.active_adapter
-            model_in, geom, _ref, _, was_cropped, crop_shape = self._model_input_for_case(
+            model_in, geom, _ref, _, _was_cropped, crop_shape = self._model_input_for_case(
                 bundle, adapter
             )
             ks = min(crop_shape[0] - 1, max(0, s))
             kr = min(crop_shape[1] - 1, max(0, r))
             kc = min(crop_shape[2] - 1, max(0, c))
-            if was_cropped:
-                ks, kr, kc = crop_shape[0] // 2, crop_shape[1] // 2, crop_shape[2] // 2
 
             zz, yy, xx = np.meshgrid(
                 np.arange(crop_shape[0], dtype=np.float32),

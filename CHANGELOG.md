@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Hardened **PyNumbra Studio** against contract, security, occlusion-probe, scientific-honesty, and UI defects:
+  - Fixed Neural Explorer capability pill check (`input_gradients` → `gradients`) to match `ModelCapability.GRADIENTS.value` (`"gradients"`).
+  - Labeled Cohort & Triage modality pills explicitly as `<modality>: PRESENT` / `<modality>: MISSING` to match Tab 6's unambiguous semantics.
+  - Hardened `StudioSession.load` to validate `array_file` as a non-empty relative path contained inside `base_dir` (blocking `..` traversal, absolute paths, symlink escapes, null bytes, and non-file targets with explicit `InputError` / `ContractViolationError`) and pass `allow_pickle=False` to `np.load`.
+  - Fixed `StudioWorkspace.explorer_occlude_region` so caller-supplied crop-space `(s, r, c)` coordinates are respected (clamped to `[0, crop_shape[i] - 1]`) rather than silently overwritten to crop center when `was_cropped=True`, and documented crop-space coordinates in the docstring.
+  - Added `is_demo_adapter` and `weights_status` metadata (`"rule_based_demo"` / `"synthetic_untrained"`) to `StudioWorkspace.status_dict()` `available_models` entries, displayed demo badges in Tab 1, and added a warning banner in Tab 3 when a built-in demo adapter runs on a non-synthetic session.
+  - Polished Studio UI fidelity: replaced literal backticks around `session.json` with `<code>session.json</code>`, displayed folder basenames instead of absolute host paths in DICOM scan/load status messages, widened `#occ-fill` so `-1000` is unclipped, formatted integer-valued Tab 4 metrics without trailing `.000`, added explicit empty-state messages for Tab 5 analytics/validation cards, and enabled wrapping on `#manifest-body` for long SHA-256 digests.
+
 ### Added
 
 - Implemented general-purpose multi-modality, radiobiology, and clinical QA extensions (ADR-0021, `docs/methods/radiobiology-multimodality-and-clinical-qa.md`):

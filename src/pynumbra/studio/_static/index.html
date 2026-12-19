@@ -113,6 +113,7 @@
     .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 14px; }
     .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
+    .grid-2 > *, .grid-3 > *, .grid-4 > * { min-width: 0; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -222,6 +223,11 @@
       overflow-x: auto;
       font-size: 11.5px;
       margin: 0;
+    }
+    #manifest-body {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-all;
     }
     .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-right: 4px; }
     .pill-ok { color: #10b981; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.35); }
@@ -340,7 +346,7 @@
             <button id="btn-run-model" class="btn btn-primary" type="button">Run Model &amp; Open Neural Explorer</button>
           </div>
           <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;">
-          <h4>Load or Save Offline Session Bundle (`session.json`)</h4>
+          <h4>Load or Save Offline Session Bundle (<code>session.json</code>)</h4>
           <div class="controls">
             <input type="text" id="session-dir-input" placeholder="/tmp/pynumbra_studio_session" style="flex:1;min-width:180px;" />
             <button id="btn-browse-session" class="btn" type="button">Browse...</button>
@@ -452,6 +458,7 @@
             <button id="btn-copy-mermaid" class="btn btn-sm">Copy Mermaid</button>
           </div>
         </div>
+        <div id="exp-demo-warning" class="banner" style="display:none;"></div>
         <div id="exp-mm-controls" class="card-muted" style="display:none;margin-bottom:12px;"></div>
         <h4>Architecture Flow &amp; Live Executed Layers (Click a layer block to inspect feature maps)</h4>
         <div id="exp-arch-svg" class="svg-wrap"></div>
@@ -464,7 +471,7 @@
           <h3>1. Input &amp; Spatial Occlusion</h3>
           <div class="controls">
             <label>Radius: <input type="range" id="occ-radius" min="1" max="10" value="3" style="width:80px;" /> <span id="occ-rad-lbl" class="mono">3</span></label>
-            <label>Fill: <input type="number" id="occ-fill" value="-1000" style="width:68px;" /></label>
+            <label>Fill: <input type="number" id="occ-fill" value="-1000" style="width:92px;min-width:88px;" /></label>
             <button id="btn-run-occ" class="btn btn-primary btn-sm">Run Occlusion</button>
             <button id="btn-reset-exp" class="btn btn-sm">Reset</button>
           </div>
@@ -706,6 +713,11 @@
 
     function fmt(v, d = 3) {
       return typeof v === "number" && Number.isFinite(v) ? v.toFixed(d) : "-";
+    }
+
+    function folderBasename(p) {
+      const parts = String(p ?? "").split(/[/\\]+/).filter(Boolean);
+      return parts.length ? parts[parts.length - 1] : String(p ?? "");
     }
 
     function activateTab(tabName) {
@@ -1365,9 +1377,26 @@
     function renderExplorerArchSvg(exp) {
       const capDiv = document.getElementById("exp-cap-pills");
       const caps = new Set(exp.model_spec?.capabilities || []);
-      capDiv.innerHTML = ["predict", "activations", "input_gradients"].map(c =>
+      capDiv.innerHTML = ["predict", "activations", "gradients"].map(c =>
         `<span class="pill ${caps.has(c) ? "pill-ok" : "pill-off"}">${c}:${caps.has(c) ? "YES" : "NO"}</span>`
       ).join("");
+
+      const warnDiv = document.getElementById("exp-demo-warning");
+      const presetKey = state.wsStatus?.preset_key;
+      const isNonSynthetic = Boolean(presetKey && presetKey !== "rt_demo" && presetKey !== "brain_rn_multimodal");
+      const modelMeta = (state.wsStatus?.available_models || []).find(m => m.key === exp.model_key);
+      if (warnDiv) {
+        if (modelMeta?.is_demo_adapter && isNonSynthetic) {
+          warnDiv.style.display = "block";
+          warnDiv.innerHTML =
+            `<strong>Untrained / Synthetic Demo Adapter Warning:</strong> <code>${esc(modelMeta.name)}</code> ` +
+            `(<code>${esc(modelMeta.weights_status || "untrained")}</code>) is a built-in demo adapter without trained clinical weights. ` +
+            `Running it on non-synthetic session <code>${esc(presetKey)}</code> demonstrates software wiring and interpretability mechanics only — outputs have no clinical validity.`;
+        } else {
+          warnDiv.style.display = "none";
+          warnDiv.innerHTML = "";
+        }
+      }
 
       const graph = exp.executed_graph;
       if (!graph) {
@@ -1532,7 +1561,7 @@
       document.getElementById("exp-case").value = exp.case_id;
       document.getElementById("exp-model").value = exp.model_key;
       document.getElementById("exp-crop-note").textContent = exp.was_cropped
-        ? `Centered patch ${exp.crop_shape.join("x")} (responsive CPU introspection)`
+        ? `Centered patch ${exp.crop_shape.join("x")} (crop-space s,r,c; responsive CPU introspection)`
         : `Full volume ${exp.crop_shape.join("x")}`;
       state.occCenter = { s: exp.slice_index, r: Math.floor(exp.input_slice.length / 2), c: Math.floor(exp.input_slice[0].length / 2) };
 
@@ -1657,8 +1686,8 @@
       const tbody = document.getElementById("case-table");
       tbody.innerHTML = "";
       for (const c of rows) {
-        const mStr = Object.entries(c.metrics || {}).map(([k, v]) => `${k}=${v == null ? "NA" : v.toFixed(3)}`).join(", ");
-        const mods = Object.entries(c.modalities_present || {}).map(([k, ok]) => `<span class="pill ${ok ? "pill-ok" : "pill-warn-sm"}">${esc(k)}</span>`).join("");
+        const mStr = Object.entries(c.metrics || {}).map(([k, v]) => `${k}=${v == null ? "NA" : (typeof v === "number" && Number.isFinite(v) ? (Number.isInteger(v) ? String(v) : v.toFixed(3)) : String(v))}`).join(", ");
+        const mods = Object.entries(c.modalities_present || {}).map(([k, ok]) => `<span class="pill ${ok ? "pill-ok" : "pill-warn-sm"}">${esc(k)}: ${ok ? "PRESENT" : "MISSING"}</span>`).join("");
         const tr = document.createElement("tr");
         tr.innerHTML = `<td><strong>${esc(c.case_id)}</strong></td><td>${esc(c.subgroup || "-")}</td><td class="mono">${c.shape.join("x")}</td><td class="mono">${c.spacing_mm.map(x => x.toFixed(1)).join(", ")}</td><td>${mods || "-"}</td><td class="mono">${esc(mStr)}</td><td class="muted">${esc(c.notes || "")}</td><td><button class="btn btn-sm btn-mpr">MPR</button> <button class="btn btn-sm btn-exp">Neural</button></td>`;
         tr.querySelector(".btn-mpr").addEventListener("click", async () => { await selectCase(c.case_id); activateTab("viewer"); });
@@ -1685,9 +1714,9 @@
     }
 
     function renderAnalytics(an) {
-      document.getElementById("cal-svg").innerHTML = "";
+      document.getElementById("cal-svg").innerHTML = "<p class='muted'>No calibration reliability data in session.</p>";
       document.getElementById("cal-stats").textContent = "";
-      document.getElementById("rc-svg").innerHTML = "";
+      document.getElementById("rc-svg").innerHTML = "<p class='muted'>No risk-coverage curve in session.</p>";
       document.getElementById("rc-stats").textContent = "";
       document.getElementById("dvh-svg").innerHTML = "<p class='muted'>No DVH curves in session.</p>";
       document.getElementById("dvh-table").innerHTML = "";
@@ -1752,8 +1781,10 @@
         const rows = Object.entries(ex.comparisons || {}).map(([site, mp]) => `${site}: dice_delta=${fmt(mp.dice?.delta_mean, 3)}`).join("; ");
         blocks.push(`<div class="card-muted"><strong>External Validation vs ${esc(ex.reference_site_name)}</strong><div class="mono muted">${esc(rows)}</div></div>`);
       }
-      document.getElementById("dose-eval-body").innerHTML = rHtml;
-      document.getElementById("cls-surv-ext-body").innerHTML = blocks.join("");
+      document.getElementById("dose-eval-body").innerHTML = rHtml || "<p class='muted'>No dose prediction evaluation in session.</p>";
+      document.getElementById("cls-surv-ext-body").innerHTML = blocks.length
+        ? blocks.join("")
+        : "<p class='muted'>No classification, survival, or external validation results in session.</p>";
     }
 
     function renderDiscoveryAndNlp(disc, nlp, modAbl) {
@@ -1859,14 +1890,27 @@
         });
       });
 
+      const isNonSyntheticSession = Boolean(
+        ws.preset_key && ws.preset_key !== "rt_demo" && ws.preset_key !== "brain_rn_multimodal"
+      );
       const mList = document.getElementById("model-selector-list");
-      mList.innerHTML = ws.available_models.map(m =>
-        `<label style="display:block;margin-bottom:6px;cursor:pointer;">
+      mList.innerHTML = ws.available_models.map(m => {
+        const statusBadge = m.is_demo_adapter
+          ? `<span class="pill pill-warn-sm">DEMO: ${esc(m.weights_status || "untrained")}</span>`
+          : "";
+        return `<label style="display:block;margin-bottom:6px;cursor:pointer;">
           <input type="radio" name="ws-model-radio" value="${esc(m.key)}" ${ws.active_model_key === m.key ? "checked" : ""}/>
           <strong>${esc(m.name)}</strong> <span class="muted">(${esc(m.framework)})</span>
+          ${statusBadge}
           <span style="margin-left:6px;">${m.capabilities.map(c => `<span class="pill pill-ok">${esc(c)}</span>`).join("")}</span>
-        </label>`
-      ).join("");
+        </label>`;
+      }).join("");
+      const activeModel = ws.available_models.find(m => m.key === ws.active_model_key);
+      if (activeModel?.is_demo_adapter && isNonSyntheticSession) {
+        mList.innerHTML += `<div class="banner" style="margin-top:8px;margin-bottom:0;"><strong>Demo Adapter Notice:</strong> Built-in adapters use rule-based or synthetic untrained weights (<code>${esc(activeModel.weights_status || "untrained")}</code>). Outputs on non-synthetic session <code>${esc(ws.preset_key)}</code> are for software verification only — not clinically validated.</div>`;
+      } else if (ws.available_models.some(m => m.is_demo_adapter)) {
+        mList.innerHTML += `<p class="muted" style="margin-top:6px;margin-bottom:0;">Built-in demo adapters use rule-based or synthetic untrained weights (not clinically validated).</p>`;
+      }
 
       const expMod = document.getElementById("exp-model");
       expMod.innerHTML = ws.available_models.map(m => `<option value="${esc(m.key)}">${esc(m.name)}</option>`).join("");
@@ -1990,11 +2034,12 @@
         box.innerHTML = "<p class='muted'>Scanning DICOM headers...</p>";
         try {
           const res = await postJson("/api/workspace/scan-dicom", { path: folder, recursive });
-          dMsg.textContent = `Scanned ${res.series.length} series in ${res.directory}.`;
+          const dirLabel = folderBasename(res.directory);
+          dMsg.textContent = `Scanned ${res.series.length} series in ${dirLabel}.`;
           const vols = res.series.filter(s => ["CT", "MR", "PT"].includes(s.modality));
           const rts = res.series.filter(s => s.modality === "RTSTRUCT");
           const doses = res.series.filter(s => s.modality === "RTDOSE");
-          let html = `<p class="muted">Found <strong>${res.series.length}</strong> series in <code>${esc(res.directory)}</code></p>`;
+          let html = `<p class="muted">Found <strong>${res.series.length}</strong> series in <code>${esc(dirLabel)}</code></p>`;
           html += `<table><thead><tr><th>Select</th><th>Key</th><th>Mod</th><th>Instances</th><th>Shape</th></tr></thead><tbody>`;
           res.series.forEach(s => {
             const checked = vols[0]?.series_key === s.series_key ? "checked" : "";
@@ -2025,7 +2070,7 @@
                 path: folder, ct_series: ctPicked, rtstruct_series: rtPicked, rtdose_series: dosePicked, case_id: cid, recursive,
               });
               await refreshSessionViews(cid);
-              const doneMsg = `Loaded DICOM study '${cid}' from ${folder}.`;
+              const doneMsg = `Loaded DICOM study '${cid}' from ${folderBasename(folder)}.`;
               dMsg.textContent = doneMsg;
               wMsg.textContent = doneMsg;
               activateTab("viewer");

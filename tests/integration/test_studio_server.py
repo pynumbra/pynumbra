@@ -607,7 +607,15 @@ def test_studio_workspace_error_paths_and_crop_handling() -> None:
             {"case_id": "BIG_01", "s": 5, "r": 5, "c": 5, "radius": 3, "fill_value": -1000.0},
         )
         assert code == 200
-        assert json.loads(raw.decode("utf-8"))["center"] == [8, 32, 32]
+        assert json.loads(raw.decode("utf-8"))["center"] == [5, 5, 5]
+
+        # Out-of-bounds crop-space coordinates clamp cleanly to [0, crop_shape[i] - 1]
+        code, _, raw = _http_post(
+            f"{base}/api/explorer/occlude",
+            {"case_id": "BIG_01", "s": 99, "r": 200, "c": -5, "radius": 3, "fill_value": -1000.0},
+        )
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["center"] == [15, 63, 0]
     finally:
         server.shutdown()
         server.server_close()
@@ -738,3 +746,185 @@ def test_studio_loads_mr_study_and_omits_mismatched_for_rtdose(tmp_path: Path) -
     rt_ds.save_as(rt_only / "rtstruct.dcm", enforce_file_format=True)
     with pytest.raises(UnsupportedInputError, match="CT, MR, or PT"):
         _assemble_dicom_studio_session(rt_only)
+
+
+def test_studio_html_contract_and_ui_hardening() -> None:
+    """Rendered Studio HTML satisfies contract, honesty, empty-state, and privacy UI checks."""
+    session = build_demo_session()
+    server = create_studio_server(session, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        code, ctype, raw = _http_get(f"{base}/")
+        assert code == 200
+        assert "text/html" in ctype
+        html = raw.decode("utf-8")
+
+        # CA-001: matches ModelCapability.GRADIENTS.value ('gradients')
+        assert '["predict", "activations", "gradients"]' in html
+        assert "input_gradients" not in html
+
+        # CA-002: explicit PRESENT / MISSING modality pill labels in Cohort & Triage
+        assert '${esc(k)}: ${ok ? "PRESENT" : "MISSING"}' in html
+
+        # Tab 1: proper HTML code tag instead of literal markdown backticks
+        assert "<code>session.json</code>" in html
+        assert "(`session.json`)" not in html
+
+        # Tab 1: DICOM scan/load status messages emit folder basename rather than raw host path
+        assert "function folderBasename(" in html
+        assert "folderBasename(res.directory)" in html
+        assert "folderBasename(folder)" in html
+        assert "in ${res.directory}." not in html
+        assert "from ${folder}." not in html
+
+        # Tab 3: #occ-fill widened to avoid clipping '-1000'
+        assert 'id="occ-fill" value="-1000" style="width:92px;min-width:88px;"' in html
+
+        # Tab 4: integer-valued metrics formatted without trailing '.000'
+        assert "Number.isInteger(v) ? String(v) : v.toFixed(3)" in html
+
+        # Tab 5: explicit empty states for analytics and validation cards
+        assert "No calibration reliability data in session." in html
+        assert "No risk-coverage curve in session." in html
+        assert "No DVH curves in session." in html
+        assert "No dose prediction evaluation in session." in html
+        assert "No classification, survival, or external validation results in session." in html
+
+        # Tab 7: #manifest-body wraps long SHA-256 hex digests
+        assert "#manifest-body" in html
+        assert "overflow-wrap: anywhere;" in html
+        assert "white-space: pre-wrap;" in html
+
+        # CA-005 UI guardrail: demo-adapter badge & Tab 3 warning banner wired to backend metadata
+        assert 'id="exp-demo-warning"' in html
+        assert "m.is_demo_adapter" in html
+        assert "modelMeta?.is_demo_adapter && isNonSynthetic" in html
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_studio_session_load_rejects_path_traversal_and_unsafe_paths(tmp_path: Path) -> None:
+    """StudioSession.load blocks '..', absolute, symlink-escape, directory, and invalid paths."""
+    from pynumbra.errors import ContractViolationError, InputError
+
+    session = build_demo_session()
+    valid_dir = tmp_path / "valid_session"
+    session_path = session.save(valid_dir)
+
+    # Valid bundle round-trips with allow_pickle=False
+    reloaded = StudioSession.load(valid_dir)
+    assert reloaded.overview_dict()["n_cases"] == session.overview_dict()["n_cases"]
+
+    outside_npz = tmp_path / "outside.npz"
+    np.savez_compressed(outside_npz, image=np.zeros((2, 2, 2), dtype=np.float32))
+
+    # Symlink placed inside session dir pointing outside base_dir
+    symlink_path = valid_dir / "cases" / "escape_link.npz"
+    symlink_path.symlink_to(outside_npz)
+
+    subdir_target = valid_dir / "cases" / "not_a_file"
+    subdir_target.mkdir()
+
+    base_payload = json.loads(session_path.read_text(encoding="utf-8"))
+
+    def _write_tampered(array_file_value: Any, *, omit: bool = False) -> Path:
+        tampered = json.loads(json.dumps(base_payload))
+        if omit:
+            tampered["cases"][0].pop("array_file", None)
+        else:
+            tampered["cases"][0]["array_file"] = array_file_value
+        t_path = valid_dir / "tampered.json"
+        t_path.write_text(json.dumps(tampered), encoding="utf-8")
+        return t_path
+
+    # Traversal, absolute, symlink escape, missing file, directory target -> InputError
+    for bad_path in (
+        "../outside.npz",
+        "cases/../../outside.npz",
+        str(outside_npz.resolve()),
+        "cases/escape_link.npz",
+        "cases/does_not_exist.npz",
+        "cases/not_a_file",
+    ):
+        t_file = _write_tampered(bad_path)
+        with pytest.raises(InputError):
+            StudioSession.load(t_file)
+
+    # Missing, empty, whitespace, null-byte, or non-string -> ContractViolationError
+    for invalid_value, omit in (
+        (None, True),
+        ("", False),
+        ("   ", False),
+        ("cases/a\x00.npz", False),
+        (123, False),
+    ):
+        t_file = _write_tampered(invalid_value, omit=omit)
+        with pytest.raises(ContractViolationError):
+            StudioSession.load(t_file)
+
+
+def test_studio_workspace_status_reports_demo_adapter_metadata() -> None:
+    """status_dict labels built-in adapters as demo with explicit weights_status metadata."""
+    ws = StudioWorkspace(build_demo_session(), preset_key="rt_demo")
+    status = ws.status_dict()
+    by_key = {m["key"]: m for m in status["available_models"]}
+    assert "hu_threshold_blackbox" in by_key
+    assert by_key["hu_threshold_blackbox"]["is_demo_adapter"] is True
+    assert by_key["hu_threshold_blackbox"]["weights_status"] == "rule_based_demo"
+
+    if status["has_torch"]:
+        for key in ("pytorch_3d_cnn", "multimodal_fusion"):
+            assert by_key[key]["is_demo_adapter"] is True
+            assert by_key[key]["weights_status"] == "synthetic_untrained"
+
+
+def test_studio_exports_emit_no_host_paths_or_dicom_uids(tmp_path: Path) -> None:
+    """full_export_dict, RunManifest, and CaseManifest payloads omit host paths and DICOM UIDs."""
+    import pydicom
+    from pydicom.uid import generate_uid
+
+    from pynumbra.cli.main import _assemble_dicom_studio_session
+    from pynumbra.imaging import SyntheticCTSpec, write_synthetic_ct_series
+
+    ct_dir = tmp_path / "private_patient_dir"
+    write_synthetic_ct_series(ct_dir, spec=SyntheticCTSpec(shape=(4, 16, 16)))
+
+    # Inject synthetic sensitive-looking identifiers that must never leak into exported JSON
+    study_uid = str(generate_uid(None))
+    series_uid = str(generate_uid(None))
+    for_uid = str(generate_uid(None))
+    for dcm_path in sorted(ct_dir.glob("*.dcm")):
+        ds = pydicom.dcmread(dcm_path)
+        ds.PatientName = "DOE^SYNTHETIC_SECRET"
+        ds.PatientID = "SYNTH_MRN_998877"
+        ds.StudyInstanceUID = study_uid
+        ds.SeriesInstanceUID = series_uid
+        ds.FrameOfReferenceUID = for_uid
+        ds.InstitutionName = "EXAMPLE_PRIVATE_HOSPITAL"
+        ds.save_as(dcm_path, enforce_file_format=True)
+
+    sess = _assemble_dicom_studio_session(ct_dir, case_id="PRIV_CHECK_01")
+    serialized_blobs = [
+        json.dumps(sess.full_export_dict(), sort_keys=True),
+        json.dumps(sess.manifests_payload(), sort_keys=True),
+        json.dumps(sess.case_manifests_payload(), sort_keys=True),
+    ]
+    forbidden_tokens = (
+        str(tmp_path),
+        str(ct_dir),
+        "private_patient_dir",
+        study_uid,
+        series_uid,
+        for_uid,
+        "DOE^SYNTHETIC_SECRET",
+        "SYNTH_MRN_998877",
+        "EXAMPLE_PRIVATE_HOSPITAL",
+    )
+    for blob in serialized_blobs:
+        for token in forbidden_tokens:
+            assert token not in blob, f"Exported Studio payload leaked forbidden token: {token!r}"

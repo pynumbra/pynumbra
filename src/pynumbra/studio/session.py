@@ -70,6 +70,34 @@ _VALID_OVERLAY_KINDS: frozenset[str] = frozenset(
 _VALID_COLORMAPS: frozenset[str] = frozenset({"inferno", "viridis", "rdbu", "turbo"})
 
 
+def _resolve_session_array_path(base_dir: Path, raw_array_file: Any) -> Path:
+    """Validate and resolve a relative case array path strictly inside ``base_dir``."""
+    if not isinstance(raw_array_file, str) or not raw_array_file.strip():
+        raise ContractViolationError(
+            "Studio session case entry 'array_file' must be a non-empty relative path string."
+        )
+    if "\x00" in raw_array_file:
+        raise ContractViolationError(
+            "Studio session case entry 'array_file' must not contain null bytes."
+        )
+    candidate_rel = Path(raw_array_file)
+    if candidate_rel.is_absolute() or raw_array_file.startswith(("/", "\\")):
+        raise InputError(
+            f"Studio session 'array_file' must be relative, got absolute path {raw_array_file!r}."
+        )
+    resolved_base = base_dir.resolve()
+    resolved_target = (resolved_base / candidate_rel).resolve()
+    if not resolved_target.is_relative_to(resolved_base):
+        raise InputError(
+            f"Studio session 'array_file' escapes session directory: {raw_array_file!r}."
+        )
+    if not resolved_target.is_file():
+        raise InputError(
+            f"Studio session 'array_file' does not reference an existing file: {raw_array_file!r}."
+        )
+    return resolved_target
+
+
 def _downsample_2d(arr: np.ndarray, *, max_dim: int = 256) -> tuple[np.ndarray, int, int]:
     """Downsample each 2D axis independently so thin-slice MPR planes keep resolution."""
     stride_r = 1
@@ -723,7 +751,8 @@ class StudioSession:
                 affine=np.asarray(item["affine"], dtype=np.float64),
                 coordinate_system=item["coordinate_system"],
             )
-            with np.load(base_dir / item["array_file"]) as npz:
+            array_path = _resolve_session_array_path(base_dir, item.get("array_file"))
+            with np.load(array_path, allow_pickle=False) as npz:
                 img = SpatialImage(
                     array=np.asarray(npz["image"], dtype=np.float32),
                     geometry=geom,
