@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from pynumbra.artifacts.environment import package_version
-from pynumbra.artifacts.manifest import CaseManifest, write_manifest
+from pynumbra.artifacts.manifest import CaseManifest, write_json_atomic, write_manifest
 from pynumbra.artifacts.run_manifest import build_run_manifest
 from pynumbra.core.dvh import compute_dvh
 from pynumbra.core.findings import Finding
@@ -702,21 +702,13 @@ def _handle_rt_export_slicer(args: argparse.Namespace) -> int:
         case_id=args.case_id,
         recursive=bool(args.recursive),
     )
-    aligned_for_export = (
-        replace(
-            loaded.aligned,
-            findings=(*loaded.aligned.findings, *loaded.extra_findings),
-        )
-        if loaded.extra_findings
-        else loaded.aligned
-    )
     written = export_for_slicer(
-        aligned_for_export,
+        loaded.aligned,
         args.out,
         case=loaded.case_ref,
         overwrite=bool(args.overwrite),
     )
-    finding_codes = sorted({f.code for f in aligned_for_export.findings})
+    finding_codes = sorted({f.code for f in loaded.aligned.findings})
     payload: dict[str, Any] = {
         "case_id": loaded.case_ref.case_id,
         "modality": loaded.primary_mod,
@@ -995,14 +987,19 @@ def _load_and_align_dicom_case(
         rtdose=rtdose,
         dicom_seg=dicom_seg,
     )
-    manifest = (
-        build_case_manifest(primary_vol, case=case_ref)
-        if isinstance(primary_vol, CTSeries)
+    if extra_findings:
+        aligned = replace(aligned, findings=(*aligned.findings, *extra_findings))
+    if (
+        isinstance(primary_vol, CTSeries)
         and rtstruct is None
         and rtdose is None
         and dicom_seg is None
-        else aligned.build_manifest(case=case_ref)
-    )
+    ):
+        manifest = build_case_manifest(primary_vol, case=case_ref)
+        if extra_findings:
+            manifest = replace(manifest, findings=(*manifest.findings, *extra_findings))
+    else:
+        manifest = aligned.build_manifest(case=case_ref)
     run_findings: list[Finding] = list(extra_findings)
     if dicom_seg is not None:
         run_findings.extend(dicom_seg.findings)
@@ -1154,6 +1151,9 @@ def _export_case_for_slicer_from_studio(
         extra_maps["error_map"] = bundle.error_map
 
     src_sha: str | None = None
+    preserved_findings: list[Finding] = []
+    dose_was_resampled = False
+    preserved_dvhs: dict[str, Any] = {}
     if case_manifest is not None:
         raw_inputs_obj: object = case_manifest.get("inputs")
         if isinstance(raw_inputs_obj, Mapping):
@@ -1164,14 +1164,42 @@ def _export_case_for_slicer_from_studio(
             if isinstance(candidate, str) and candidate:
                 src_sha = candidate
 
+        raw_findings_obj: object = case_manifest.get("findings")
+        if isinstance(raw_findings_obj, Sequence) and not isinstance(raw_findings_obj, str | bytes):
+            for entry in cast(Sequence[object], raw_findings_obj):
+                if isinstance(entry, Mapping):
+                    fmap = cast(Mapping[str, object], entry)
+                    code = fmap.get("code")
+                    msg = fmap.get("message")
+                    sev_raw = fmap.get("severity")
+                    if isinstance(code, str) and code and isinstance(msg, str) and msg:
+                        sev = "info" if sev_raw == "info" else "warning"
+                        preserved_findings.append(Finding(code=code, message=msg, severity=sev))
+
+        raw_outputs_obj: object = case_manifest.get("outputs")
+        if isinstance(raw_outputs_obj, Mapping):
+            raw_outputs = cast(Mapping[str, object], raw_outputs_obj)
+            raw_dose_obj: object = raw_outputs.get("dose")
+            if isinstance(raw_dose_obj, Mapping):
+                raw_dose = cast(Mapping[str, object], raw_dose_obj)
+                if "resampled_to_reference_grid" in raw_dose:
+                    dose_was_resampled = bool(raw_dose.get("resampled_to_reference_grid"))
+                elif "resampled_to_ct_grid" in raw_dose:
+                    dose_was_resampled = bool(raw_dose.get("resampled_to_ct_grid"))
+            raw_dvhs_obj: object = raw_outputs.get("dvhs")
+            if isinstance(raw_dvhs_obj, Mapping) and raw_dvhs_obj:
+                preserved_dvhs = {
+                    str(k): v for k, v in cast(Mapping[str, object], raw_dvhs_obj).items()
+                }
+
     aligned = AlignedRTVolume(
         reference=bundle.image,
         modality=modality,
         masks=masks,
         dose=dose_img,
         dvhs={},
-        findings=(),
-        dose_was_resampled=False,
+        findings=tuple(preserved_findings),
+        dose_was_resampled=dose_was_resampled,
         source_files_sha256=src_sha,
     )
     written = export_for_slicer(
@@ -1181,6 +1209,17 @@ def _export_case_for_slicer_from_studio(
         extra_maps=extra_maps or None,
         overwrite=overwrite,
     )
+    if preserved_dvhs:
+        manifest_path = written["manifest"]
+        manifest_payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_outputs = dict(manifest_payload.get("outputs", {}))
+        manifest_outputs["dvhs"] = preserved_dvhs
+        manifest_payload["outputs"] = manifest_outputs
+        write_json_atomic(
+            json.dumps(manifest_payload, sort_keys=True, indent=2, ensure_ascii=True) + "\n",
+            manifest_path,
+            overwrite=True,
+        )
     return {
         "case_id": bundle.case_id,
         "modality": modality,

@@ -271,3 +271,33 @@ def test_export_for_slicer_extra_maps_roundtrip_validation_and_safety(tmp_path: 
             tmp_path / "bad_type",
             extra_maps={"bad": err_arr},  # type: ignore[dict-item]
         )
+
+    # Mismatched axes tuple with matching shape/affine/coordinate_system must fail loudly (CA-004)
+    bad_axes_geom = SpatialGeometry(
+        shape=ref_geom.shape,
+        affine=ref_geom.affine,
+        axes=("row", "slice", "column"),
+        coordinate_system=ref_geom.coordinate_system,
+    )
+    bad_axes = SpatialImage(array=err_arr, geometry=bad_axes_geom, intensity_unit="score")
+    with pytest.raises(GeometryError, match="axes"):
+        export_for_slicer(aligned, tmp_path / "bad_axes", extra_maps={"bad": bad_axes})
+    assert not (tmp_path / "bad_axes").exists()
+
+
+def test_export_for_slicer_missing_nibabel_creates_no_empty_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing optional 'nifti' extra fails before creating output_dir (CA-006)."""
+    ct_dir = tmp_path / "ct"
+    write_synthetic_ct_series(ct_dir, spec=SyntheticCTSpec(shape=(3, 8, 8)))
+    aligned = align_rt_case(load_ct_series(ct_dir))
+
+    def _raise_import(name: str) -> Any:
+        raise ImportError(f"No module named {name}")
+
+    monkeypatch.setattr(nifti_mod.importlib, "import_module", _raise_import)
+    out_dir = tmp_path / "must_not_exist"
+    with pytest.raises(UnsupportedInputError, match=r"pynumbra\[nifti\]"):
+        export_for_slicer(aligned, out_dir)
+    assert not out_dir.exists()

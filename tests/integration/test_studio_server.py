@@ -2237,5 +2237,230 @@ def test_studio_html_append_patient_id_and_slicer_export_controls() -> None:
         "/api/workspace/export-slicer",
         "err.status === 422",
         "append: appendCohort",
+        "no slicer_exporter callback is registered",
     ):
         assert token in html, f"Missing expected Studio UI control/wiring: {token!r}"
+
+
+def test_studio_export_slicer_preserves_manifest_provenance_live_and_reloaded(
+    tmp_path: Path,
+) -> None:
+    """Studio Slicer export preserves findings, resampled flag, DVHs, and source sha256 (CA-001)."""
+    pytest.importorskip("nibabel")
+    from fixtures.rt import (
+        build_synthetic_rtdose,
+        build_synthetic_rtstruct,
+        rect_contour_lps,
+        save_rt_dataset,
+    )
+    from pynumbra.imaging import SyntheticCTSpec, load_ct_series, write_synthetic_ct_series
+
+    ds_dir = tmp_path / "ct_resampled_rt_seg"
+    write_synthetic_ct_series(
+        ds_dir,
+        spec=SyntheticCTSpec(
+            shape=(8, 16, 16),
+            pixel_spacing=(1.0, 1.0),
+            slice_spacing=1.0,
+            origin=(0.0, 0.0, 0.0),
+        ),
+    )
+    ct = load_ct_series(ds_dir)
+    for_uid = ct.image.geometry.frame_of_reference_uid
+    assert for_uid is not None
+
+    # Coarser RTDOSE (4x8x8 @ 2mm) forces resampling onto CT grid (8x16x16 @ 1mm)
+    save_rt_dataset(
+        build_synthetic_rtdose(
+            np.full((4, 8, 8), 55.0, dtype=np.float64),
+            pixel_spacing=(2.0, 2.0),
+            slice_spacing=2.0,
+            origin=(0.0, 0.0, 0.0),
+            frame_of_reference_uid=for_uid,
+        ),
+        ds_dir / "rtdose.dcm",
+    )
+    polys = [rect_contour_lps(ct.image.geometry, k, (2.5, 8.5), (2.5, 8.5)) for k in range(1, 5)]
+    save_rt_dataset(
+        build_synthetic_rtstruct([(1, "PTV_55", "PTV", polys)], frame_of_reference_uid=for_uid),
+        ds_dir / "rtstruct.dcm",
+    )
+    # Mismatched-FoR SEG triggers seg_frame_of_reference_mismatch warning
+    import pydicom
+
+    ct0 = pydicom.dcmread(sorted(ds_dir.glob("*.dcm"))[0])
+    _write_studio_binary_seg_fixture(
+        ds_dir / "seg_mismatch.dcm",
+        for_uid="1.2.3.999999",
+        study_uid=str(ct0.StudyInstanceUID),
+        shape=(8, 16, 16),
+        origin_xy=(0.0, 0.0),
+        slice_z=[float(k) for k in range(8)],
+        pixel_spacing=[1.0, 1.0],
+        labels=["GTV-1"],
+    )
+
+    ws_live = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+        slicer_exporter=_export_case_for_slicer_from_studio,
+    )
+    ws_live.load_dicom_directory(str(ds_dir), case_id="PROV_01", recursive=False)
+    expected_sha = ws_live.session.case_manifests_payload()[0]["inputs"]["source_files_sha256"]
+    assert expected_sha
+
+    # Export from live session
+    live_out = tmp_path / "live_export"
+    ws_live.export_case_for_slicer("PROV_01", str(live_out))
+    live_manifest = json.loads((live_out / "case.manifest.json").read_text(encoding="utf-8"))
+    live_codes = {f["code"] for f in live_manifest["findings"]}
+    assert "rtdose_resampled_to_reference_grid" in live_codes
+    assert "seg_frame_of_reference_mismatch" in live_codes
+    assert live_manifest["outputs"]["dose"]["resampled_to_reference_grid"] is True
+    assert live_manifest["inputs"]["source_files_sha256"] == expected_sha
+    assert "PTV_55" in live_manifest["outputs"]["dvhs"]
+    assert live_manifest["outputs"]["dvhs"]["PTV_55"]["mean_gy"] == pytest.approx(55.0, abs=1e-3)
+
+    # Save & reload via StudioSession.save / load (manifests now live in _cached_sections)
+    saved_dir = tmp_path / "saved_prov"
+    ws_live.session.save(saved_dir)
+    reloaded = StudioSession.load(saved_dir)
+    assert reloaded.case_manifests == ()
+    assert reloaded.case_manifests_payload()
+
+    ws_reloaded = StudioWorkspace(
+        reloaded,
+        preset_key="saved_session",
+        slicer_exporter=_export_case_for_slicer_from_studio,
+    )
+    rel_out = tmp_path / "reloaded_export"
+    ws_reloaded.export_case_for_slicer("PROV_01", str(rel_out))
+    rel_manifest = json.loads((rel_out / "case.manifest.json").read_text(encoding="utf-8"))
+    rel_codes = {f["code"] for f in rel_manifest["findings"]}
+    assert "rtdose_resampled_to_reference_grid" in rel_codes
+    assert "seg_frame_of_reference_mismatch" in rel_codes
+    assert rel_manifest["outputs"]["dose"]["resampled_to_reference_grid"] is True
+    assert rel_manifest["inputs"]["source_files_sha256"] == expected_sha
+    assert rel_manifest["outputs"]["dvhs"] == live_manifest["outputs"]["dvhs"]
+
+
+def test_studio_append_onto_reloaded_session_and_colon_roi_names(tmp_path: Path) -> None:
+    """Reloaded append preserves cached sections (CA-002) and colon ROIs prefix cleanly (CA-003)."""
+    pytest.importorskip("nibabel")
+    from fixtures.rt import (
+        build_synthetic_rtdose,
+        build_synthetic_rtstruct,
+        rect_contour_lps,
+        save_rt_dataset,
+    )
+    from pynumbra.imaging import SyntheticCTSpec, load_ct_series, write_synthetic_ct_series
+
+    def _make_study(folder: Path, rois: list[str], dose_gy: float) -> None:
+        shape = (5, 12, 12)
+        write_synthetic_ct_series(folder, spec=SyntheticCTSpec(shape=shape))
+        ct = load_ct_series(folder)
+        for_uid = ct.image.geometry.frame_of_reference_uid
+        assert for_uid is not None
+        polys = [
+            rect_contour_lps(ct.image.geometry, k, (2.5, 6.5), (2.5, 6.5)) for k in range(1, 3)
+        ]
+        save_rt_dataset(
+            build_synthetic_rtstruct(
+                [(idx + 1, name, "PTV", polys) for idx, name in enumerate(rois)],
+                frame_of_reference_uid=for_uid,
+            ),
+            folder / "rtstruct.dcm",
+        )
+        save_rt_dataset(
+            build_synthetic_rtdose(
+                np.full(shape, dose_gy, dtype=np.float64),
+                pixel_spacing=(ct.image.geometry.spacing[2], ct.image.geometry.spacing[1]),
+                slice_spacing=ct.image.geometry.spacing[0],
+                origin=(
+                    float(ct.image.geometry.origin[0]),
+                    float(ct.image.geometry.origin[1]),
+                    float(ct.image.geometry.origin[2]),
+                ),
+                frame_of_reference_uid=for_uid,
+            ),
+            folder / "rtdose.dcm",
+        )
+
+    case1_dir = tmp_path / "case1"
+    case2_dir = tmp_path / "case2"
+    _make_study(case1_dir, ["PTV:Boost", "CASE_2:PTV"], dose_gy=40.0)
+    _make_study(case2_dir, ["PTV", "PTV:Boost"], dose_gy=60.0)
+
+    expected_keys = {
+        "CASE_1:PTV:Boost",
+        "CASE_1:CASE_2:PTV",
+        "CASE_2:PTV",
+        "CASE_2:PTV:Boost",
+    }
+
+    # 1) Live append: colon-containing ROIs never collide or stay unprefixed
+    ws_live = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+        slicer_exporter=_export_case_for_slicer_from_studio,
+    )
+    ws_live.load_dicom_directory(str(case1_dir), case_id="CASE_1", recursive=False)
+    ws_live.load_dicom_directory(str(case2_dir), case_id="CASE_2", append=True, recursive=False)
+    live_dvhs = ws_live.session.analytics_payload()["dvh_curves"]
+    assert set(live_dvhs) == expected_keys
+    assert live_dvhs["CASE_1:CASE_2:PTV"]["mean_gy"] == pytest.approx(40.0, abs=1e-3)
+    assert live_dvhs["CASE_2:PTV"]["mean_gy"] == pytest.approx(60.0, abs=1e-3)
+
+    # 2) Save CASE_1 alone, reload, then append CASE_2
+    ws_one = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+        slicer_exporter=_export_case_for_slicer_from_studio,
+    )
+    ws_one.load_dicom_directory(str(case1_dir), case_id="CASE_1", recursive=False)
+    c1_sha = ws_one.session.case_manifests_payload()[0]["inputs"]["source_files_sha256"]
+    saved_c1 = tmp_path / "saved_c1"
+    ws_one.session.save(saved_c1)
+    reloaded_c1 = StudioSession.load(saved_c1)
+    assert reloaded_c1.manifests == ()
+    assert reloaded_c1.case_manifests == ()
+    assert reloaded_c1.dvh_curves == {}
+
+    ws_rel = StudioWorkspace(
+        reloaded_c1,
+        preset_key="saved_session",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+        slicer_exporter=_export_case_for_slicer_from_studio,
+    )
+    ov = ws_rel.load_dicom_directory(str(case2_dir), case_id="CASE_2", append=True, recursive=False)
+    assert ov["n_cases"] == 2
+    assert ov["n_manifests"] == 2
+    assert ov["n_case_manifests"] == 2
+    rel_dvhs = ws_rel.session.analytics_payload()["dvh_curves"]
+    assert set(rel_dvhs) == expected_keys
+    assert rel_dvhs["CASE_1:CASE_2:PTV"]["mean_gy"] == pytest.approx(40.0, abs=1e-3)
+    assert rel_dvhs["CASE_2:PTV"]["mean_gy"] == pytest.approx(60.0, abs=1e-3)
+
+    # Exporting CASE_1 from the reloaded+appended session still preserves CASE_1 provenance
+    c1_out = tmp_path / "c1_after_append_export"
+    ws_rel.export_case_for_slicer("CASE_1", str(c1_out))
+    c1_manifest = json.loads((c1_out / "case.manifest.json").read_text(encoding="utf-8"))
+    assert c1_manifest["inputs"]["source_files_sha256"] == c1_sha
+    assert set(c1_manifest["outputs"]["dvhs"]) == {"PTV:Boost", "CASE_2:PTV"}
+
+    # Round-trip save & load of the reloaded+appended session
+    saved_both = tmp_path / "saved_both"
+    ws_rel.session.save(saved_both)
+    reloaded_both = StudioSession.load(saved_both)
+    both_ov = reloaded_both.overview_dict()
+    assert both_ov["n_cases"] == 2
+    assert both_ov["n_manifests"] == 2
+    assert both_ov["n_case_manifests"] == 2
+    assert set(reloaded_both.analytics_payload()["dvh_curves"]) == expected_keys

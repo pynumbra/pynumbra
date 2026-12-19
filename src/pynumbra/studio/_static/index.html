@@ -1847,15 +1847,17 @@
         const maxD = Math.max(1, ...dvhs.flatMap(([_, d]) => d.curve_dose_gy || [d.max_gy]));
         const colors = ["#00d2ff", "#10b981", "#f59e0b", "#ef4444"];
         let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
+        let legend = `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:12px;">`;
         let tbl = `<table><thead><tr><th>ROI</th><th>Vol(cc)</th><th>D95(Gy)</th><th>Mean(Gy)</th><th>D2(Gy)</th></tr></thead><tbody>`;
         dvhs.forEach(([name, d], idx) => {
           const col = colors[idx % colors.length];
           const ds = d.curve_dose_gy || [], vs = d.curve_volume_pct || [];
           if (ds.length) svg += `<polyline fill="none" stroke="${col}" stroke-width="2.2" points="${ds.map((gx, i) => `${p + (gx / maxD) * sW},${12 + (1 - (vs[i] || 0) / 100.0) * sH}`).join(" ")}"/>`;
-          svg += `<text x="${W - 150}" y="${28 + idx * 16}" fill="${col}" font-size="11" font-weight="600">- ${esc(name)}</text>`;
+          legend += `<span style="color:${col};font-weight:600;word-break:break-word;">— ${esc(name)}</span>`;
           tbl += `<tr><td><strong>${esc(name)}</strong></td><td>${fmt(d.volume_cc, 2)}</td><td>${fmt(d.d95_gy, 2)}</td><td>${fmt(d.mean_gy, 2)}</td><td>${fmt(d.d2_gy, 2)}</td></tr>`;
         });
-        document.getElementById("dvh-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Dose (Gy) -> Volume (%)</text></svg>`;
+        legend += `</div>`;
+        document.getElementById("dvh-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Dose (Gy) -> Volume (%)</text></svg>` + legend;
         document.getElementById("dvh-table").innerHTML = tbl + "</tbody></table>";
       }
       let rHtml = "";
@@ -1978,8 +1980,8 @@
       const slicerHint = document.getElementById("slicer-export-hint");
       if (slicerHint) {
         slicerHint.textContent = ws.can_export_slicer
-          ? "Exports the active case's anatomy, reference masks, aligned overlays/dose, prediction mask, error map, and identifier-free case.manifest.json."
-          : "Unavailable in this session (HTTP 422): launch via `pynumbra studio` with the optional 'nifti' extra to enable 3D Slicer export.";
+          ? "Exports the active case's anatomy, reference masks, aligned overlays/dose, prediction mask, error map, and identifier-free case.manifest.json (requires the optional 'nifti' extra; HTTP 400 if missing)."
+          : "Unavailable in this session (HTTP 422): no slicer_exporter callback is registered (launch via `pynumbra studio` to enable 3D Slicer export).";
       }
 
       const hints = document.getElementById("local-hints");

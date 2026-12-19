@@ -80,6 +80,11 @@ def _validate_extra_map_grid(
             f"extra_maps[{name!r}] shape {image.geometry.shape} does not match "
             f"reference grid shape {reference.geometry.shape}."
         )
+    if image.geometry.axes != reference.geometry.axes:
+        raise GeometryError(
+            f"extra_maps[{name!r}] axes {image.geometry.axes} do not match "
+            f"reference grid axes {reference.geometry.axes}."
+        )
     if image.geometry.coordinate_system != reference.geometry.coordinate_system:
         raise GeometryError(
             f"extra_maps[{name!r}] coordinate_system {image.geometry.coordinate_system!r} "
@@ -94,6 +99,7 @@ def _validate_extra_map_grid(
 def _grids_match(a: SpatialImage, b: SpatialImage, *, atol: float = 1e-4) -> bool:
     return (
         a.geometry.shape == b.geometry.shape
+        and a.geometry.axes == b.geometry.axes
         and a.geometry.coordinate_system == b.geometry.coordinate_system
         and bool(np.allclose(a.geometry.affine, b.geometry.affine, atol=atol, rtol=0.0))
     )
@@ -584,10 +590,12 @@ def export_for_slicer(
         if manifest_path.exists():
             raise InputError(f"Manifest file already exists (pass overwrite=True): {manifest_path}")
 
-    out.mkdir(parents=True, exist_ok=True)
     written: dict[str, Path] = {}
+    # save_nifti verifies the optional 'nifti' extra before creating output_dir.
     for key, img, target in planned_nifti:
         written[key] = save_nifti(img, target, overwrite=overwrite)
+    if not planned_nifti:
+        out.mkdir(parents=True, exist_ok=True)
 
     manifest = aligned.build_manifest(case=case)
     if extra_maps_meta:

@@ -1232,27 +1232,90 @@ class StudioWorkspace:
                     )
 
             merged_cases = {**existing.cases, **new_sess.cases}
-            merged_dvhs: dict[str, Any] = {}
-            if len(existing.cases) == 1:
-                only_existing_cid = next(iter(existing.cases))
-                for roi, dvh in existing.dvh_curves.items():
-                    key = roi if ":" in roi else f"{only_existing_cid}:{roi}"
-                    merged_dvhs[key] = dvh
-            else:
-                merged_dvhs.update(existing.dvh_curves)
+            cached_sections: dict[str, Any] = {}
 
-            if len(new_sess.cases) == 1:
-                only_new_cid = next(iter(new_sess.cases))
-                for roi, dvh in new_sess.dvh_curves.items():
-                    key = roi if roi.startswith(f"{only_new_cid}:") else f"{only_new_cid}:{roi}"
-                    merged_dvhs[key] = dvh
-            else:
-                for roi, dvh in new_sess.dvh_curves.items():
-                    key = roi if roi not in merged_dvhs else f"{case_id}:{roi}"
-                    merged_dvhs[key] = dvh
+            existing_has_live_dvhs = bool(existing.dvh_curves)
+            existing_cached_dvhs_raw: object = (
+                None if existing_has_live_dvhs else existing.analytics_payload().get("dvh_curves")
+            )
+            existing_cached_dvhs: dict[str, Any] = (
+                dict(cast(Mapping[str, Any], existing_cached_dvhs_raw))
+                if isinstance(existing_cached_dvhs_raw, Mapping)
+                else {}
+            )
+            use_cached_dvhs = (not existing_has_live_dvhs) and bool(existing_cached_dvhs)
 
-            merged_manifests = (*existing.manifests, *new_sess.manifests)
-            merged_case_manifests = (*existing.case_manifests, *new_sess.case_manifests)
+            def _prefix_dvh_keys(
+                source: Mapping[str, Any],
+                cases_map: Mapping[str, StudioCaseBundle],
+                *,
+                fallback_cid: str | None = None,
+                existing_keys: Mapping[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                prefixed: dict[str, Any] = {}
+                if len(cases_map) == 1:
+                    only_cid = next(iter(cases_map))
+                    prefix = f"{only_cid}:"
+                    for roi, val in source.items():
+                        key = roi if roi.startswith(prefix) else f"{prefix}{roi}"
+                        prefixed[key] = val
+                elif fallback_cid is not None and existing_keys is not None:
+                    for roi, val in source.items():
+                        key = roi if roi not in existing_keys else f"{fallback_cid}:{roi}"
+                        prefixed[key] = val
+                else:
+                    prefixed.update(source)
+                return prefixed
+
+            merged_live_dvhs: dict[str, Any] = {}
+            if use_cached_dvhs:
+                merged_cached_dvhs = _prefix_dvh_keys(existing_cached_dvhs, existing.cases)
+                raw_new_dvh: object = new_sess.analytics_payload().get("dvh_curves")
+                new_dvh_src: Mapping[str, Any] = (
+                    cast(Mapping[str, Any], raw_new_dvh) if isinstance(raw_new_dvh, Mapping) else {}
+                )
+                merged_cached_dvhs.update(
+                    _prefix_dvh_keys(
+                        new_dvh_src,
+                        new_sess.cases,
+                        fallback_cid=case_id,
+                        existing_keys=merged_cached_dvhs,
+                    )
+                )
+                cached_sections["analytics"] = {"dvh_curves": merged_cached_dvhs}
+            else:
+                merged_live_dvhs = _prefix_dvh_keys(existing.dvh_curves, existing.cases)
+                merged_live_dvhs.update(
+                    _prefix_dvh_keys(
+                        new_sess.dvh_curves,
+                        new_sess.cases,
+                        fallback_cid=case_id,
+                        existing_keys=merged_live_dvhs,
+                    )
+                )
+
+            existing_cached_manifests = [] if existing.manifests else existing.manifests_payload()
+            if existing_cached_manifests:
+                merged_manifests: tuple[Any, ...] = ()
+                cached_sections["manifests"] = [
+                    *existing_cached_manifests,
+                    *new_sess.manifests_payload(),
+                ]
+            else:
+                merged_manifests = (*existing.manifests, *new_sess.manifests)
+
+            existing_cached_case_manifests = (
+                [] if existing.case_manifests else existing.case_manifests_payload()
+            )
+            if existing_cached_case_manifests:
+                merged_case_manifests: tuple[Any, ...] = ()
+                cached_sections["case_manifests"] = [
+                    *existing_cached_case_manifests,
+                    *new_sess.case_manifests_payload(),
+                ]
+            else:
+                merged_case_manifests = (*existing.case_manifests, *new_sess.case_manifests)
+
             self._sync_patient_ids(existing, reset=False)
             for new_cid in new_sess.cases:
                 self._patient_ids_by_case[new_cid] = (
@@ -1271,7 +1334,7 @@ class StudioWorkspace:
                 manifests=merged_manifests,
                 calibration=None,
                 risk_coverage=None,
-                dvh_curves=merged_dvhs,
+                dvh_curves=merged_live_dvhs,
                 dose_evaluation=None,
                 classification=None,
                 survival=None,
@@ -1283,6 +1346,7 @@ class StudioWorkspace:
                 representation_points=(),
                 extraction_audit=None,
                 case_manifests=merged_case_manifests,
+                _cached_sections=cached_sections,
             )
             self._preset_key = "dicom_study"
             return self._session.overview_dict()
@@ -1308,9 +1372,13 @@ class StudioWorkspace:
                 raise InputError(f"Unknown case_id {case_id!r}.")
             bundle = self._session.cases[case_id]
             case_manifest_dict: Mapping[str, Any] | None = None
-            for cm in self._session.case_manifests:
-                if cm.case is not None and cm.case.case_id == case_id:
-                    case_manifest_dict = cm.to_dict()
+            for cm in self._session.case_manifests_payload():
+                case_obj: object = cm.get("case")
+                if (
+                    isinstance(case_obj, Mapping)
+                    and cast(Mapping[str, object], case_obj).get("case_id") == case_id
+                ):
+                    case_manifest_dict = cm
                     break
             exporter = self._slicer_exporter
         if exporter is None:
