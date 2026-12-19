@@ -10,11 +10,17 @@ from pynumbra.studio.session import (
     StudioSession,
     build_demo_session,
 )
+from pynumbra.studio.workspace import (
+    StudioWorkspace,
+    build_brain_multimodal_session,
+)
 
 __all__ = [
     "StudioCaseBundle",
     "StudioOverlay",
     "StudioSession",
+    "StudioWorkspace",
+    "build_brain_multimodal_session",
     "build_demo_session",
     "create_studio_server",
     "serve_studio",

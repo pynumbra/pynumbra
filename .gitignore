@@ -58,3 +58,6 @@ docs/_generated/
 data/
 outputs/
 /*.manifest.json
+
+# Personal residency-preparation learning notebooks (not part of PyNumbra software)
+residency_prep/

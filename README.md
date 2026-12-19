@@ -65,7 +65,8 @@ uv run pynumbra ct inspect /tmp/pynumbra_demo --case-id DEMO-001 --manifest /tmp
 # Or work directly with a TCIA manifest (.tcia, .csv, .tsv, .xlsx, .s5cmd, .json/.jsonld):
 uv run pynumbra discover /path/to/cohort_manifest.csv
 
-# Launch the offline read-only PyNumbra Studio research workbench:
+# Launch PyNumbra Studio directly (upload DICOM/session, switch presets, explore live models):
+uv run pynumbra studio --open-browser
 uv run pynumbra studio --demo
 uv run pynumbra studio --dicom-dir /tmp/pynumbra_demo
 ```

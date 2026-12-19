@@ -38,12 +38,13 @@ Given an inspected layer activation tensor $A \in \mathbb{R}^{B \times C \times 
 
 ## 4. PyNumbra Studio Architecture & Privacy Boundaries
 
-`PyNumbra Studio` (`StudioSession`, `StudioCaseBundle`, `create_studio_server`, `serve_studio`) is a **read-only, offline-first** local web workbench served via Python's stdlib `ThreadingHTTPServer`:
-- **No frontend computation:** Browser JS only renders precomputed `CohortResult`, `ExecutedGraph`, channel tables, checkpoint comparisons, `RunManifest` cards, and downsampled 2D slices from `/api/cases/<id>/slice?plane=...&index=...` onto HTML5 `<canvas>` elements.
+`PyNumbra Studio` (`StudioWorkspace`, `StudioSession`, `StudioCaseBundle`, `create_studio_server`, `serve_studio`) is a **local-first, Python-executed** web workbench served via Python's stdlib `ThreadingHTTPServer`:
+- **Zero neural computation in JS:** All forward passes, PyTorch hooks, channel ablations, spherical occlusions, multimodal branch gating, `CohortResult`, `ExecutedGraph`, checkpoint comparisons, and 2D slices are executed and serialized in Python (`/api/*`, `/api/workspace/*`, `/api/explorer/*`) and rendered onto HTML5 `<canvas>` / SVG elements in the browser.
 - **No raw PHI or paths:** `StudioSession` rejects non-pseudonymous identifiers and persists deterministically via `session.json` + `.npz` volume arrays (`StudioSession.save` / `StudioSession.load`).
 - **Quickstart:**
   ```sh
-  uv run pynumbra studio --demo
+  # Zero-flag launch (Tab 1 provides DICOM folder scan/load, presets, and model selection):
+  uv run pynumbra studio --open-browser
   # Inspect a DICOM folder (CT + optional RTSTRUCT/RTDOSE) directly:
   uv run pynumbra studio --dicom-dir /path/to/dicom_study --recursive
   # Or export offline for inspection:
@@ -51,7 +52,7 @@ Given an inspected layer activation tensor $A \in \mathbb{R}^{B \times C \times 
   uv run pynumbra studio --session /tmp/studio_demo
   ```
 
-Studio organizes all nine PyNumbra research pillars into seven coordinated read-only panels (`Cohort & Triage`, `3-View MPR Viewer` with linked 3D LPS crosshairs and named `StudioOverlay` colormaps, `Model & Executed Graph`, `Channels & Interventions`, `Analytics & Dose/DVH`, `Discovery & Clinical NLP`, and `Checkpoints & Provenance`), backed exclusively by serialized Python engine outputs (`/api/*`, `/api/export/session.json`).
+Studio organizes all PyNumbra research workflows into seven coordinated tabs (`1. Workspace & Load` for interactive DICOM/session loading, presets, and model switching; `2. 3-View MPR Viewer` with true 3-plane Rose/Emerald/Amber synchronized crosshairs and physical LPS voxel readouts; `3. Neural Explorer (Live)` with interactive SVG architecture flow, live per-channel feature maps, click-to-ablate channels, spherical occlusion probes, and Brain SRS Recurrence-vs-Necrosis multimodal branch switches; `4. Channels & Interventions`; `5. Analytics & Dose/DVH`; `6. Discovery & Clinical NLP`; and `7. Checkpoints & Provenance`), backed exclusively by Python engine outputs.
 
 ## Known Limitations
 

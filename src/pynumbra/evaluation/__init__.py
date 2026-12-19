@@ -10,10 +10,13 @@ from pynumbra.evaluation.cohort import (
     MetricSummary,
     aggregate_cohort_metrics,
 )
+from pynumbra.evaluation.decision import DecisionCurveResult, decision_curve_analysis
 from pynumbra.evaluation.dose import (
     DoseEvaluationResult,
+    GammaResult,
     ROIGridDoseError,
     build_dose_difference_map,
+    compute_gamma_index,
     evaluate_dose_prediction,
 )
 from pynumbra.evaluation.external import (
@@ -24,6 +27,8 @@ from pynumbra.evaluation.external import (
 from pynumbra.evaluation.extraction import (
     ExtractionAuditResult,
     FieldAuditMetrics,
+    InterRaterResult,
+    compute_inter_rater_agreement,
     evaluate_structured_extraction,
 )
 from pynumbra.evaluation.longitudinal import (
@@ -37,17 +42,26 @@ from pynumbra.evaluation.segmentation import (
     build_error_map,
     evaluate_segmentation,
 )
-from pynumbra.evaluation.survival import SurvivalMetrics, evaluate_survival
+from pynumbra.evaluation.survival import (
+    CompetingRisksResult,
+    SurvivalMetrics,
+    evaluate_competing_risks,
+    evaluate_survival,
+)
 
 __all__ = [
     "CaseMetricRecord",
     "ClassificationMetrics",
     "CohortResult",
+    "CompetingRisksResult",
+    "DecisionCurveResult",
     "DoseEvaluationResult",
     "EmptyCaseStatus",
     "ExternalValidationReport",
     "ExtractionAuditResult",
     "FieldAuditMetrics",
+    "GammaResult",
+    "InterRaterResult",
     "LongitudinalChangeReport",
     "MetricSummary",
     "ROIChangeSummary",
@@ -58,7 +72,11 @@ __all__ = [
     "aggregate_cohort_metrics",
     "build_dose_difference_map",
     "build_error_map",
+    "compute_gamma_index",
+    "compute_inter_rater_agreement",
+    "decision_curve_analysis",
     "evaluate_classification",
+    "evaluate_competing_risks",
     "evaluate_dose_prediction",
     "evaluate_external_validation",
     "evaluate_longitudinal_change",

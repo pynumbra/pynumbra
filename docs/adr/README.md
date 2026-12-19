@@ -24,5 +24,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0018](0018-dose-evaluation-and-longitudinal-qc.md) | Dose prediction evaluation and longitudinal registration QC gates | Accepted |
 | [0019](0019-clinical-nlp-representation-and-failure-discovery.md) | Clinical NLP provenance auditing, representation geometry, and failure discovery | Accepted |
 | [0020](0020-executed-graph-channel-ablation-and-studio.md) | Executed graph tracing, channel diagnostics/ablation, and PyNumbra Studio | Accepted |
+| [0021](0021-multimodality-radiobiology-clinical-qa-and-viz.md) | Multi-modality DICOM/SEG ingestion, radiobiology, clinical QA analytics, and `[viz]` extra | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

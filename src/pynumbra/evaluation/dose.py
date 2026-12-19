@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -19,8 +20,10 @@ from pynumbra.errors import ContractViolationError, GeometryError, InputError
 
 __all__ = [
     "DoseEvaluationResult",
+    "GammaResult",
     "ROIGridDoseError",
     "build_dose_difference_map",
+    "compute_gamma_index",
     "evaluate_dose_prediction",
 ]
 
@@ -286,5 +289,204 @@ def evaluate_dose_prediction(
         global_bias_gy=global_bias,
         dvh_score_gy=dvh_score,
         roi_errors=MappingProxyType(roi_errors),
+        findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True)
+class GammaResult:
+    """3D Gamma Index evaluation summary (``dd_pct % / dta_mm mm``)."""
+
+    pass_rate: float
+    mean_gamma: float
+    max_gamma: float
+    p95_gamma: float
+    dd_pct: float
+    dta_mm: float
+    dose_threshold_pct: float
+    local_normalization: bool
+    n_evaluated_voxels: int
+    gamma_map: SpatialImage | None = None
+    findings: tuple[Finding, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize Gamma evaluation metrics to a JSON-compatible dictionary."""
+        return {
+            "pass_rate": self.pass_rate,
+            "mean_gamma": self.mean_gamma,
+            "max_gamma": self.max_gamma,
+            "p95_gamma": self.p95_gamma,
+            "dd_pct": self.dd_pct,
+            "dta_mm": self.dta_mm,
+            "dose_threshold_pct": self.dose_threshold_pct,
+            "local_normalization": self.local_normalization,
+            "n_evaluated_voxels": self.n_evaluated_voxels,
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def compute_gamma_index(
+    predicted_dose: SpatialImage,
+    reference_dose: SpatialImage,
+    *,
+    dd_pct: float = 3.0,
+    dta_mm: float = 3.0,
+    dose_threshold_pct: float = 10.0,
+    local_normalization: bool = False,
+    search_radius_factor: float = 1.5,
+    return_map: bool = False,
+) -> GammaResult:
+    """Compute pure-NumPy 3D Gamma Index pass rate between co-registered dose grids.
+
+    Evaluates voxels where ``reference_dose >= (dose_threshold_pct / 100) * max(reference_dose)``
+    using physical LPS voxel spacing (mm) in ``("slice", "row", "column")`` order.
+    """
+    _validate_dose_pair(predicted_dose, reference_dose)
+    for name, val in (
+        ("dd_pct", dd_pct),
+        ("dta_mm", dta_mm),
+        ("search_radius_factor", search_radius_factor),
+    ):
+        if not math.isfinite(val) or val <= 0.0:
+            raise ContractViolationError(f"{name} must be finite and > 0, got {val}.")
+    if (
+        not math.isfinite(dose_threshold_pct)
+        or dose_threshold_pct < 0.0
+        or dose_threshold_pct >= 100.0
+    ):
+        raise ContractViolationError(
+            f"dose_threshold_pct must be in [0, 100), got {dose_threshold_pct}."
+        )
+    if search_radius_factor < 1.0:
+        raise ContractViolationError("search_radius_factor must be >= 1.0.")
+
+    ref64 = np.asarray(reference_dose.array, dtype=np.float64)
+    pred64 = np.asarray(predicted_dose.array, dtype=np.float64)
+    max_ref = float(np.max(ref64))
+    findings: list[Finding] = [
+        Finding(
+            code="deliverability_not_inferred",
+            severity="info",
+            message=(
+                "3D Gamma agreement measures dose-grid similarity only and does not imply "
+                "physical treatment-plan deliverability."
+            ),
+        )
+    ]
+
+    if max_ref <= 0.0:
+        findings.append(
+            Finding(
+                code="zero_reference_dose",
+                severity="warning",
+                message="Reference dose maximum is <= 0.0 Gy; Gamma pass rate set to 0.0.",
+            )
+        )
+        return GammaResult(
+            pass_rate=0.0,
+            mean_gamma=0.0,
+            max_gamma=0.0,
+            p95_gamma=0.0,
+            dd_pct=float(dd_pct),
+            dta_mm=float(dta_mm),
+            dose_threshold_pct=float(dose_threshold_pct),
+            local_normalization=local_normalization,
+            n_evaluated_voxels=0,
+            gamma_map=None,
+            findings=tuple(findings),
+        )
+
+    thresh_gy = (dose_threshold_pct / 100.0) * max_ref
+    eval_mask = ref64 >= max(thresh_gy, 1e-12)
+    eval_coords = np.argwhere(eval_mask)
+    n_eval = int(eval_coords.shape[0])
+    if n_eval == 0:
+        return GammaResult(
+            pass_rate=1.0,
+            mean_gamma=0.0,
+            max_gamma=0.0,
+            p95_gamma=0.0,
+            dd_pct=float(dd_pct),
+            dta_mm=float(dta_mm),
+            dose_threshold_pct=float(dose_threshold_pct),
+            local_normalization=local_normalization,
+            n_evaluated_voxels=0,
+            gamma_map=None,
+            findings=tuple(findings),
+        )
+
+    sz, sy, sx = reference_dose.geometry.spacing
+    max_dist_mm = dta_mm * search_radius_factor
+    rz = math.ceil(max_dist_mm / sz)
+    ry = math.ceil(max_dist_mm / sy)
+    rx = math.ceil(max_dist_mm / sx)
+
+    dz, dy, dx = np.meshgrid(
+        np.arange(-rz, rz + 1, dtype=np.intp),
+        np.arange(-ry, ry + 1, dtype=np.intp),
+        np.arange(-rx, rx + 1, dtype=np.intp),
+        indexing="ij",
+    )
+    dist2_norm = ((dz * sz) ** 2 + (dy * sy) ** 2 + (dx * sx) ** 2) / (dta_mm**2)
+    keep = dist2_norm <= (search_radius_factor**2) + 1e-12
+    off_z = dz[keep]
+    off_y = dy[keep]
+    off_x = dx[keep]
+    off_dist2 = dist2_norm[keep]
+
+    ref_eval = ref64[eval_coords[:, 0], eval_coords[:, 1], eval_coords[:, 2]]
+    if local_normalization:
+        dd_denom = np.maximum((dd_pct / 100.0) * ref_eval, 1e-12)
+    else:
+        dd_denom = np.full(n_eval, (dd_pct / 100.0) * max_ref, dtype=np.float64)
+
+    pred_padded = np.pad(
+        pred64,
+        ((rz, rz), (ry, ry), (rx, rx)),
+        mode="constant",
+        constant_values=np.inf,
+    )
+    kz = eval_coords[:, 0] + rz
+    jy = eval_coords[:, 1] + ry
+    ix = eval_coords[:, 2] + rx
+
+    min_gamma2 = np.full(n_eval, np.inf, dtype=np.float64)
+    for dzk, dyj, dxi, d2 in zip(off_z, off_y, off_x, off_dist2, strict=True):
+        cand_pred = pred_padded[kz + int(dzk), jy + int(dyj), ix + int(dxi)]
+        gamma2 = float(d2) + ((cand_pred - ref_eval) / dd_denom) ** 2
+        np.minimum(min_gamma2, gamma2, out=min_gamma2)
+
+    gammas = np.sqrt(min_gamma2)
+    gamma_map_img: SpatialImage | None = None
+    if return_map:
+        g_vol = np.zeros(ref64.shape, dtype=np.float32)
+        g_vol[eval_coords[:, 0], eval_coords[:, 1], eval_coords[:, 2]] = gammas.astype(np.float32)
+        step = ProcessingStep(
+            name="evaluation.gamma_index",
+            parameters={
+                "dd_pct": float(dd_pct),
+                "dta_mm": float(dta_mm),
+                "dose_threshold_pct": float(dose_threshold_pct),
+                "local_normalization": local_normalization,
+            },
+        )
+        gamma_map_img = SpatialImage(
+            array=g_vol,
+            geometry=reference_dose.geometry,
+            intensity_unit="gamma",
+            lineage=(*reference_dose.lineage, step),
+        )
+
+    return GammaResult(
+        pass_rate=float(np.mean(gammas <= 1.0)),
+        mean_gamma=float(np.mean(gammas)),
+        max_gamma=float(np.max(gammas)),
+        p95_gamma=float(np.percentile(gammas, 95.0)),
+        dd_pct=float(dd_pct),
+        dta_mm=float(dta_mm),
+        dose_threshold_pct=float(dose_threshold_pct),
+        local_normalization=local_normalization,
+        n_evaluated_voxels=n_eval,
+        gamma_map=gamma_map_img,
         findings=tuple(findings),
     )

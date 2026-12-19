@@ -155,6 +155,32 @@ def _min_surface_distances(
     return out
 
 
+def _inplane_contour_edge_lengths(
+    mask: NDArray[np.bool_],
+    spacing_mm: tuple[float, float, float],
+) -> NDArray[np.float64]:
+    """Compute slice-wise exposed 2D contour edge length (mm) at each mask voxel."""
+    _sz, sy, sx = spacing_mm
+    n_rows, n_cols = mask.shape[1], mask.shape[2]
+    edge_grid = np.zeros(mask.shape, dtype=np.float64)
+
+    # Exposed horizontal edges (along columns, length = sx mm)
+    edge_grid[:, 0, :] += np.where(mask[:, 0, :], sx, 0.0)
+    edge_grid[:, -1, :] += np.where(mask[:, -1, :], sx, 0.0)
+    if n_rows > 1:
+        edge_grid[:, 1:, :] += (mask[:, 1:, :] & ~mask[:, :-1, :]) * sx
+        edge_grid[:, :-1, :] += (mask[:, :-1, :] & ~mask[:, 1:, :]) * sx
+
+    # Exposed vertical edges (along rows, length = sy mm)
+    edge_grid[:, :, 0] += np.where(mask[:, :, 0], sy, 0.0)
+    edge_grid[:, :, -1] += np.where(mask[:, :, -1], sy, 0.0)
+    if n_cols > 1:
+        edge_grid[:, :, 1:] += (mask[:, :, 1:] & ~mask[:, :, :-1]) * sy
+        edge_grid[:, :, :-1] += (mask[:, :, :-1] & ~mask[:, :, 1:]) * sy
+
+    return edge_grid
+
+
 def _coords_to_world_mm(
     coords_kji: NDArray[np.intp],
     geometry: SpatialGeometry | None,
@@ -191,6 +217,7 @@ class SegmentationMetrics:
     fp_voxels: int
     fn_voxels: int
     empty_case_status: EmptyCaseStatus
+    added_path_length_mm: float = 0.0
     findings: tuple[Finding, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -224,6 +251,7 @@ class SegmentationMetrics:
             "fp_voxels": int(self.fp_voxels),
             "fn_voxels": int(self.fn_voxels),
             "empty_case_status": self.empty_case_status,
+            "added_path_length_mm": _json_float("added_path_length_mm", self.added_path_length_mm),
             "nonfinite_metrics": nonfinite,
             "findings": [f.to_dict() for f in self.findings],
         }
@@ -309,6 +337,11 @@ def evaluate_segmentation(
     if pred_count == 0 or ref_count == 0:
         empty_status: EmptyCaseStatus = "pred_empty" if pred_count == 0 else "ref_empty"
         rel_err = -1.0 if empty_status == "pred_empty" else math.inf
+        apl_empty = (
+            float(np.sum(_inplane_contour_edge_lengths(ref_arr, sp)))
+            if empty_status == "pred_empty"
+            else 0.0
+        )
         return SegmentationMetrics(
             structure_name=structure_name,
             case_ref=case_ref,
@@ -326,6 +359,7 @@ def evaluate_segmentation(
             fp_voxels=fp,
             fn_voxels=fn,
             empty_case_status=empty_status,
+            added_path_length_mm=apl_empty,
             findings=(
                 Finding(
                     code="empty_mask_mismatch",
@@ -359,6 +393,10 @@ def evaluate_segmentation(
     hd95 = float(np.percentile(all_dists, 95.0))
     max_hd = float(np.max(all_dists))
 
+    ref_edge_grid = _inplane_contour_edge_lengths(ref_arr, sp)
+    ref_edges_at_boundary = ref_edge_grid[coords_r[:, 0], coords_r[:, 1], coords_r[:, 2]]
+    added_path_length = float(np.sum(ref_edges_at_boundary[d_r2p > tol_guard]))
+
     return SegmentationMetrics(
         structure_name=structure_name,
         case_ref=case_ref,
@@ -376,6 +414,7 @@ def evaluate_segmentation(
         fp_voxels=fp,
         fn_voxels=fn,
         empty_case_status="non_empty",
+        added_path_length_mm=added_path_length,
     )
 
 

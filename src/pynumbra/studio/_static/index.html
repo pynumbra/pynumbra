@@ -18,6 +18,7 @@
       --green: #10b981;
       --red: #ef4444;
       --amber: #f59e0b;
+      --rose: #f43f5e;
       --canvas-bg: #020617;
       --code-bg: #050b1a;
     }
@@ -34,6 +35,7 @@
       --green: #059669;
       --red: #dc2626;
       --amber: #d97706;
+      --rose: #e11d48;
       --canvas-bg: #0f172a;
       --code-bg: #f8fafc;
     }
@@ -51,7 +53,7 @@
       align-items: center;
       gap: 12px;
       flex-wrap: wrap;
-      padding: 12px 22px;
+      padding: 11px 22px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
     }
@@ -91,6 +93,7 @@
     }
     .btn:hover, nav button:hover { border-color: var(--cyan); }
     .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; }
     nav {
       display: flex;
       gap: 6px;
@@ -104,11 +107,11 @@
       color: #fff;
       border-color: var(--cyan);
     }
-    main { padding: 18px 22px; max-width: 1460px; margin: 0 auto; }
+    main { padding: 18px 22px; max-width: 1480px; margin: 0 auto; }
     .panel { display: none; }
     .panel.active { display: block; }
-    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
     .card {
       background: var(--card);
@@ -123,6 +126,16 @@
       border-radius: 8px;
       padding: 11px;
     }
+    .preset-card {
+      background: var(--card-alt);
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+    .preset-card:hover { border-color: var(--cyan); }
+    .preset-card.active { border-color: var(--cyan); background: rgba(0, 210, 255, 0.08); }
     .banner {
       border-left: 4px solid var(--amber);
       background: rgba(245, 158, 11, 0.11);
@@ -136,23 +149,24 @@
       background: rgba(0, 210, 255, 0.1);
     }
     h2, h3, h4 { margin-top: 0; margin-bottom: 10px; font-size: 15.5px; }
-    h4 { font-size: 13.5px; color: var(--muted); }
+    h4 { font-size: 13px; color: var(--muted); }
     table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; }
     th { color: var(--muted); font-weight: 600; }
     tr:hover td { background: rgba(37, 99, 235, 0.1); }
-    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; font-size: 12.5px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 11px; font-size: 12.5px; }
     select, input[type="text"], input[type="search"], input[type="number"] {
       background: var(--card-alt);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 5px 8px;
+      padding: 6px 8px;
       font-size: 12.5px;
     }
     input[type="range"] { accent-color: var(--cyan); vertical-align: middle; }
     .mpr-stage {
-      height: 320px;
+      height: 324px;
+      position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -161,13 +175,36 @@
       border: 1px solid var(--border);
       overflow: hidden;
     }
+    .plane-hdr { display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; font-size:14px; font-weight:700; }
+    .plane-dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
     canvas {
       max-width: 100%;
       max-height: 100%;
       display: block;
       background: var(--canvas-bg);
       cursor: crosshair;
+      user-select: none;
     }
+    .fmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(106px, 1fr));
+      gap: 8px;
+      max-height: 410px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .fmap-tile {
+      background: var(--card-alt);
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      padding: 6px;
+      cursor: pointer;
+      text-align: center;
+      font-size: 11px;
+    }
+    .fmap-tile:hover { border-color: var(--cyan); }
+    .fmap-tile.selected { border-color: var(--rose); background: rgba(244, 63, 94, 0.14); }
+    .fmap-tile canvas { width: 100%; height: 74px; object-fit: contain; border-radius: 4px; margin-bottom: 4px; }
     .bar-track {
       width: 100%;
       height: 10px;
@@ -191,12 +228,55 @@
     .pill-bad { color: #ef4444; background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.35); }
     .pill-warn-sm { color: #f59e0b; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.35); }
     .pill-off { color: var(--muted); background: rgba(148, 163, 184, 0.12); border: 1px solid var(--border); }
-    .legend-bar { height: 12px; width: 220px; border-radius: 6px; border: 1px solid var(--border); }
+    .legend-bar { height: 12px; width: 200px; border-radius: 6px; border: 1px solid var(--border); }
     .svg-wrap { width: 100%; overflow-x: auto; }
     svg.chart { width: 100%; height: auto; display: block; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
     .muted { color: var(--muted); font-size: 12px; }
-    .kpi-val { font-size: 22px; font-weight: 700; margin: 2px 0; }
+    .kpi-val { font-size: 21px; font-weight: 700; margin: 2px 0; }
+    .chip-row { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+    .status-toast { font-size: 12.5px; color: var(--cyan); min-height: 18px; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      width: min(680px, 100%);
+      max-height: 82vh;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .dir-list {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card-alt);
+      max-height: 300px;
+      overflow-y: auto;
+    }
+    .dir-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .dir-row:last-child { border-bottom: 0; }
+    .dir-row:hover { background: rgba(0, 210, 255, 0.10); }
   </style>
 </head>
 <body>
@@ -211,25 +291,234 @@
       <span id="model-badge" class="badge"></span>
     </div>
     <div class="header-actions">
-      <span class="pill-warn">Research Use Only — Read-only mirror of Python engine</span>
-      <button id="btn-theme" class="btn" title="Toggle Dark/Light Theme">Theme</button>
+      <span class="pill-warn">Research Use Only — All inference &amp; hooks run in Python</span>
+      <button id="btn-theme" class="btn">Theme</button>
       <a class="btn btn-primary" href="/api/export/session.json" download="pynumbra-studio-session.json">Export JSON</a>
     </div>
   </header>
 
   <nav id="tabs">
-    <button class="active" data-tab="cohort">1. Cohort &amp; Triage</button>
+    <button class="active" data-tab="workspace">1. Workspace &amp; Load</button>
     <button data-tab="viewer">2. 3-View MPR Viewer</button>
-    <button data-tab="graph">3. Model &amp; Executed Graph</button>
-    <button data-tab="channels">4. Channels &amp; Interventions</button>
+    <button data-tab="explorer">3. Neural Explorer (Live)</button>
+    <button data-tab="cohort">4. Cohort &amp; Triage</button>
     <button data-tab="analytics">5. Analytics &amp; Dose/DVH</button>
     <button data-tab="discovery">6. Discovery &amp; Clinical NLP</button>
     <button data-tab="comparison">7. Checkpoints &amp; Provenance</button>
   </nav>
 
   <main>
-    <!-- 1. Cohort & Triage -->
-    <section id="tab-cohort" class="panel active">
+    <!-- 1. Workspace & Load -->
+    <section id="tab-workspace" class="panel active">
+      <div class="card">
+        <h3>Built-In Multimodal Research Workspaces</h3>
+        <div id="preset-cards" class="grid-2"></div>
+        <div id="workspace-status-msg" class="status-toast"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Load Local DICOM / RT Directory (No CLI Flags Required)</h3>
+          <div class="controls">
+            <input type="text" id="dicom-path-input" placeholder="/path/to/dicom_folder" style="flex:1;min-width:200px;" />
+            <button id="btn-browse-dicom" class="btn" type="button">Browse...</button>
+            <label><input type="checkbox" id="dicom-recursive" checked /> Recursive</label>
+            <button id="btn-scan-dicom" class="btn btn-primary" type="button">Scan Folder</button>
+          </div>
+          <div id="local-hints" class="chip-row"></div>
+          <div id="dicom-load-msg" class="status-toast" style="margin-bottom:6px;"></div>
+          <div id="dicom-scan-results">
+            <p class="muted">Use <strong>Browse...</strong> to pick a folder via the file explorer, type a path, or click a detected dataset chip, then press <strong>Scan Folder</strong>.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Select Model Adapter &amp; Run Live Introspection</h3>
+          <div id="model-selector-list" style="margin-bottom:12px;"></div>
+          <div class="controls">
+            <label>Target Case: <select id="ws-run-case"></select></label>
+            <button id="btn-run-model" class="btn btn-primary" type="button">Run Model &amp; Open Neural Explorer</button>
+          </div>
+          <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;">
+          <h4>Load or Save Offline Session Bundle (`session.json`)</h4>
+          <div class="controls">
+            <input type="text" id="session-dir-input" placeholder="/tmp/pynumbra_studio_session" style="flex:1;min-width:180px;" />
+            <button id="btn-browse-session" class="btn" type="button">Browse...</button>
+            <button id="btn-load-session" class="btn" type="button">Load</button>
+            <button id="btn-save-session" class="btn" type="button">Save</button>
+          </div>
+          <div id="session-io-msg" class="status-toast"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 3-View MPR Viewer -->
+    <section id="tab-viewer" class="panel">
+      <div id="viewer-source-banner" class="banner banner-info" style="display:none;justify-content:space-between;align-items:center;gap:12px;">
+        <span id="viewer-source-text"></span>
+        <button id="btn-banner-load-real" class="btn btn-sm btn-primary" type="button">Load Real DICOM...</button>
+      </div>
+      <div class="card">
+        <div class="controls">
+          <label>Case: <select id="viewer-case"></select></label>
+          <label>Window:
+            <select id="window-preset">
+              <option value="soft">Soft Tissue (W=400, L=40)</option>
+              <option value="lung">Lung (W=1500, L=-600)</option>
+              <option value="bone">Bone (W=2000, L=400)</option>
+              <option value="auto">Full Range</option>
+              <option value="custom">Custom W/L</option>
+            </select>
+          </label>
+          <label>W: <input type="number" id="wl-width" value="400" style="width:72px;" /></label>
+          <label>L: <input type="number" id="wl-level" value="40" style="width:72px;" /></label>
+          <label>Overlay: <select id="overlay-select"></select></label>
+          <label>Opacity: <input type="range" id="overlay-alpha" min="0" max="100" value="45" style="width:86px;" /></label>
+          <label><input type="checkbox" id="chk-gt" checked /> GT</label>
+          <label><input type="checkbox" id="chk-pred" checked /> Pred</label>
+          <label><input type="checkbox" id="chk-err" /> Error Map</label>
+          <label><input type="checkbox" id="chk-ov" checked /> Overlay</label>
+          <label><input type="checkbox" id="chk-cross" checked /> Crosshairs</label>
+          <button id="btn-reset-mpr-zoom" class="btn btn-sm" type="button">Reset Zoom</button>
+        </div>
+
+        <div class="controls" id="overlay-legend-row" style="padding:8px 10px;background:var(--card-alt);border-radius:8px;border:1px solid var(--border);">
+          <strong id="ov-legend-title" style="font-size:12.5px;">Overlay</strong>
+          <span id="ov-min" class="mono muted">0</span>
+          <div id="ov-legend-bar" class="legend-bar"></div>
+          <span id="ov-max" class="mono muted">1</span>
+          <span id="ov-baseline" class="muted"></span>
+        </div>
+
+        <div class="grid-3">
+          <div>
+            <div class="plane-hdr">
+              <span><span class="plane-dot" style="background:var(--rose);"></span>Axial (S)</span>
+              <span style="display:flex;align-items:center;gap:4px;">
+                <span id="lbl-axial" class="muted mono"></span>
+                <button class="btn btn-sm mpr-zoom-out" data-plane="axial" type="button" title="Zoom out">−</button>
+                <button class="btn btn-sm mpr-zoom-reset mono" id="zoom-lbl-axial" data-plane="axial" type="button" title="Reset zoom &amp; pan">1.0x</button>
+                <button class="btn btn-sm mpr-zoom-in" data-plane="axial" type="button" title="Zoom in">+</button>
+              </span>
+            </div>
+            <input type="range" id="rng-axial" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--rose);" />
+            <div class="mpr-stage"><canvas id="cvs-axial"></canvas></div>
+          </div>
+          <div>
+            <div class="plane-hdr">
+              <span><span class="plane-dot" style="background:var(--green);"></span>Coronal (R)</span>
+              <span style="display:flex;align-items:center;gap:4px;">
+                <span id="lbl-coronal" class="muted mono"></span>
+                <button class="btn btn-sm mpr-zoom-out" data-plane="coronal" type="button" title="Zoom out">−</button>
+                <button class="btn btn-sm mpr-zoom-reset mono" id="zoom-lbl-coronal" data-plane="coronal" type="button" title="Reset zoom &amp; pan">1.0x</button>
+                <button class="btn btn-sm mpr-zoom-in" data-plane="coronal" type="button" title="Zoom in">+</button>
+              </span>
+            </div>
+            <input type="range" id="rng-coronal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--green);" />
+            <div class="mpr-stage"><canvas id="cvs-coronal"></canvas></div>
+          </div>
+          <div>
+            <div class="plane-hdr">
+              <span><span class="plane-dot" style="background:var(--amber);"></span>Sagittal (C)</span>
+              <span style="display:flex;align-items:center;gap:4px;">
+                <span id="lbl-sagittal" class="muted mono"></span>
+                <button class="btn btn-sm mpr-zoom-out" data-plane="sagittal" type="button" title="Zoom out">−</button>
+                <button class="btn btn-sm mpr-zoom-reset mono" id="zoom-lbl-sagittal" data-plane="sagittal" type="button" title="Reset zoom &amp; pan">1.0x</button>
+                <button class="btn btn-sm mpr-zoom-in" data-plane="sagittal" type="button" title="Zoom in">+</button>
+              </span>
+            </div>
+            <input type="range" id="rng-sagittal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--amber);" />
+            <div class="mpr-stage"><canvas id="cvs-sagittal"></canvas></div>
+          </div>
+        </div>
+
+        <div id="voxel-readout" class="card-muted mono" style="margin-top:12px;font-size:12px;">
+          Click/drag: sync crosshairs (Rose=Axial, Emerald=Coronal, Amber=Sagittal) | Wheel: slices | Pinch or Ctrl+Wheel / +/-: zoom | Shift-drag or Right-drag: pan.
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Neural Explorer (Live) -->
+    <section id="tab-explorer" class="panel">
+      <div class="card">
+        <div class="controls" style="justify-content:space-between;">
+          <div class="controls" style="margin:0;">
+            <label>Case: <select id="exp-case"></select></label>
+            <label>Model: <select id="exp-model"></select></label>
+            <span id="exp-crop-note" class="muted"></span>
+          </div>
+          <div class="controls" style="margin:0;">
+            <span id="exp-cap-pills"></span>
+            <button id="btn-copy-mermaid" class="btn btn-sm">Copy Mermaid</button>
+          </div>
+        </div>
+        <div id="exp-mm-controls" class="card-muted" style="display:none;margin-bottom:12px;"></div>
+        <h4>Architecture Flow &amp; Live Executed Layers (Click a layer block to inspect feature maps)</h4>
+        <div id="exp-arch-svg" class="svg-wrap"></div>
+        <div id="graph-unexecuted" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="grid-3">
+        <!-- Left: Input & Spatial Occlusion -->
+        <div class="card">
+          <h3>1. Input &amp; Spatial Occlusion</h3>
+          <div class="controls">
+            <label>Radius: <input type="range" id="occ-radius" min="1" max="10" value="3" style="width:80px;" /> <span id="occ-rad-lbl" class="mono">3</span></label>
+            <label>Fill: <input type="number" id="occ-fill" value="-1000" style="width:68px;" /></label>
+            <button id="btn-run-occ" class="btn btn-primary btn-sm">Run Occlusion</button>
+            <button id="btn-reset-exp" class="btn btn-sm">Reset</button>
+          </div>
+          <div class="mpr-stage" style="height:240px;"><canvas id="cvs-exp-input"></canvas></div>
+          <div id="occ-status" class="muted mono" style="margin-top:8px;">Click input canvas to place circular probe centered at current slice.</div>
+        </div>
+
+        <!-- Center: Live Channel Feature Maps Grid -->
+        <div class="card">
+          <div class="controls" style="justify-content:space-between;">
+            <h3 style="margin:0;">2. Layer Feature Maps (Click to Ablate)</h3>
+            <select id="exp-layer-select"></select>
+          </div>
+          <div class="controls">
+            <label>Mode:
+              <select id="exp-ablate-mode">
+                <option value="zero">Zero Channel (mute)</option>
+                <option value="mean">Mean-Clamp Channel</option>
+              </select>
+            </label>
+            <button id="btn-clear-ch" class="btn btn-sm">Clear Channel Mutes</button>
+            <span id="exp-layer-meta" class="muted mono"></span>
+          </div>
+          <div id="exp-fmap-grid" class="fmap-grid"></div>
+        </div>
+
+        <!-- Right: Live Prediction & Causal Delta -->
+        <div class="card">
+          <h3>3. Prediction &amp; Causal Intervention Delta</h3>
+          <div id="exp-cls-head" class="card-muted" style="display:none;margin-bottom:10px;"></div>
+          <div class="grid-3" style="grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;">
+            <div>
+              <div class="muted" style="text-align:center;">Baseline Prob</div>
+              <canvas id="cvs-exp-base" style="width:100%;height:110px;"></canvas>
+            </div>
+            <div>
+              <div class="muted" style="text-align:center;">Intervened</div>
+              <canvas id="cvs-exp-int" style="width:100%;height:110px;"></canvas>
+            </div>
+            <div>
+              <div class="muted" style="text-align:center;">Delta (RdBu)</div>
+              <canvas id="cvs-exp-diff" style="width:100%;height:110px;"></canvas>
+            </div>
+          </div>
+          <div id="exp-delta-summary" class="card-muted mono" style="font-size:12px;"></div>
+          <div class="banner banner-info" style="margin-top:10px;margin-bottom:0;">
+            <strong>Interpretability Guardrail:</strong> Layer feature maps are descriptive; causal claims require comparing channel/occlusion deltas against matched random controls on held-out cases.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Cohort & Triage -->
+    <section id="tab-cohort" class="panel">
       <div id="cohort-stats" class="grid-4"></div>
       <div class="card">
         <h3>Case Triage &amp; Multimodal Inventory</h3>
@@ -248,16 +537,7 @@
         </div>
         <table>
           <thead>
-            <tr>
-              <th>Case ID</th>
-              <th>Subgroup</th>
-              <th>Shape (S,R,C)</th>
-              <th>Spacing (mm)</th>
-              <th>Modalities</th>
-              <th>Metrics</th>
-              <th>Notes</th>
-              <th>Inspect</th>
-            </tr>
+            <tr><th>Case ID</th><th>Subgroup</th><th>Shape (S,R,C)</th><th>Spacing (mm)</th><th>Modalities</th><th>Metrics</th><th>Notes</th><th>Actions</th></tr>
           </thead>
           <tbody id="case-table"></tbody>
         </table>
@@ -265,120 +545,6 @@
       <div class="card" id="subgroup-card" style="display:none;">
         <h3>Subgroup Metric Breakdown</h3>
         <div id="subgroup-table"></div>
-      </div>
-    </section>
-
-    <!-- 2. 3-View MPR Viewer -->
-    <section id="tab-viewer" class="panel">
-      <div class="card">
-        <div class="controls">
-          <label>Case: <select id="viewer-case"></select></label>
-          <label>Window:
-            <select id="window-preset">
-              <option value="soft">Soft Tissue (W=400, L=40)</option>
-              <option value="lung">Lung (W=1500, L=-600)</option>
-              <option value="bone">Bone (W=2000, L=400)</option>
-              <option value="auto">Full Range</option>
-              <option value="custom">Custom W/L</option>
-            </select>
-          </label>
-          <label>W: <input type="number" id="wl-width" value="400" style="width:72px;" /></label>
-          <label>L: <input type="number" id="wl-level" value="40" style="width:72px;" /></label>
-          <label>Overlay: <select id="overlay-select"></select></label>
-          <label>Opacity: <input type="range" id="overlay-alpha" min="0" max="100" value="48" style="width:90px;" /></label>
-          <label><input type="checkbox" id="chk-gt" checked /> GT</label>
-          <label><input type="checkbox" id="chk-pred" checked /> Pred</label>
-          <label><input type="checkbox" id="chk-err" /> Error Map</label>
-          <label><input type="checkbox" id="chk-ov" checked /> Overlay</label>
-          <label><input type="checkbox" id="chk-cross" checked /> Crosshairs</label>
-        </div>
-
-        <div class="controls" id="overlay-legend-row" style="padding:8px 10px;background:var(--card-alt);border-radius:8px;border:1px solid var(--border);">
-          <strong id="ov-legend-title" style="font-size:12.5px;">Overlay</strong>
-          <span id="ov-min" class="mono muted">0</span>
-          <div id="ov-legend-bar" class="legend-bar"></div>
-          <span id="ov-max" class="mono muted">1</span>
-          <span id="ov-baseline" class="muted"></span>
-        </div>
-
-        <div class="grid-3">
-          <div>
-            <h3>Axial (S) <span id="lbl-axial" class="muted mono"></span></h3>
-            <input type="range" id="rng-axial" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;" />
-            <div class="mpr-stage"><canvas id="cvs-axial"></canvas></div>
-          </div>
-          <div>
-            <h3>Coronal (R) <span id="lbl-coronal" class="muted mono"></span></h3>
-            <input type="range" id="rng-coronal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;" />
-            <div class="mpr-stage"><canvas id="cvs-coronal"></canvas></div>
-          </div>
-          <div>
-            <h3>Sagittal (C) <span id="lbl-sagittal" class="muted mono"></span></h3>
-            <input type="range" id="rng-sagittal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;" />
-            <div class="mpr-stage"><canvas id="cvs-sagittal"></canvas></div>
-          </div>
-        </div>
-
-        <div id="voxel-readout" class="card-muted mono" style="margin-top:12px;font-size:12px;">
-          Click any slice to lock 3D crosshairs &amp; inspect exact LPS coordinates (mm), HU, masks, and overlays. Scroll wheel steps slices.
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. Model & Executed Graph -->
-    <section id="tab-graph" class="panel">
-      <div class="card">
-        <h3>Model Contract &amp; Capability Negotiation</h3>
-        <div id="model-cap-grid" style="margin-bottom:10px;"></div>
-        <div id="graph-meta" class="muted"></div>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <div class="controls" style="justify-content:space-between;margin-bottom:6px;">
-            <h3 style="margin:0;">Executed Computation Graph (Click Node)</h3>
-            <button id="btn-copy-mermaid" class="btn">Copy Mermaid</button>
-          </div>
-          <div class="controls muted" style="margin-bottom:8px;">
-            <span class="pill pill-ok">Blue: Executed Once</span>
-            <span class="pill pill-warn-sm">Amber: Reused Weight-Tied Call</span>
-          </div>
-          <div id="graph-svg" class="svg-wrap"></div>
-        </div>
-        <div class="card">
-          <h3>Node Inspector &amp; Dynamic Control-Flow Diagnostics</h3>
-          <div id="graph-node-detail" class="card-muted" style="margin-bottom:12px;">Select a node in the executed graph to inspect tensor shapes &amp; parameters.</div>
-          <div id="graph-unexecuted" style="margin-bottom:12px;"></div>
-          <div id="graph-table-wrap"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. Channels & Interventions -->
-    <section id="tab-channels" class="panel">
-      <div class="grid-2">
-        <div class="card">
-          <div class="controls" style="justify-content:space-between;">
-            <h3 style="margin:0;">Channel Health Diagnostics</h3>
-            <label>Layer: <select id="channel-layer-select"></select></label>
-          </div>
-          <div id="channel-diag-body"></div>
-        </div>
-        <div class="card">
-          <h3>Channel Ablation vs. Matched Random Controls</h3>
-          <div id="channel-abl-svg" class="svg-wrap"></div>
-          <div id="channel-abl-body" style="margin-top:10px;"></div>
-        </div>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <h3>Attribution &amp; Controlled Spatial Occlusion</h3>
-          <div id="interventions-body"></div>
-        </div>
-        <div class="card">
-          <h3>Multi-Modal / Multi-Omic Ablation Sensitivity</h3>
-          <div id="modality-abl-svg" class="svg-wrap"></div>
-          <div id="modality-abl-body" style="margin-top:10px;"></div>
-        </div>
       </div>
     </section>
 
@@ -422,11 +588,12 @@
           <h3>Cases &times; Modalities Availability Matrix</h3>
           <div id="modality-matrix-body"></div>
           <div id="discovery-clusters-body" style="margin-top:12px;"></div>
+          <div id="modality-abl-wrap" style="margin-top:12px;"></div>
         </div>
       </div>
       <div class="card">
         <h3>Clinical NLP Evidence-Span Provenance Audit</h3>
-        <div class="banner"><strong>Scientific Guardrail:</strong> Verification checks citation substring grounding; unverified free-text rationales never prove model reasoning (`reasoning_not_verified`). Raw clinical text stays private and is never emitted.</div>
+        <div class="banner"><strong>Scientific Guardrail:</strong> Verification checks citation substring grounding; unverified free-text rationales never prove model reasoning (<code>reasoning_not_verified</code>). Raw clinical text stays private and is never emitted.</div>
         <div id="nlp-body"></div>
       </div>
     </section>
@@ -442,7 +609,7 @@
           <h3>RunManifests &amp; CaseManifests (SHA-256 Provenance)</h3>
           <div class="controls" style="justify-content:space-between;">
             <span class="muted">Deterministic, identifier-free JSON bundles</span>
-            <button id="btn-copy-manifests" class="btn">Copy JSON</button>
+            <button id="btn-copy-manifests" class="btn btn-sm">Copy JSON</button>
           </div>
           <pre id="manifest-body"></pre>
         </div>
@@ -450,15 +617,57 @@
     </section>
   </main>
 
+  <div id="dir-browser-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dir-modal-title">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 id="dir-modal-title" style="margin:0;">Select Local Directory</h3>
+        <button id="btn-dir-close-x" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <div id="dir-bookmarks" class="chip-row" style="margin-bottom:0;"></div>
+      <div class="controls" style="margin-bottom:0;">
+        <button id="btn-dir-up" class="btn btn-sm" type="button">Up (..)</button>
+        <input type="text" id="dir-current-input" style="flex:1;" />
+        <button id="btn-dir-go" class="btn btn-sm" type="button">Go</button>
+      </div>
+      <div id="dir-browse-error" class="muted" style="color:var(--rose);display:none;"></div>
+      <div id="dir-entries" class="dir-list"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="dir-footer-meta" class="muted mono"></span>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-dir-cancel" class="btn" type="button">Cancel</button>
+          <button id="btn-dir-select" class="btn btn-primary" type="button">Select This Folder</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     const state = {
+      wsStatus: null,
       overview: null,
       activeCase: null,
       crosshair: { s: 0, r: 0, c: 0 },
       lastPlane: "axial",
       planes: { axial: null, coronal: null, sagittal: null },
-      graph: null,
-      channels: null,
+      offscreen: { axial: null, coronal: null, sagittal: null },
+      sliceCache: new Map(),
+      planeDesired: { axial: 0, coronal: 0, sagittal: 0 },
+      planeInFlight: { axial: false, coronal: false, sagittal: false },
+      wheelAccum: { axial: 0, coronal: 0, sagittal: 0 },
+      rafCrosshair: null,
+      voxelTimer: null,
+      voxelSeq: 0,
+      view: {
+        axial: { zoom: 1, panX: 0, panY: 0 },
+        coronal: { zoom: 1, panX: 0, panY: 0 },
+        sagittal: { zoom: 1, panX: 0, panY: 0 },
+      },
+      panning: null,
+      draggingPlane: null,
+      explorer: null,
+      expLayerData: null,
+      mutedChannels: new Set(),
+      occCenter: null,
       manifestsText: "",
     };
 
@@ -476,18 +685,27 @@
       try { localStorage.setItem("pynumbra_studio_theme", nxt); } catch (_) {}
     });
 
-    async function fetchJson(url) {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status} on ${url}`);
-      return res.json();
+    async function fetchJson(url, opts = undefined) {
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function postJson(url, body) {
+      return fetchJson(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
     }
 
     function esc(v) {
       return String(v ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
     }
 
-    function fmt(v, digits = 3) {
-      return typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "-";
+    function fmt(v, d = 3) {
+      return typeof v === "number" && Number.isFinite(v) ? v.toFixed(d) : "-";
     }
 
     function activateTab(tabName) {
@@ -498,23 +716,27 @@
 
     document.addEventListener("keydown", e => {
       if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
-      const tabOrder = ["cohort", "viewer", "graph", "channels", "analytics", "discovery", "comparison"];
+      const tabOrder = ["workspace", "viewer", "explorer", "cohort", "analytics", "discovery", "comparison"];
       const num = parseInt(e.key, 10);
       if (num >= 1 && num <= tabOrder.length) activateTab(tabOrder[num - 1]);
       if (document.getElementById("tab-viewer").classList.contains("active") && (e.key === "[" || e.key === "]")) {
         const rng = document.getElementById("rng-" + state.lastPlane);
         const nxt = Number(rng.value) + (e.key === "]" ? 1 : -1);
-        if (nxt >= 0 && nxt <= Number(rng.max)) { rng.value = nxt; loadPlane(state.lastPlane); }
+        if (nxt >= 0 && nxt <= Number(rng.max)) {
+          rng.value = nxt;
+          onSliceSliderMove(state.lastPlane, nxt);
+        }
       }
     });
 
     function colormapRGB(name, t) {
       const u = Math.max(0, Math.min(1, t));
       if (name === "viridis") {
-        const r = Math.round(68 + 185 * Math.pow(u, 1.5));
-        const g = Math.round(1 + 225 * Math.sin(u * Math.PI * 0.8));
-        const b = Math.round(84 + 140 * Math.sin((1 - u) * Math.PI * 0.75) * (1 - u * 0.5));
-        return [Math.min(255, r), Math.min(255, g), Math.min(255, b)];
+        return [
+          Math.min(255, Math.round(68 + 185 * Math.pow(u, 1.5))),
+          Math.min(255, Math.round(1 + 225 * Math.sin(u * Math.PI * 0.8))),
+          Math.min(255, Math.round(84 + 140 * Math.sin((1 - u) * Math.PI * 0.75) * (1 - u * 0.5))),
+        ];
       }
       if (name === "rdbu") {
         if (u < 0.5) {
@@ -525,16 +747,57 @@
         return [Math.round(248 - 70 * s), Math.round(247 - 215 * s), Math.round(250 - 210 * s)];
       }
       if (name === "turbo") {
-        const r = Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 3))));
-        const g = Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 2))));
-        const b = Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 1))));
-        return [r, g, b];
+        return [
+          Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 3)))),
+          Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 2)))),
+          Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * u - 1)))),
+        ];
       }
-      // inferno default
-      const r = Math.round(255 * Math.min(1, u * 1.45));
-      const g = Math.round(255 * Math.pow(u, 2.0));
-      const b = Math.round(255 * (0.45 * Math.sin(u * Math.PI) + 0.35 * Math.pow(u, 4)));
-      return [r, g, b];
+      return [
+        Math.round(255 * Math.min(1, u * 1.45)),
+        Math.round(255 * Math.pow(u, 2.0)),
+        Math.round(255 * (0.45 * Math.sin(u * Math.PI) + 0.35 * Math.pow(u, 4))),
+      ];
+    }
+
+    function drawHeatmap2d(canvas, mat, lo, hi, cmap, marker = null) {
+      if (!canvas || !mat || !mat.length) return;
+      const h = mat.length, w = mat[0].length;
+      const off = document.createElement("canvas");
+      off.width = w; off.height = h;
+      const octx = off.getContext("2d");
+      const img = octx.createImageData(w, h);
+      const span = Math.max(1e-6, hi - lo);
+      for (let r = 0; r < h; r++) {
+        for (let c = 0; c < w; c++) {
+          const t = (mat[r][c] - lo) / span;
+          let R, G, B;
+          if (cmap === "gray") {
+            const g = Math.max(0, Math.min(255, Math.round(t * 255)));
+            R = g; G = g; B = g;
+          } else {
+            [R, G, B] = colormapRGB(cmap, t);
+          }
+          const idx = (r * w + c) * 4;
+          img.data[idx] = R; img.data[idx + 1] = G; img.data[idx + 2] = B; img.data[idx + 3] = 255;
+        }
+      }
+      octx.putImageData(img, 0, 0);
+      canvas.width = Math.max(96, w * 3);
+      canvas.height = Math.max(96, h * 3);
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
+      if (marker) {
+        const mx = ((marker.c + 0.5) / w) * canvas.width;
+        const my = ((marker.r + 0.5) / h) * canvas.height;
+        const radPx = (marker.radius / Math.max(1, w)) * canvas.width;
+        ctx.strokeStyle = "#f43f5e";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(mx, my, Math.max(4, radPx), 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
 
     function updateLegendBar(meta, ovMin, ovMax) {
@@ -546,8 +809,8 @@
       const stops = [0, 0.25, 0.5, 0.75, 1].map(t => `rgb(${colormapRGB(cmap, t).join(",")}) ${t * 100}%`).join(", ");
       bar.style.background = `linear-gradient(90deg, ${stops})`;
       document.getElementById("ov-legend-title").textContent = `${meta?.label || "Overlay"} (${meta?.intensity_unit || "unit"})`;
-      document.getElementById("ov-min").textContent = (ovMin ?? 0).toFixed(2);
-      document.getElementById("ov-max").textContent = (ovMax ?? 1).toFixed(2);
+      document.getElementById("ov-min").textContent = fmt(ovMin ?? 0, 2);
+      document.getElementById("ov-max").textContent = fmt(ovMax ?? 1, 2);
       document.getElementById("ov-baseline").textContent = meta?.baseline_description ? `Baseline: ${meta.baseline_description}` : "";
     }
 
@@ -570,11 +833,9 @@
       return [l - w / 2, l + w / 2];
     }
 
-    function drawPlaneCanvas(plane, payload) {
-      const cvs = document.getElementById("cvs-" + plane);
+    function buildOffscreenPlane(plane, payload) {
       const h = payload.height, w = payload.width;
       const flipV = Boolean(payload.flip_vertical);
-
       const off = document.createElement("canvas");
       off.width = w; off.height = h;
       const octx = off.getContext("2d");
@@ -622,76 +883,439 @@
         }
       }
       octx.putImageData(imgData, 0, 0);
+      state.offscreen[plane] = off;
+    }
 
-      // Scale visible canvas buffer to true physical aspect ratio inside 360x316 box
+    function updateZoomLabel(plane) {
+      const el = document.getElementById("zoom-lbl-" + plane);
+      if (el) el.textContent = `${state.view[plane].zoom.toFixed(1)}x`;
+    }
+
+    function resetPlaneView(plane) {
+      state.view[plane] = { zoom: 1, panX: 0, panY: 0 };
+      updateZoomLabel(plane);
+      scheduleCrosshairRedraw();
+    }
+
+    function resetAllPlaneViews() {
+      for (const pl of ["axial", "coronal", "sagittal"]) {
+        state.view[pl] = { zoom: 1, panX: 0, panY: 0 };
+        updateZoomLabel(pl);
+      }
+      scheduleCrosshairRedraw();
+    }
+
+    function setPlaneZoom(plane, newZoom, focusSx = null, focusSy = null) {
+      const cvs = document.getElementById("cvs-" + plane);
+      const dispW = cvs?.width || 360;
+      const dispH = cvs?.height || 240;
+      const v = state.view[plane];
+      const clamped = Math.max(0.5, Math.min(8.0, newZoom));
+      if (Math.abs(clamped - 1.0) < 0.02) {
+        v.zoom = 1.0;
+        v.panX = 0;
+        v.panY = 0;
+      } else {
+        const sx = focusSx == null ? dispW / 2 : focusSx;
+        const sy = focusSy == null ? dispH / 2 : focusSy;
+        const ix = (sx - dispW / 2 - v.panX) / v.zoom + dispW / 2;
+        const iy = (sy - dispH / 2 - v.panY) / v.zoom + dispH / 2;
+        v.zoom = clamped;
+        v.panX = sx - dispW / 2 - (ix - dispW / 2) * clamped;
+        v.panY = sy - dispH / 2 - (iy - dispH / 2) * clamped;
+      }
+      updateZoomLabel(plane);
+      scheduleCrosshairRedraw();
+    }
+
+    function compositePlaneCrosshairs(plane) {
+      const payload = state.planes[plane];
+      const off = state.offscreen[plane];
+      if (!payload || !off) return;
+      const cvs = document.getElementById("cvs-" + plane);
+      const h = payload.height, w = payload.width;
+      const flipV = Boolean(payload.flip_vertical);
+
       const physRatio = (h * (payload.pixel_aspect || 1.0)) / Math.max(1, w);
       let dispW = 360, dispH = Math.round(dispW * physRatio);
-      if (dispH > 316) { dispH = 316; dispW = Math.max(60, Math.round(dispH / Math.max(1e-4, physRatio))); }
-      if (dispH < 48) { dispH = 48; }
+      if (dispH > 318) { dispH = 318; dispW = Math.max(60, Math.round(dispH / Math.max(1e-4, physRatio))); }
+      if (dispH < 48) dispH = 48;
       cvs.width = dispW; cvs.height = dispH;
       const ctx = cvs.getContext("2d");
-      ctx.imageSmoothingEnabled = true;
+      const v = state.view[plane];
+      ctx.imageSmoothingEnabled = v.zoom < 2.5;
       ctx.clearRect(0, 0, dispW, dispH);
+      ctx.save();
+      ctx.translate(dispW / 2 + v.panX, dispH / 2 + v.panY);
+      ctx.scale(v.zoom, v.zoom);
+      ctx.translate(-dispW / 2, -dispH / 2);
       ctx.drawImage(off, 0, 0, dispW, dispH);
+      ctx.restore();
 
       if (document.getElementById("chk-cross").checked) {
         const sr = payload.stride_r || payload.stride || 1;
         const sc = payload.stride_c || payload.stride || 1;
-        let ry = 0, rx = 0;
-        if (plane === "axial") { ry = state.crosshair.r / sr; rx = state.crosshair.c / sc; }
-        else if (plane === "coronal") { ry = state.crosshair.s / sr; rx = state.crosshair.c / sc; }
-        else { ry = state.crosshair.s / sr; rx = state.crosshair.r / sc; }
-        if (flipV) ry = h - 1 - ry;
-        const px = ((rx + 0.5) / Math.max(1, w)) * dispW;
-        const py = ((ry + 0.5) / Math.max(1, h)) * dispH;
-        ctx.strokeStyle = "rgba(250, 204, 21, 0.9)";
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.moveTo(px, 0); ctx.lineTo(px, dispH);
-        ctx.moveTo(0, py); ctx.lineTo(dispW, py);
-        ctx.stroke();
+        // Each crosshair line inherits the EXACT color of the orthogonal slice it represents:
+        // Axial(S) = Rose (#f43f5e), Coronal(R) = Emerald (#10b981), Sagittal(C) = Amber (#f59e0b)
+        let hPos = 0, vPos = 0, hCol = "#f43f5e", vCol = "#f59e0b";
+        if (plane === "axial") {
+          hPos = state.crosshair.r / sr; hCol = "#10b981"; // Coronal horizontal line
+          vPos = state.crosshair.c / sc; vCol = "#f59e0b"; // Sagittal vertical line
+        } else if (plane === "coronal") {
+          hPos = state.crosshair.s / sr; hCol = "#f43f5e"; // Axial horizontal line
+          vPos = state.crosshair.c / sc; vCol = "#f59e0b"; // Sagittal vertical line
+        } else {
+          hPos = state.crosshair.s / sr; hCol = "#f43f5e"; // Axial horizontal line
+          vPos = state.crosshair.r / sc; vCol = "#10b981"; // Coronal vertical line
+        }
+        if (flipV) hPos = h - 1 - hPos;
+        const ix = ((vPos + 0.5) / Math.max(1, w)) * dispW;
+        const iy = ((hPos + 0.5) / Math.max(1, h)) * dispH;
+        const px = dispW / 2 + (ix - dispW / 2) * v.zoom + v.panX;
+        const py = dispH / 2 + (iy - dispH / 2) * v.zoom + v.panY;
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = hCol;
+        ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(dispW, py); ctx.stroke();
+        ctx.strokeStyle = vCol;
+        ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, dispH); ctx.stroke();
       }
+      // Subtle orientation indicators
+      ctx.fillStyle = "rgba(248, 250, 252, 0.72)";
+      ctx.font = "600 11px sans-serif";
+      const [topLbl, botLbl, leftLbl, rightLbl] = plane === "axial"
+        ? ["A", "P", "R", "L"]
+        : (plane === "coronal" ? ["S", "I", "R", "L"] : ["S", "I", "A", "P"]);
+      ctx.fillText(topLbl, dispW / 2 - 4, 12);
+      ctx.fillText(botLbl, dispW / 2 - 4, dispH - 5);
+      ctx.fillText(leftLbl, 5, dispH / 2 + 4);
+      ctx.fillText(rightLbl, dispW - 13, dispH / 2 + 4);
+    }
+
+    function effectiveOverlayKey() {
+      const ovSel = document.getElementById("overlay-select").value || "none";
+      const showOv = document.getElementById("chk-ov").checked;
+      return showOv && ovSel !== "none" ? ovSel : "none";
+    }
+
+    function sliceCacheKey(caseId, plane, index, ovKey) {
+      return `${caseId}|${plane}|${index}|${ovKey}`;
+    }
+
+    function cachePutSlice(key, data) {
+      if (state.sliceCache.has(key)) state.sliceCache.delete(key);
+      state.sliceCache.set(key, data);
+      if (state.sliceCache.size > 150) {
+        const oldest = state.sliceCache.keys().next().value;
+        if (oldest !== undefined) state.sliceCache.delete(oldest);
+      }
+    }
+
+    function scheduleCrosshairRedraw() {
+      if (state.rafCrosshair != null) return;
+      state.rafCrosshair = requestAnimationFrame(() => {
+        state.rafCrosshair = null;
+        ["axial", "coronal", "sagittal"].forEach(compositePlaneCrosshairs);
+      });
     }
 
     async function updateVoxelReadout() {
       if (!state.activeCase) return;
+      const cid = state.activeCase;
       const { s, r, c } = state.crosshair;
+      const seq = ++state.voxelSeq;
       try {
-        const vx = await fetchJson(`/api/cases/${encodeURIComponent(state.activeCase)}/voxel?s=${s}&r=${r}&c=${c}`);
+        const vx = await fetchJson(`/api/cases/${encodeURIComponent(cid)}/voxel?s=${s}&r=${r}&c=${c}`);
+        if (seq !== state.voxelSeq || cid !== state.activeCase) return;
         const ovText = Object.entries(vx.overlays || {}).map(([k, o]) => `${k}=${o.value.toFixed(3)} ${o.unit}`).join(" | ");
         const errLabels = { 0: "TN", 1: "TP", 2: "FP", 3: "FN" };
         document.getElementById("voxel-readout").textContent =
-          `Voxel (S,R,C)=[${s}, ${r}, ${c}] | Physical LPS (mm)=[${vx.lps_mm.join(", ")}] | ` +
+          `Crosshair (S,R,C)=[${s}, ${r}, ${c}] | LPS (mm)=[${vx.lps_mm.join(", ")}] | ` +
           `Intensity=${vx.intensity.toFixed(2)} ${vx.intensity_unit} | ` +
           `GT=${vx.in_reference_mask} Pred=${vx.in_prediction_mask} Err=${vx.error_code == null ? "-" : errLabels[vx.error_code]}` +
           (ovText ? ` | Overlays: ${ovText}` : "");
       } catch (err) {
-        document.getElementById("voxel-readout").textContent = String(err);
+        if (seq === state.voxelSeq) document.getElementById("voxel-readout").textContent = String(err);
+      }
+    }
+
+    function scheduleVoxelReadout(immediate = false) {
+      if (state.voxelTimer != null) {
+        clearTimeout(state.voxelTimer);
+        state.voxelTimer = null;
+      }
+      if (immediate) {
+        updateVoxelReadout();
+        return;
+      }
+      state.voxelTimer = setTimeout(() => {
+        state.voxelTimer = null;
+        updateVoxelReadout();
+      }, 75);
+    }
+
+    function applyPlaneSlice(plane, data, updateSlider = false) {
+      state.planes[plane] = data;
+      const rng = document.getElementById("rng-" + plane);
+      rng.max = data.max_index;
+      if (updateSlider) {
+        rng.value = data.index;
+        state.planeDesired[plane] = data.index;
+        if (plane === "axial") state.crosshair.s = data.index;
+        else if (plane === "coronal") state.crosshair.r = data.index;
+        else state.crosshair.c = data.index;
+      }
+      if (updateSlider || state.planeDesired[plane] === data.index) {
+        document.getElementById("lbl-" + plane).textContent =
+          `(${data.index}/${data.max_index}) · ${data.physical_width_mm ?? "-"}x${data.physical_height_mm ?? "-"}mm`;
+      }
+      updateLegendBar(data.overlay_meta, data.overlay_min, data.overlay_max);
+      buildOffscreenPlane(plane, data);
+      scheduleCrosshairRedraw();
+    }
+
+    async function requestPlane(plane, index) {
+      const cid = state.activeCase;
+      if (!cid) return;
+      state.planeDesired[plane] = index;
+      const ovKey = effectiveOverlayKey();
+      const cacheKey = sliceCacheKey(cid, plane, index, ovKey);
+      if (state.sliceCache.has(cacheKey)) {
+        const cached = state.sliceCache.get(cacheKey);
+        cachePutSlice(cacheKey, cached);
+        applyPlaneSlice(plane, cached, false);
+        scheduleVoxelReadout(false);
+        return;
+      }
+      if (state.planeInFlight[plane]) return;
+      state.planeInFlight[plane] = true;
+      try {
+        while (true) {
+          const reqCase = state.activeCase;
+          const reqOv = effectiveOverlayKey();
+          const targetIdx = state.planeDesired[plane];
+          if (!reqCase) break;
+          const kLoop = sliceCacheKey(reqCase, plane, targetIdx, reqOv);
+          let data;
+          if (state.sliceCache.has(kLoop)) {
+            data = state.sliceCache.get(kLoop);
+            cachePutSlice(kLoop, data);
+          } else {
+            data = await fetchJson(
+              `/api/cases/${encodeURIComponent(reqCase)}/slice?plane=${plane}&index=${targetIdx}&overlay=${encodeURIComponent(reqOv)}`
+            );
+            cachePutSlice(kLoop, data);
+          }
+          if (reqCase !== state.activeCase || reqOv !== effectiveOverlayKey()) continue;
+          applyPlaneSlice(plane, data, false);
+          if (state.planeDesired[plane] === targetIdx) {
+            scheduleVoxelReadout(false);
+            break;
+          }
+        }
+      } finally {
+        state.planeInFlight[plane] = false;
       }
     }
 
     async function loadPlane(plane) {
       if (!state.activeCase) return;
+      const cid = state.activeCase;
       const rng = document.getElementById("rng-" + plane);
-      const ovKey = document.getElementById("overlay-select").value;
-      const ovQ = ovKey && ovKey !== "none" ? `&overlay=${encodeURIComponent(ovKey)}` : "";
-      const data = await fetchJson(`/api/cases/${encodeURIComponent(state.activeCase)}/slice?plane=${plane}&index=${rng.value}${ovQ}`);
-      state.planes[plane] = data;
-      rng.max = data.max_index;
-      rng.value = data.index;
-      if (plane === "axial") state.crosshair.s = data.index;
-      else if (plane === "coronal") state.crosshair.r = data.index;
-      else state.crosshair.c = data.index;
-      document.getElementById("lbl-" + plane).textContent =
-        `(${data.index}/${data.max_index}) · ${data.physical_width_mm ?? "-"}x${data.physical_height_mm ?? "-"} mm`;
-      updateLegendBar(data.overlay_meta, data.overlay_min, data.overlay_max);
-      drawPlaneCanvas(plane, data);
-      await updateVoxelReadout();
+      const ovKey = effectiveOverlayKey();
+      const idx = Number(rng.value);
+      state.planeDesired[plane] = idx;
+      const cacheKey = sliceCacheKey(cid, plane, idx, ovKey);
+      let data;
+      if (state.sliceCache.has(cacheKey)) {
+        data = state.sliceCache.get(cacheKey);
+        cachePutSlice(cacheKey, data);
+      } else {
+        data = await fetchJson(
+          `/api/cases/${encodeURIComponent(cid)}/slice?plane=${plane}&index=${idx}&overlay=${encodeURIComponent(ovKey)}`
+        );
+        cachePutSlice(cacheKey, data);
+      }
+      if (cid !== state.activeCase) return;
+      applyPlaneSlice(plane, data, true);
+      scheduleVoxelReadout(true);
+    }
+
+    function onSliceSliderMove(plane, val) {
+      state.planeDesired[plane] = val;
+      if (plane === "axial") state.crosshair.s = val;
+      else if (plane === "coronal") state.crosshair.r = val;
+      else state.crosshair.c = val;
+      const cur = state.planes[plane];
+      if (cur) {
+        document.getElementById("lbl-" + plane).textContent =
+          `(${val}/${cur.max_index}) · ${cur.physical_width_mm ?? "-"}x${cur.physical_height_mm ?? "-"}mm`;
+      }
+      scheduleCrosshairRedraw();
+      requestPlane(plane, val);
+    }
+
+    function wireMprInteractions() {
+      const handleCanvasPoint = (plane, clientX, clientY) => {
+        const cvs = document.getElementById("cvs-" + plane);
+        const payload = state.planes[plane];
+        if (!payload) return;
+        const rect = cvs.getBoundingClientRect();
+        const v = state.view[plane];
+        const sx = ((clientX - rect.left) / Math.max(1, rect.width)) * cvs.width;
+        const sy = ((clientY - rect.top) / Math.max(1, rect.height)) * cvs.height;
+        const ix = (sx - cvs.width / 2 - v.panX) / v.zoom + cvs.width / 2;
+        const iy = (sy - cvs.height / 2 - v.panY) / v.zoom + cvs.height / 2;
+        let row2d = Math.max(0, Math.min(payload.height - 1, Math.floor((iy / cvs.height) * payload.height)));
+        if (payload.flip_vertical) row2d = payload.height - 1 - row2d;
+        const col2d = Math.max(0, Math.min(payload.width - 1, Math.floor((ix / cvs.width) * payload.width)));
+        const sr = payload.stride_r || payload.stride || 1;
+        const sc = payload.stride_c || payload.stride || 1;
+        const [S, R, C] = payload.shape_3d;
+        if (plane === "axial") {
+          state.crosshair.r = Math.min(R - 1, row2d * sr);
+          state.crosshair.c = Math.min(C - 1, col2d * sc);
+        } else if (plane === "coronal") {
+          state.crosshair.s = Math.min(S - 1, row2d * sr);
+          state.crosshair.c = Math.min(C - 1, col2d * sc);
+        } else {
+          state.crosshair.s = Math.min(S - 1, row2d * sr);
+          state.crosshair.r = Math.min(R - 1, col2d * sc);
+        }
+        document.getElementById("rng-axial").value = state.crosshair.s;
+        document.getElementById("rng-coronal").value = state.crosshair.r;
+        document.getElementById("rng-sagittal").value = state.crosshair.c;
+        scheduleCrosshairRedraw();
+        for (const pl of ["axial", "coronal", "sagittal"]) {
+          if (pl !== plane) {
+            const idx = pl === "axial" ? state.crosshair.s : (pl === "coronal" ? state.crosshair.r : state.crosshair.c);
+            const pObj = state.planes[pl];
+            if (pObj) {
+              document.getElementById("lbl-" + pl).textContent =
+                `(${idx}/${pObj.max_index}) · ${pObj.physical_width_mm ?? "-"}x${pObj.physical_height_mm ?? "-"}mm`;
+            }
+            requestPlane(pl, idx);
+          }
+        }
+        scheduleVoxelReadout(false);
+      };
+
+      for (const plane of ["axial", "coronal", "sagittal"]) {
+        const cvs = document.getElementById("cvs-" + plane);
+        const rng = document.getElementById("rng-" + plane);
+        rng.addEventListener("input", () => {
+          state.lastPlane = plane;
+          onSliceSliderMove(plane, Number(rng.value));
+        });
+        cvs.addEventListener("wheel", e => {
+          e.preventDefault();
+          state.lastPlane = plane;
+          const dy = e.deltaMode === 1 ? e.deltaY * 24 : (e.deltaMode === 2 ? e.deltaY * 200 : e.deltaY);
+          if (e.ctrlKey || e.metaKey) {
+            const rect = cvs.getBoundingClientRect();
+            const sx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * cvs.width;
+            const sy = ((e.clientY - rect.top) / Math.max(1, rect.height)) * cvs.height;
+            setPlaneZoom(plane, state.view[plane].zoom * Math.exp(-dy * 0.006), sx, sy);
+            return;
+          }
+          if (dy === 0) return;
+          if (Math.sign(dy) !== Math.sign(state.wheelAccum[plane]) && state.wheelAccum[plane] !== 0) {
+            state.wheelAccum[plane] = 0;
+          }
+          state.wheelAccum[plane] += dy;
+          const stepThreshold = 20;
+          const steps = Math.trunc(state.wheelAccum[plane] / stepThreshold);
+          if (steps === 0) return;
+          state.wheelAccum[plane] -= steps * stepThreshold;
+          const nxt = Math.max(0, Math.min(Number(rng.max), Number(rng.value) + steps));
+          if (nxt !== Number(rng.value)) {
+            rng.value = nxt;
+            onSliceSliderMove(plane, nxt);
+          }
+        }, { passive: false });
+        cvs.addEventListener("contextmenu", e => e.preventDefault());
+        cvs.addEventListener("mousedown", e => {
+          state.lastPlane = plane;
+          if (e.button === 1 || e.button === 2 || e.shiftKey) {
+            e.preventDefault();
+            state.panning = { plane, lastX: e.clientX, lastY: e.clientY };
+            return;
+          }
+          state.draggingPlane = plane;
+          handleCanvasPoint(plane, e.clientX, e.clientY);
+        });
+        cvs.addEventListener("mousemove", e => {
+          if (state.panning && state.panning.plane === plane) {
+            const rect = cvs.getBoundingClientRect();
+            const scaleX = cvs.width / Math.max(1, rect.width);
+            const scaleY = cvs.height / Math.max(1, rect.height);
+            state.view[plane].panX += (e.clientX - state.panning.lastX) * scaleX;
+            state.view[plane].panY += (e.clientY - state.panning.lastY) * scaleY;
+            state.panning.lastX = e.clientX;
+            state.panning.lastY = e.clientY;
+            scheduleCrosshairRedraw();
+            return;
+          }
+          if (state.draggingPlane === plane) handleCanvasPoint(plane, e.clientX, e.clientY);
+        });
+      }
+      window.addEventListener("mouseup", () => {
+        state.draggingPlane = null;
+        state.panning = null;
+      });
+      document.querySelectorAll(".mpr-zoom-in").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const pl = btn.dataset.plane;
+          setPlaneZoom(pl, state.view[pl].zoom * 1.25);
+        });
+      });
+      document.querySelectorAll(".mpr-zoom-out").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const pl = btn.dataset.plane;
+          setPlaneZoom(pl, state.view[pl].zoom / 1.25);
+        });
+      });
+      document.querySelectorAll(".mpr-zoom-reset").forEach(btn => {
+        btn.addEventListener("click", () => resetPlaneView(btn.dataset.plane));
+      });
+      document.getElementById("btn-reset-mpr-zoom").addEventListener("click", resetAllPlaneViews);
+
+      ["window-preset", "overlay-select"].forEach(id => {
+        document.getElementById(id).addEventListener("change", async () => {
+          for (const p of ["axial", "coronal", "sagittal"]) await loadPlane(p);
+        });
+      });
+      ["wl-width", "wl-level"].forEach(id => {
+        document.getElementById(id).addEventListener("change", () => {
+          document.getElementById("window-preset").value = "custom";
+          ["axial", "coronal", "sagittal"].forEach(p => {
+            if (state.planes[p]) { buildOffscreenPlane(p, state.planes[p]); compositePlaneCrosshairs(p); }
+          });
+        });
+      });
+      ["overlay-alpha", "chk-gt", "chk-pred", "chk-err", "chk-ov"].forEach(id => {
+        document.getElementById(id).addEventListener("input", async () => {
+          if (id === "chk-ov" && document.getElementById("chk-ov").checked && effectiveOverlayKey() !== "none") {
+            const needOv = ["axial", "coronal", "sagittal"].some(p => state.planes[p] && !state.planes[p].overlay_map);
+            if (needOv) {
+              for (const p of ["axial", "coronal", "sagittal"]) await loadPlane(p);
+              return;
+            }
+          }
+          ["axial", "coronal", "sagittal"].forEach(p => {
+            if (state.planes[p]) { buildOffscreenPlane(p, state.planes[p]); compositePlaneCrosshairs(p); }
+          });
+        });
+      });
+      document.getElementById("chk-cross").addEventListener("change", () => {
+        ["axial", "coronal", "sagittal"].forEach(compositePlaneCrosshairs);
+      });
     }
 
     async function selectCase(caseId) {
       state.activeCase = caseId;
       document.getElementById("viewer-case").value = caseId;
+      document.getElementById("exp-case").value = caseId;
+      document.getElementById("ws-run-case").value = caseId;
       const cMeta = state.overview.cases.find(c => c.case_id === caseId);
       const ovSel = document.getElementById("overlay-select");
       const prevOv = ovSel.value;
@@ -703,12 +1327,32 @@
         ovSel.appendChild(opt);
       });
       const noneOpt = document.createElement("option");
-      noneOpt.value = "none"; noneOpt.textContent = "None (CT Only)";
+      noneOpt.value = "none"; noneOpt.textContent = "None (Native Only)";
       ovSel.appendChild(noneOpt);
       if (prevOv && (prevOv === "none" || avKeys.includes(prevOv))) ovSel.value = prevOv;
 
       const shape = cMeta ? cMeta.shape : [1, 1, 1];
+      const winSel = document.getElementById("window-preset");
+      if (cMeta?.intensity_unit && cMeta.intensity_unit !== "HU") {
+        winSel.value = "auto";
+      } else if (cMeta?.intensity_unit === "HU" && winSel.value === "auto") {
+        winSel.value = "soft";
+      }
+      if (state.wsStatus?.preset_key !== "rt_demo" && state.wsStatus?.preset_key !== "brain_rn_multimodal") {
+        const vBanner = document.getElementById("viewer-source-banner");
+        const vText = document.getElementById("viewer-source-text");
+        const vBtn = document.getElementById("btn-banner-load-real");
+        if (cMeta?.notes && cMeta.notes.includes("Omitted ")) {
+          vBanner.style.display = "flex";
+          vBtn.style.display = "none";
+          vText.innerHTML = `<strong>Scientific Frame-of-Reference Safeguard:</strong> ${esc(cMeta.notes)}`;
+        } else {
+          vBanner.style.display = "none";
+        }
+      }
       state.crosshair = { s: Math.floor(shape[0] / 2), r: Math.floor(shape[1] / 2), c: Math.floor(shape[2] / 2) };
+      state.planeDesired = { ...state.crosshair };
+      resetAllPlaneViews();
       for (const plane of ["axial", "coronal", "sagittal"]) {
         const idx = plane === "axial" ? state.crosshair.s : (plane === "coronal" ? state.crosshair.r : state.crosshair.c);
         document.getElementById("rng-" + plane).max = (plane === "axial" ? shape[0] : (plane === "coronal" ? shape[1] : shape[2])) - 1;
@@ -717,62 +1361,286 @@
       }
     }
 
-    function wireMprInteractions() {
-      for (const plane of ["axial", "coronal", "sagittal"]) {
-        const cvs = document.getElementById("cvs-" + plane);
-        const rng = document.getElementById("rng-" + plane);
-        rng.addEventListener("input", () => { state.lastPlane = plane; loadPlane(plane); });
-        cvs.addEventListener("wheel", e => {
-          e.preventDefault();
-          state.lastPlane = plane;
-          const step = e.deltaY > 0 ? 1 : -1;
-          const nxt = Math.max(0, Math.min(Number(rng.max), Number(rng.value) + step));
-          if (nxt !== Number(rng.value)) { rng.value = nxt; loadPlane(plane); }
-        }, { passive: false });
-        cvs.addEventListener("click", async e => {
-          const payload = state.planes[plane];
-          if (!payload) return;
-          const rect = cvs.getBoundingClientRect();
-          let row2d = Math.max(0, Math.min(payload.height - 1, Math.floor(((e.clientY - rect.top) / rect.height) * payload.height)));
-          if (payload.flip_vertical) row2d = payload.height - 1 - row2d;
-          const col2d = Math.max(0, Math.min(payload.width - 1, Math.floor(((e.clientX - rect.left) / rect.width) * payload.width)));
-          const sr = payload.stride_r || payload.stride || 1;
-          const sc = payload.stride_c || payload.stride || 1;
-          const [S, R, C] = payload.shape_3d;
-          if (plane === "axial") {
-            state.crosshair.r = Math.min(R - 1, row2d * sr);
-            state.crosshair.c = Math.min(C - 1, col2d * sc);
-          } else if (plane === "coronal") {
-            state.crosshair.s = Math.min(S - 1, row2d * sr);
-            state.crosshair.c = Math.min(C - 1, col2d * sc);
-          } else {
-            state.crosshair.s = Math.min(S - 1, row2d * sr);
-            state.crosshair.r = Math.min(R - 1, col2d * sc);
-          }
-          document.getElementById("rng-axial").value = state.crosshair.s;
-          document.getElementById("rng-coronal").value = state.crosshair.r;
-          document.getElementById("rng-sagittal").value = state.crosshair.c;
-          for (const pl of ["axial", "coronal", "sagittal"]) await loadPlane(pl);
-        });
+    // ---- Neural Explorer (Tab 3) ----
+    function renderExplorerArchSvg(exp) {
+      const capDiv = document.getElementById("exp-cap-pills");
+      const caps = new Set(exp.model_spec?.capabilities || []);
+      capDiv.innerHTML = ["predict", "activations", "input_gradients"].map(c =>
+        `<span class="pill ${caps.has(c) ? "pill-ok" : "pill-off"}">${c}:${caps.has(c) ? "YES" : "NO"}</span>`
+      ).join("");
+
+      const graph = exp.executed_graph;
+      if (!graph) {
+        document.getElementById("exp-arch-svg").innerHTML =
+          `<div class="banner"><strong>Black-Box Adapter (${esc(exp.model_spec.name)}):</strong> Lacks <code>activations</code> capability — internal layer feature maps &amp; channel ablation fail explicitly while Spatial Occlusion still runs below.</div>`;
+        document.getElementById("graph-unexecuted").innerHTML = "";
+        return;
       }
-      ["window-preset", "overlay-select"].forEach(id => {
-        document.getElementById(id).addEventListener("change", async () => {
-          for (const p of ["axial", "coronal", "sagittal"]) await loadPlane(p);
+
+      const nodes = graph.nodes || [];
+      const reused = new Set(graph.reused_modules || []);
+      const boxW = 148, gapX = 28, startX = 18;
+      const totalW = Math.max(760, startX * 2 + nodes.length * (boxW + gapX));
+      const H = 128;
+      let svg = `<svg class="chart" viewBox="0 0 ${totalW} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+      svg += `<defs><marker id="arr-h" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L6,3 z" fill="#64748b"/></marker></defs>`;
+
+      nodes.forEach((n, i) => {
+        const x = startX + i * (boxW + gapX);
+        const y = 26;
+        const hBox = 72;
+        if (i > 0) {
+          const px = x - gapX;
+          svg += `<line x1="${px}" y1="${y + hBox / 2}" x2="${x}" y2="${y + hBox / 2}" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-h)"/>`;
+        }
+        const isReused = reused.has(n.module_name);
+        const stroke = isReused ? "#f59e0b" : "#00d2ff";
+        const fill = isReused ? "rgba(245,158,11,0.18)" : "rgba(37,99,235,0.22)";
+        const ch = (n.output_shapes[0] || [])[1] ?? "";
+        svg += `<g class="exp-node" data-layer="${esc(n.module_name)}" style="cursor:pointer;">
+          <rect x="${x}" y="${y}" width="${boxW}" height="${hBox}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.7"/>
+          <text x="${x + 8}" y="${y + 20}" fill="currentColor" font-size="11.5" font-weight="700">${esc(n.node_id)}</text>
+          <text x="${x + 8}" y="${y + 36}" fill="#94a3b8" font-size="10.5">${esc(n.module_type)} (${ch}ch)</text>
+          <text x="${x + 8}" y="${y + 52}" fill="#94a3b8" font-size="10">params: ${n.param_count}</text>
+        </g>`;
+      });
+      svg += "</svg>";
+      document.getElementById("exp-arch-svg").innerHTML = svg;
+      document.querySelectorAll(".exp-node").forEach(el => {
+        el.addEventListener("click", () => {
+          const lname = el.dataset.layer;
+          const sel = document.getElementById("exp-layer-select");
+          if ([...sel.options].some(o => o.value === lname)) {
+            sel.value = lname;
+            loadExplorerLayer(lname);
+          }
         });
       });
-      ["wl-width", "wl-level"].forEach(id => {
-        document.getElementById(id).addEventListener("change", () => {
-          document.getElementById("window-preset").value = "custom";
-          ["axial", "coronal", "sagittal"].forEach(p => state.planes[p] && drawPlaneCanvas(p, state.planes[p]));
-        });
-      });
-      ["overlay-alpha", "chk-gt", "chk-pred", "chk-err", "chk-ov", "chk-cross"].forEach(id => {
-        document.getElementById(id).addEventListener("input", () => {
-          ["axial", "coronal", "sagittal"].forEach(p => state.planes[p] && drawPlaneCanvas(p, state.planes[p]));
-        });
+
+      const unex = graph.unexecuted_modules || [];
+      document.getElementById("graph-unexecuted").innerHTML = unex.length
+        ? `<div class="banner banner-info" style="margin:0;"><strong>Bypassed / Unexecuted Submodules (Runtime Control Flow):</strong> ${unex.map(u => `<span class="pill pill-warn-sm">${esc(u)}</span>`).join(" ")}</div>`
+        : "";
+    }
+
+    function renderMultimodalSwitches(exp) {
+      const box = document.getElementById("exp-mm-controls");
+      if (!exp.is_multimodal || !exp.active_branches) {
+        box.style.display = "none";
+        return;
+      }
+      box.style.display = "block";
+      const norms = exp.branch_norms || {};
+      const checks = Object.entries(exp.active_branches).map(([k, on]) =>
+        `<label style="margin-right:12px;"><input type="checkbox" class="mm-branch-chk" data-mod="${esc(k)}" ${on ? "checked" : ""}/> <strong>${esc(k)}</strong> <span class="mono muted">(L2=${fmt(norms[k] ?? 0, 2)})</span></label>`
+      ).join("");
+      box.innerHTML = `<div class="controls" style="margin:0;"><span><strong>Multimodal Fusion Branches (Toggle Live):</strong></span> ${checks} <button id="btn-run-mm-probe" class="btn btn-primary btn-sm">Apply Modalities</button></div>`;
+      document.getElementById("btn-run-mm-probe").addEventListener("click", async () => {
+        const active_modalities = {};
+        document.querySelectorAll(".mm-branch-chk").forEach(c => { active_modalities[c.dataset.mod] = c.checked; });
+        const res = await postJson("/api/explorer/multimodal-probe", { case_id: exp.case_id, active_modalities });
+        updateExplorerOutputs(
+          res.baseline_prob_slice,
+          res.intervened_prob_slice,
+          res.diff_slice,
+          `Multimodal Branch Probe | Fusion L2 shift=${fmt(res.fusion_l2_shift, 4)} | Seg Δ=${fmt(res.seg_prob_delta, 4)} | P(Recurrence): ${fmt(res.baseline_recurrence_prob, 3)} -> ${fmt(res.intervened_recurrence_prob, 3)} (Δ=${fmt(res.recurrence_prob_delta, 4)})`
+        );
+        updateClsHeadBox([1 - res.intervened_recurrence_prob, res.intervened_recurrence_prob]);
       });
     }
 
+    function updateClsHeadBox(clsProbs) {
+      const box = document.getElementById("exp-cls-head");
+      if (!clsProbs || clsProbs.length < 2) { box.style.display = "none"; return; }
+      box.style.display = "block";
+      const pRec = clsProbs[1], pNec = clsProbs[0];
+      box.innerHTML = `<strong>Joint Diagnosis Head:</strong> Necrosis=${(pNec * 100).toFixed(1)}% vs Recurrence=${(pRec * 100).toFixed(1)}%
+        <div class="bar-track" style="margin-top:4px;"><div class="bar-fill" style="width:${(pRec * 100).toFixed(1)}%;background:${pRec >= 0.5 ? "var(--rose)" : "var(--green)"};"></div></div>`;
+    }
+
+    function updateExplorerOutputs(baseMat, intMat, diffMat, text) {
+      drawHeatmap2d(document.getElementById("cvs-exp-base"), baseMat, 0.0, 1.0, "viridis");
+      drawHeatmap2d(document.getElementById("cvs-exp-int"), intMat, 0.0, 1.0, "viridis");
+      const maxAbs = diffMat ? Math.max(0.05, ...diffMat.flat().map(x => Math.abs(x))) : 0.1;
+      drawHeatmap2d(document.getElementById("cvs-exp-diff"), diffMat || baseMat.map(r => r.map(() => 0)), -maxAbs, maxAbs, "rdbu");
+      document.getElementById("exp-delta-summary").textContent = text;
+    }
+
+    async function loadExplorerLayer(layerName) {
+      const exp = state.explorer;
+      if (!exp || !layerName) return;
+      state.mutedChannels.clear();
+      const grid = document.getElementById("exp-fmap-grid");
+      grid.innerHTML = "<p class='muted'>Capturing forward-hook feature maps...</p>";
+      try {
+        const data = await fetchJson(`/api/explorer/layer?case_id=${encodeURIComponent(exp.case_id)}&layer=${encodeURIComponent(layerName)}&slice=${exp.slice_index}`);
+        state.expLayerData = data;
+        document.getElementById("exp-layer-meta").textContent = `shape=${JSON.stringify(data.shape)}`;
+        grid.innerHTML = "";
+        data.channels.forEach(ch => {
+          const tile = document.createElement("div");
+          tile.className = "fmap-tile";
+          tile.dataset.ch = ch.channel_index;
+          const badge = ch.is_dead ? '<span class="pill pill-bad">DEAD</span>' : (ch.is_saturated ? '<span class="pill pill-warn-sm">SAT</span>' : '<span class="pill pill-ok">ACT</span>');
+          tile.innerHTML = `<canvas></canvas><div><strong>ch${ch.channel_index}</strong> ${badge}</div><div class="muted mono">μ=${ch.mean.toFixed(2)}</div>`;
+          const cvs = tile.querySelector("canvas");
+          drawHeatmap2d(cvs, ch.slice_map, data.global_min, data.global_max, "inferno");
+          tile.addEventListener("click", async () => {
+            if (state.mutedChannels.has(ch.channel_index)) state.mutedChannels.delete(ch.channel_index);
+            else state.mutedChannels.add(ch.channel_index);
+            tile.classList.toggle("selected", state.mutedChannels.has(ch.channel_index));
+            await runLiveChannelAblation();
+          });
+          grid.appendChild(tile);
+        });
+      } catch (err) {
+        grid.innerHTML = `<p class='muted'>${esc(err.message)}</p>`;
+      }
+    }
+
+    async function runLiveChannelAblation() {
+      const exp = state.explorer;
+      if (!exp) return;
+      if (state.mutedChannels.size === 0) {
+        updateExplorerOutputs(exp.baseline_prob_slice, exp.baseline_prob_slice, null, `Baseline mean target prob = ${fmt(exp.baseline_mean_prob, 4)} (click any channel tile to ablate)`);
+        return;
+      }
+      const layer = document.getElementById("exp-layer-select").value;
+      const mode = document.getElementById("exp-ablate-mode").value;
+      const res = await postJson("/api/explorer/ablate-channels", {
+        case_id: exp.case_id,
+        layer_name: layer,
+        channels: [...state.mutedChannels],
+        mode,
+        slice: exp.slice_index,
+      });
+      updateExplorerOutputs(
+        res.baseline_prob_slice,
+        res.intervened_prob_slice,
+        res.diff_slice,
+        `Ablated ${res.layer_name} ch[${res.channels.join(",")}] (${res.mode}) | ` +
+        `${fmt(res.baseline_scalar, 4)} -> ${fmt(res.intervened_scalar, 4)} (Δ=${fmt(res.target_delta, 5)}) | ` +
+        `Matched Random Ctrl Mean Δ=${fmt(res.target_delta - (res.delta_vs_control ?? 0), 5)}`
+      );
+    }
+
+    async function loadExplorer(caseId = null) {
+      const q = caseId ? `?case_id=${encodeURIComponent(caseId)}` : "";
+      const exp = await fetchJson(`/api/explorer/overview${q}`);
+      state.explorer = exp;
+      state.mutedChannels.clear();
+      document.getElementById("exp-case").value = exp.case_id;
+      document.getElementById("exp-model").value = exp.model_key;
+      document.getElementById("exp-crop-note").textContent = exp.was_cropped
+        ? `Centered patch ${exp.crop_shape.join("x")} (responsive CPU introspection)`
+        : `Full volume ${exp.crop_shape.join("x")}`;
+      state.occCenter = { s: exp.slice_index, r: Math.floor(exp.input_slice.length / 2), c: Math.floor(exp.input_slice[0].length / 2) };
+
+      renderExplorerArchSvg(exp);
+      renderMultimodalSwitches(exp);
+      updateClsHeadBox(exp.cls_probs);
+
+      const flatIn = exp.input_slice.flat();
+      drawHeatmap2d(
+        document.getElementById("cvs-exp-input"),
+        exp.input_slice,
+        Math.min(...flatIn),
+        Math.max(...flatIn),
+        "gray",
+        { r: state.occCenter.r, c: state.occCenter.c, radius: Number(document.getElementById("occ-radius").value) }
+      );
+      updateExplorerOutputs(
+        exp.baseline_prob_slice,
+        exp.baseline_prob_slice,
+        null,
+        `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Click a channel tile or Run Occlusion`
+      );
+
+      const lSel = document.getElementById("exp-layer-select");
+      lSel.innerHTML = "";
+      const convLayers = (exp.layers || []).filter(l => l.output_shape && l.output_shape.length === 5);
+      convLayers.forEach(l => {
+        const o = document.createElement("option");
+        o.value = l.layer_name;
+        o.textContent = `${l.node_id} (${l.n_channels} ch)`;
+        lSel.appendChild(o);
+      });
+      if (convLayers.length > 0) {
+        await loadExplorerLayer(convLayers[0].layer_name);
+      } else {
+        document.getElementById("exp-fmap-grid").innerHTML = "<p class='muted'>Layer feature maps unavailable for this adapter.</p>";
+      }
+    }
+
+    function wireExplorerInteractions() {
+      document.getElementById("exp-case").addEventListener("change", () => loadExplorer(document.getElementById("exp-case").value));
+      document.getElementById("exp-model").addEventListener("change", async () => {
+        await postJson("/api/workspace/run-model", {
+          model_key: document.getElementById("exp-model").value,
+          case_id: document.getElementById("exp-case").value,
+        });
+        await refreshSessionViews(document.getElementById("exp-case").value);
+      });
+      document.getElementById("exp-layer-select").addEventListener("change", () => loadExplorerLayer(document.getElementById("exp-layer-select").value));
+      document.getElementById("exp-ablate-mode").addEventListener("change", runLiveChannelAblation);
+      document.getElementById("btn-clear-ch").addEventListener("click", () => {
+        state.mutedChannels.clear();
+        document.querySelectorAll(".fmap-tile").forEach(t => t.classList.remove("selected"));
+        runLiveChannelAblation();
+      });
+      document.getElementById("btn-copy-mermaid").addEventListener("click", () => {
+        if (state.explorer?.executed_graph?.mermaid) navigator.clipboard?.writeText(state.explorer.executed_graph.mermaid);
+      });
+
+      const occRad = document.getElementById("occ-radius");
+      occRad.addEventListener("input", () => {
+        document.getElementById("occ-rad-lbl").textContent = occRad.value;
+        if (state.explorer && state.occCenter) {
+          const flat = state.explorer.input_slice.flat();
+          drawHeatmap2d(document.getElementById("cvs-exp-input"), state.explorer.input_slice, Math.min(...flat), Math.max(...flat), "gray", { r: state.occCenter.r, c: state.occCenter.c, radius: Number(occRad.value) });
+        }
+      });
+
+      document.getElementById("cvs-exp-input").addEventListener("click", e => {
+        if (!state.explorer) return;
+        const cvs = e.currentTarget;
+        const rect = cvs.getBoundingClientRect();
+        const h = state.explorer.input_slice.length, w = state.explorer.input_slice[0].length;
+        const r = Math.max(0, Math.min(h - 1, Math.floor(((e.clientY - rect.top) / rect.height) * h)));
+        const c = Math.max(0, Math.min(w - 1, Math.floor(((e.clientX - rect.left) / rect.width) * w)));
+        state.occCenter = { s: state.explorer.slice_index, r, c };
+        const flat = state.explorer.input_slice.flat();
+        drawHeatmap2d(cvs, state.explorer.input_slice, Math.min(...flat), Math.max(...flat), "gray", { r, c, radius: Number(occRad.value) });
+        document.getElementById("occ-status").textContent = `Probe locked at slice=${state.occCenter.s}, r=${r}, c=${c}. Click Run Occlusion.`;
+      });
+
+      document.getElementById("btn-run-occ").addEventListener("click", async () => {
+        if (!state.explorer || !state.occCenter) return;
+        const res = await postJson("/api/explorer/occlude", {
+          case_id: state.explorer.case_id,
+          s: state.occCenter.s,
+          r: state.occCenter.r,
+          c: state.occCenter.c,
+          radius: Number(occRad.value),
+          fill_value: Number(document.getElementById("occ-fill").value),
+        });
+        const flat = res.occluded_input_slice.flat();
+        drawHeatmap2d(document.getElementById("cvs-exp-input"), res.occluded_input_slice, Math.min(...flat), Math.max(...flat), "gray");
+        updateExplorerOutputs(
+          res.baseline_prob_slice,
+          res.intervened_prob_slice,
+          res.diff_slice,
+          `Spherical Occlusion r=${res.radius} @ [${res.center.join(",")}] (fill=${res.fill_value}) | ` +
+          `${fmt(res.baseline_scalar, 4)} -> ${fmt(res.intervened_scalar, 4)} (Δ=${fmt(res.target_delta, 5)})`
+        );
+      });
+
+      document.getElementById("btn-reset-exp").addEventListener("click", () => {
+        if (state.explorer) loadExplorer(state.explorer.case_id);
+      });
+    }
+
+    // ---- Tabs 4-7 Rendering ----
     function renderCaseTable() {
       const q = document.getElementById("case-search").value.trim().toLowerCase();
       const flt = document.getElementById("subgroup-filter").value;
@@ -792,173 +1660,92 @@
         const mStr = Object.entries(c.metrics || {}).map(([k, v]) => `${k}=${v == null ? "NA" : v.toFixed(3)}`).join(", ");
         const mods = Object.entries(c.modalities_present || {}).map(([k, ok]) => `<span class="pill ${ok ? "pill-ok" : "pill-warn-sm"}">${esc(k)}</span>`).join("");
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td><strong>${esc(c.case_id)}</strong></td><td>${esc(c.subgroup || "-")}</td><td class="mono">${c.shape.join("x")}</td><td class="mono">${c.spacing_mm.map(x => x.toFixed(1)).join(", ")}</td><td>${mods || "-"}</td><td class="mono">${esc(mStr)}</td><td class="muted">${esc(c.notes || "")}</td><td><button class="btn" data-cid="${esc(c.case_id)}">Inspect</button></td>`;
-        tr.querySelector("button").addEventListener("click", async () => { await selectCase(c.case_id); activateTab("viewer"); });
+        tr.innerHTML = `<td><strong>${esc(c.case_id)}</strong></td><td>${esc(c.subgroup || "-")}</td><td class="mono">${c.shape.join("x")}</td><td class="mono">${c.spacing_mm.map(x => x.toFixed(1)).join(", ")}</td><td>${mods || "-"}</td><td class="mono">${esc(mStr)}</td><td class="muted">${esc(c.notes || "")}</td><td><button class="btn btn-sm btn-mpr">MPR</button> <button class="btn btn-sm btn-exp">Neural</button></td>`;
+        tr.querySelector(".btn-mpr").addEventListener("click", async () => { await selectCase(c.case_id); activateTab("viewer"); });
+        tr.querySelector(".btn-exp").addEventListener("click", async () => { await loadExplorer(c.case_id); activateTab("explorer"); });
         tbody.appendChild(tr);
       }
     }
 
-    function renderGraphPanel(graph, ms) {
-      const capDiv = document.getElementById("model-cap-grid");
-      const allCaps = ["predict", "activations", "input_gradients", "features", "sliding_window"];
-      const hasCaps = new Set(ms?.capabilities || []);
-      capDiv.innerHTML = allCaps.map(c => `<span class="pill ${hasCaps.has(c) ? "pill-ok" : "pill-off"}">${c}: ${hasCaps.has(c) ? "YES" : "NO"}</span>`).join("");
-      document.getElementById("graph-meta").textContent = ms ? `Model: ${ms.name} | Adapter: ${ms.adapter} | Task: ${ms.task}` : "";
-
-      if (!graph) {
-        document.getElementById("graph-svg").innerHTML = "<p class='muted'>Executed graph unavailable (requires PyTorchModelAdapter with ACTIVATIONS capability).</p>";
-        return;
-      }
-      const reused = new Set(graph.reused_modules || []);
-      const nodes = graph.nodes || [];
-      const rowH = 54, padX = 24, boxW = 360, boxH = 38;
-      const totalH = Math.max(120, nodes.length * rowH + 24);
-      const pos = {};
-      let svg = `<svg class="chart" viewBox="0 0 640 ${totalH}" xmlns="http://www.w3.org/2000/svg">`;
-      svg += `<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L6,3 z" fill="#64748b"/></marker></defs>`;
-      nodes.forEach((n, i) => {
-        const x = padX + Math.min(4, n.depth || 0) * 18, y = 14 + i * rowH;
-        pos[n.node_id] = { x: x + boxW / 2, top: y, bot: y + boxH };
-      });
-      (graph.edges || []).forEach(e => {
-        const a = pos[e.source], b = pos[e.target];
-        if (a && b) {
-          svg += `<line x1="${a.x}" y1="${a.bot}" x2="${b.x}" y2="${b.top}" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>`;
-          svg += `<text x="${Math.max(a.x, b.x) + 8}" y="${(a.bot + b.top) / 2}" fill="#94a3b8" font-size="10">[${(e.tensor_shape || []).join("x")}]</text>`;
-        }
-      });
-      nodes.forEach((n, i) => {
-        const x = padX + Math.min(4, n.depth || 0) * 18, y = 14 + i * rowH;
-        const fill = reused.has(n.module_name) ? "rgba(245,158,11,0.22)" : "rgba(37,99,235,0.22)";
-        const stroke = reused.has(n.module_name) ? "#f59e0b" : "#3b82f6";
-        svg += `<g class="gnode" data-idx="${i}" style="cursor:pointer;">
-          <rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>
-          <text x="${x + 10}" y="${y + 16}" fill="currentColor" font-size="12" font-weight="600">${esc(n.node_id)} (${esc(n.module_type)})</text>
-          <text x="${x + 10}" y="${y + 30}" fill="#94a3b8" font-size="10.5">out=${JSON.stringify(n.output_shapes)} | params=${n.param_count}</text>
-        </g>`;
-      });
-      svg += "</svg>";
-      document.getElementById("graph-svg").innerHTML = svg;
-      const unex = graph.unexecuted_modules || [];
-      document.getElementById("graph-unexecuted").innerHTML = unex.length
-        ? `<div class="banner banner-info"><strong>Skipped / Unexecuted Submodules (Static vs. Executed):</strong> ${unex.map(u => `<span class="pill pill-warn-sm">${esc(u)}</span>`).join(" ")}<br><span class="muted">Registered on the module tree but bypassed by runtime control flow on this input.</span></div>`
-        : `<div class="muted">All registered leaf modules executed on this input.</div>`;
-      document.querySelectorAll(".gnode").forEach(el => {
-        el.addEventListener("click", () => {
-          const n = nodes[Number(el.dataset.idx)];
-          document.getElementById("graph-node-detail").innerHTML =
-            `<strong>${esc(n.node_id)}</strong> (${esc(n.module_type)})<br>` +
-            `<span class="mono muted">execution_order=${n.execution_order}, call_index=${n.call_index}, params=${n.param_count}, dtype=${n.dtype}<br>` +
-            `inputs=${JSON.stringify(n.input_shapes)}<br>outputs=${JSON.stringify(n.output_shapes)}</span>`;
-        });
-      });
-
-      let th = `<p class="muted">Method: <strong>${esc(graph.trace_method)}</strong> | fx_traceable=${graph.fx_traceable} | Reused: ${esc((graph.reused_modules || []).join(", ") || "none")} | Unexecuted: ${esc((graph.unexecuted_modules || []).join(", ") || "none")}</p>`;
-      th += `<table><thead><tr><th>#</th><th>Node</th><th>Type</th><th>Params</th><th>Output</th></tr></thead><tbody>`;
-      nodes.forEach(n => { th += `<tr><td>${n.execution_order}</td><td class="mono">${esc(n.node_id)}</td><td>${esc(n.module_type)}</td><td>${n.param_count}</td><td class="mono">${JSON.stringify(n.output_shapes)}</td></tr>`; });
-      document.getElementById("graph-table-wrap").innerHTML = th + "</tbody></table>";
-    }
-
     function renderDivergingBars(containerId, items) {
-      if (!items.length) { document.getElementById(containerId).innerHTML = "<p class='muted'>No entries.</p>"; return; }
+      if (!items.length) { document.getElementById(containerId).innerHTML = ""; return; }
       const maxAbs = Math.max(1e-6, ...items.map(it => Math.max(Math.abs(it.val), Math.abs(it.ctrl || 0))));
-      const rowH = 30, W = 520, H = items.length * rowH + 24, mid = 270, halfW = 190;
-      let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
-      svg += `<line x1="${mid}" y1="6" x2="${mid}" y2="${H - 12}" stroke="#64748b" stroke-width="1"/>`;
+      const rowH = 28, W = 500, H = items.length * rowH + 20, mid = 260, halfW = 175;
+      let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><line x1="${mid}" y1="4" x2="${mid}" y2="${H - 8}" stroke="#64748b" stroke-width="1"/>`;
       items.forEach((it, i) => {
-        const y = 10 + i * rowH;
+        const y = 8 + i * rowH;
         const bw = (Math.abs(it.val) / maxAbs) * halfW;
         const bx = it.val >= 0 ? mid : mid - bw;
         const col = it.missing ? "#64748b" : (it.val < 0 ? "#ef4444" : "#10b981");
-        svg += `<text x="6" y="${y + 16}" fill="currentColor" font-size="11.5">${esc(it.label)}</text>`;
-        svg += `<rect x="${bx}" y="${y + 4}" width="${Math.max(2, bw)}" height="14" rx="3" fill="${col}"/>`;
-        if (it.ctrl != null) {
-          const cx = mid + (it.ctrl / maxAbs) * halfW;
-          svg += `<circle cx="${cx}" cy="${y + 11}" r="3.5" fill="#f59e0b"/>`;
-        }
-        svg += `<text x="${mid + halfW + 10}" y="${y + 16}" fill="#94a3b8" font-size="11">${it.missing ? "MISSING" : (it.val >= 0 ? "+" : "") + it.val.toFixed(4)}</text>`;
+        svg += `<text x="6" y="${y + 15}" fill="currentColor" font-size="11">${esc(it.label)}</text>`;
+        svg += `<rect x="${bx}" y="${y + 3}" width="${Math.max(2, bw)}" height="13" rx="3" fill="${col}"/>`;
+        svg += `<text x="${mid + halfW + 8}" y="${y + 15}" fill="#94a3b8" font-size="10.5">${it.missing ? "MISSING" : (it.val >= 0 ? "+" : "") + fmt(it.val, 4)}</text>`;
       });
-      document.getElementById("channel-abl-svg" === containerId ? containerId : containerId).innerHTML = svg + "</svg>";
+      document.getElementById(containerId).innerHTML = svg + "</svg>";
     }
 
     function renderAnalytics(an) {
+      document.getElementById("cal-svg").innerHTML = "";
+      document.getElementById("cal-stats").textContent = "";
+      document.getElementById("rc-svg").innerHTML = "";
+      document.getElementById("rc-stats").textContent = "";
+      document.getElementById("dvh-svg").innerHTML = "<p class='muted'>No DVH curves in session.</p>";
+      document.getElementById("dvh-table").innerHTML = "";
       if (an.calibration) {
         const c = an.calibration;
-        const W = 380, H = 250, p = 36, sW = W - 2 * p, sH = H - 2 * p;
-        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
-        svg += `<rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
-        svg += `<line x1="${p}" y1="${12 + sH}" x2="${p + sW}" y2="12" stroke="#64748b" stroke-dasharray="4,4"/>`;
+        const W = 380, H = 240, p = 36, sW = W - 2 * p, sH = H - 2 * p;
+        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/><line x1="${p}" y1="${12 + sH}" x2="${p + sW}" y2="12" stroke="#64748b" stroke-dasharray="4,4"/>`;
         const pts = [];
         for (let i = 0; i < c.bin_confidences.length; i++) {
-          const x = c.bin_confidences[i], y = c.bin_accuracies[i];
-          if (x != null && y != null) pts.push([p + x * sW, 12 + (1 - y) * sH]);
+          if (c.bin_confidences[i] != null && c.bin_accuracies[i] != null) pts.push([p + c.bin_confidences[i] * sW, 12 + (1 - c.bin_accuracies[i]) * sH]);
         }
         if (pts.length) {
           svg += `<polyline fill="none" stroke="#00d2ff" stroke-width="2.2" points="${pts.map(q => q.join(",")).join(" ")}"/>`;
           pts.forEach(q => { svg += `<circle cx="${q[0]}" cy="${q[1]}" r="4" fill="#2563eb" stroke="#00d2ff"/>`; });
         }
-        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Confidence -> Accuracy</text></svg>`;
-        document.getElementById("cal-svg").innerHTML = svg;
-        document.getElementById("cal-stats").textContent = `ECE=${c.expected_calibration_error.toFixed(4)} | MCE=${c.max_calibration_error.toFixed(4)} | Brier=${c.brier_score.toFixed(4)} | n=${c.n_samples}`;
+        document.getElementById("cal-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Confidence -> Accuracy</text></svg>`;
+        document.getElementById("cal-stats").textContent = `ECE=${fmt(c.expected_calibration_error, 4)} | MCE=${fmt(c.max_calibration_error, 4)} | Brier=${fmt(c.brier_score, 4)} | n=${c.n_samples}`;
       }
       if (an.risk_coverage) {
         const r = an.risk_coverage;
-        const W = 380, H = 250, p = 36, sW = W - 2 * p, sH = H - 2 * p;
-        const maxR = Math.max(0.1, ...r.risks);
-        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
-        svg += `<rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
+        const W = 380, H = 240, p = 36, sW = W - 2 * p, sH = H - 2 * p, maxR = Math.max(0.1, ...r.risks);
+        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
         const pts = r.coverages.map((cov, i) => [p + cov * sW, 12 + (1 - r.risks[i] / maxR) * sH]);
         svg += `<polyline fill="none" stroke="#f59e0b" stroke-width="2.2" points="${pts.map(q => q.join(",")).join(" ")}"/>`;
         pts.forEach(q => { svg += `<circle cx="${q[0]}" cy="${q[1]}" r="4" fill="#f59e0b"/>`; });
-        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Coverage -> Selective Error Risk</text></svg>`;
-        document.getElementById("rc-svg").innerHTML = svg;
-        document.getElementById("rc-stats").textContent = `AURC=${r.aurc.toFixed(4)} | n=${r.n_samples}`;
+        document.getElementById("rc-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Coverage -> Selective Risk</text></svg>`;
+        document.getElementById("rc-stats").textContent = `AURC=${fmt(r.aurc, 4)} | n=${r.n_samples}`;
       }
       const dvhs = Object.entries(an.dvh_curves || {});
       if (dvhs.length) {
-        const W = 440, H = 240, p = 38, sW = W - 2 * p, sH = H - 2 * p;
+        const W = 440, H = 230, p = 38, sW = W - 2 * p, sH = H - 2 * p;
         const maxD = Math.max(1, ...dvhs.flatMap(([_, d]) => d.curve_dose_gy || [d.max_gy]));
         const colors = ["#00d2ff", "#10b981", "#f59e0b", "#ef4444"];
-        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
-        svg += `<rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
+        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${p}" y="12" width="${sW}" height="${sH}" fill="none" stroke="#334155"/>`;
         let tbl = `<table><thead><tr><th>ROI</th><th>Vol(cc)</th><th>D95(Gy)</th><th>Mean(Gy)</th><th>D2(Gy)</th></tr></thead><tbody>`;
         dvhs.forEach(([name, d], idx) => {
           const col = colors[idx % colors.length];
           const ds = d.curve_dose_gy || [], vs = d.curve_volume_pct || [];
-          if (ds.length) {
-            const pts = ds.map((gx, i) => `${p + (gx / maxD) * sW},${12 + (1 - (vs[i] || 0) / 100.0) * sH}`).join(" ");
-            svg += `<polyline fill="none" stroke="${col}" stroke-width="2.2" points="${pts}"/>`;
-          }
-          svg += `<text x="${W - 140}" y="${28 + idx * 16}" fill="${col}" font-size="11" font-weight="600">- ${esc(name)}</text>`;
-          tbl += `<tr><td><strong>${esc(name)}</strong></td><td>${d.volume_cc.toFixed(2)}</td><td>${d.d95_gy.toFixed(2)}</td><td>${d.mean_gy.toFixed(2)}</td><td>${d.d2_gy.toFixed(2)}</td></tr>`;
+          if (ds.length) svg += `<polyline fill="none" stroke="${col}" stroke-width="2.2" points="${ds.map((gx, i) => `${p + (gx / maxD) * sW},${12 + (1 - (vs[i] || 0) / 100.0) * sH}`).join(" ")}"/>`;
+          svg += `<text x="${W - 150}" y="${28 + idx * 16}" fill="${col}" font-size="11" font-weight="600">- ${esc(name)}</text>`;
+          tbl += `<tr><td><strong>${esc(name)}</strong></td><td>${fmt(d.volume_cc, 2)}</td><td>${fmt(d.d95_gy, 2)}</td><td>${fmt(d.mean_gy, 2)}</td><td>${fmt(d.d2_gy, 2)}</td></tr>`;
         });
-        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Dose (Gy) -> Volume (%)</text></svg>`;
-        document.getElementById("dvh-svg").innerHTML = svg;
+        document.getElementById("dvh-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Dose (Gy) -> Volume (%)</text></svg>`;
         document.getElementById("dvh-table").innerHTML = tbl + "</tbody></table>";
-      } else {
-        document.getElementById("dvh-svg").innerHTML = "<p class='muted'>No DVH curves in session.</p>";
       }
       let rHtml = "";
       if (an.dose_evaluation) {
         const de = an.dose_evaluation;
         rHtml += `<div class="banner"><strong>Dose Evaluation Caveat:</strong> Geometry MAE=${fmt(de.global_mae_gy, 3)} Gy, DVH score=${fmt(de.dvh_score_gy, 3)} Gy. Predicted dose distributions do not verify physical deliverability or plan QA.</div>`;
-        const rErrs = Object.values(de.roi_errors || {});
-        if (rErrs.length) {
-          rHtml += `<table><thead><tr><th>ROI</th><th>MAE (Gy)</th><th>Dmean Err</th><th>D95 Err</th><th>D2 Err</th></tr></thead><tbody>`;
-          rErrs.forEach(re => {
-            rHtml += `<tr><td><strong>${esc(re.roi_name)}</strong></td><td class="mono">${fmt(re.mae_gy, 3)}</td><td class="mono">${fmt(re.dmean_error_gy, 3)}</td><td class="mono">${fmt(re.d95_error_gy, 3)}</td><td class="mono">${fmt(re.d2_error_gy, 3)}</td></tr>`;
-          });
-          rHtml += "</tbody></table>";
-        }
       }
       const blocks = [];
       if (an.classification) {
         const cl = an.classification;
-        blocks.push(`<div class="card-muted"><strong>Classification</strong><div class="mono muted">AUROC=${fmt(cl.auroc, 3)} | AUPRC=${fmt(cl.auprc, 3)} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | F1=${fmt(cl.f1, 3)}</div></div>`);
+        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong><div class="mono muted">AUROC=${fmt(cl.auroc, 3)} | AUPRC=${fmt(cl.auprc, 3)} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | F1=${fmt(cl.f1, 3)}</div></div>`);
       }
       if (an.survival) {
         const sv = an.survival;
-        blocks.push(`<div class="card-muted"><strong>Survival</strong><div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} (pairs=${sv.n_comparable_pairs}) | Censored=${fmt((sv.censoring_fraction ?? 0) * 100, 0)}%</div></div>`);
+        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Survival</strong><div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} (pairs=${sv.n_comparable_pairs}) | Censored=${fmt((sv.censoring_fraction ?? 0) * 100, 0)}%</div></div>`);
       }
       if (an.external_validation) {
         const ex = an.external_validation;
@@ -969,18 +1756,21 @@
       document.getElementById("cls-surv-ext-body").innerHTML = blocks.join("");
     }
 
-    function renderDiscoveryAndNlp(disc, nlp) {
+    function renderDiscoveryAndNlp(disc, nlp, modAbl) {
+      document.getElementById("discovery-status").innerHTML = "";
+      document.getElementById("pca-svg").innerHTML = "<p class='muted'>No PCA projection present.</p>";
+      document.getElementById("discovery-clusters-body").innerHTML = "";
+      document.getElementById("modality-matrix-body").innerHTML = "";
       const fd = disc.failure_discovery;
       if (fd) {
-        const badge = `<span class="pill ${fd.stability_passed ? "pill-ok" : "pill-bad"}">Bootstrap ARI=${fd.mean_bootstrap_ari.toFixed(3)} (min=${fd.min_stability_ari}) -> ${fd.stability_passed ? "STABLE" : "UNSTABLE"}</span>`;
-        document.getElementById("discovery-status").innerHTML = `${badge} <span class="muted">Failures: ${fd.n_failure_cases}/${fd.n_cases} (thr=${fd.failure_threshold.toFixed(3)})</span>`;
+        document.getElementById("discovery-status").innerHTML = `<span class="pill ${fd.stability_passed ? "pill-ok" : "pill-bad"}">Bootstrap ARI=${fmt(fd.mean_bootstrap_ari, 3)} (min=${fd.min_stability_ari}) -> ${fd.stability_passed ? "STABLE" : "UNSTABLE"}</span> <span class="muted">Failures: ${fd.n_failure_cases}/${fd.n_cases} (thr=${fmt(fd.failure_threshold, 3)})</span>`;
         let cHtml = `<table><thead><tr><th>Cluster</th><th>Cases</th><th>Patients</th><th>Mean Err</th><th>Median Err</th></tr></thead><tbody>`;
         (fd.clusters || []).forEach(cl => { cHtml += `<tr><td>Cluster ${cl.cluster_id}</td><td>${cl.n_cases}</td><td>${cl.n_patients}</td><td class="mono">${fmt(cl.mean_error, 3)}</td><td class="mono">${fmt(cl.median_error, 3)}</td></tr>`; });
         document.getElementById("discovery-clusters-body").innerHTML = cHtml + "</tbody></table>";
       }
       const pts = disc.representation_points || [];
       if (pts.length) {
-        const W = 440, H = 260, p = 36, sW = W - 2 * p, sH = H - 2 * p;
+        const W = 440, H = 250, p = 36, sW = W - 2 * p, sH = H - 2 * p;
         const xs = pts.map(q => q.x), ys = pts.map(q => q.y);
         const minX = Math.min(...xs) - 0.3, maxX = Math.max(...xs) + 0.3;
         const minY = Math.min(...ys) - 0.3, maxY = Math.max(...ys) + 0.3;
@@ -989,13 +1779,9 @@
           const sx = p + ((pt.x - minX) / Math.max(1e-6, maxX - minX)) * sW;
           const sy = 12 + (1 - (pt.y - minY) / Math.max(1e-6, maxY - minY)) * sH;
           const col = pt.error_score > 0.2 ? "#ef4444" : "#00d2ff";
-          svg += `<g class="pca-pt" data-cid="${esc(pt.case_id)}" style="cursor:pointer;">
-            <circle cx="${sx}" cy="${sy}" r="7" fill="${col}" stroke="#fff" stroke-width="1.2"/>
-            <text x="${sx + 10}" y="${sy + 4}" fill="currentColor" font-size="11">${esc(pt.case_id)} (Dice ${pt.dice.toFixed(2)})</text>
-          </g>`;
+          svg += `<g class="pca-pt" data-cid="${esc(pt.case_id)}" style="cursor:pointer;"><circle cx="${sx}" cy="${sy}" r="7" fill="${col}" stroke="#fff" stroke-width="1.2"/><text x="${sx + 10}" y="${sy + 4}" fill="currentColor" font-size="11">${esc(pt.case_id)} (Dice ${pt.dice.toFixed(2)})</text></g>`;
         });
-        svg += `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Reference PCA PC1 vs PC2 (Click point to inspect in MPR Viewer)</text></svg>`;
-        document.getElementById("pca-svg").innerHTML = svg;
+        document.getElementById("pca-svg").innerHTML = svg + `<text x="${p}" y="${H - 8}" fill="#94a3b8" font-size="11">Reference PCA PC1 vs PC2 (Click dot to inspect)</text></svg>`;
         document.querySelectorAll(".pca-pt").forEach(el => el.addEventListener("click", async () => { await selectCase(el.dataset.cid); activateTab("viewer"); }));
       }
       const cols = disc.modality_columns || [];
@@ -1006,14 +1792,14 @@
         });
         document.getElementById("modality-matrix-body").innerHTML = mh + "</tbody></table>";
       }
+      if (modAbl) {
+        document.getElementById("modality-abl-wrap").innerHTML = `<h4>Cohort Modality Ablation (${esc(modAbl.target_name)})</h4><div id="disc-mod-svg"></div>`;
+        renderDivergingBars("disc-mod-svg", modAbl.entries.map(e => ({ label: e.modality, val: e.delta ?? 0, missing: e.status === "already_missing" })));
+      } else {
+        document.getElementById("modality-abl-wrap").innerHTML = "";
+      }
       if (nlp) {
-        const metrics = [
-          ["Exact Accuracy", nlp.exact_accuracy],
-          ["Selective Accuracy", nlp.selective_accuracy],
-          ["Evidence Grounding", nlp.evidence_grounding_rate],
-          ["Abstention Rate", nlp.abstention_rate],
-          ["Hallucinated Spans", nlp.hallucinated_citation_rate],
-        ];
+        const metrics = [["Exact Accuracy", nlp.exact_accuracy], ["Selective Accuracy", nlp.selective_accuracy], ["Evidence Grounding", nlp.evidence_grounding_rate], ["Abstention Rate", nlp.abstention_rate], ["Hallucinated Spans", nlp.hallucinated_citation_rate]];
         let nh = `<div class="grid-4">${metrics.map(([lbl, v]) => `<div class="card-muted"><div class="muted">${lbl}</div><div class="kpi-val">${v == null ? "-" : (v * 100).toFixed(1) + "%"}</div></div>`).join("")}</div>`;
         nh += `<table><thead><tr><th>Field</th><th>n_cases</th><th>Answered</th><th>Abstained</th><th>Accuracy</th><th>Grounding</th></tr></thead><tbody>`;
         Object.values(nlp.field_metrics || {}).forEach(fm => {
@@ -1025,33 +1811,323 @@
       }
     }
 
-    async function init() {
+    function renderWorkspaceControls() {
+      const ws = state.wsStatus;
+      if (!ws) return;
+      document.getElementById("preset-cards").innerHTML = ws.available_presets.map(p =>
+        `<div class="preset-card ${ws.preset_key === p.key ? "active" : ""}" data-preset="${esc(p.key)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${esc(p.label)}</strong>${ws.preset_key === p.key ? '<span class="pill pill-ok">ACTIVE</span>' : ""}</div>
+          <div class="muted" style="margin-top:4px;">${esc(p.description)}</div>
+        </div>`
+      ).join("");
+      document.querySelectorAll(".preset-card").forEach(el => {
+        el.addEventListener("click", async () => {
+          const msg = document.getElementById("workspace-status-msg");
+          msg.style.color = "";
+          msg.textContent = `Loading preset workspace (${el.dataset.preset})...`;
+          try {
+            state.wsStatus = await postJson("/api/workspace/preset", { preset: el.dataset.preset });
+            await refreshSessionViews();
+            msg.textContent = `Active workspace: ${el.dataset.preset} (synthetic phantom). Switch to Tab 2 or Tab 3 to inspect.`;
+          } catch (err) {
+            msg.style.color = "var(--rose)";
+            msg.textContent = "Error: " + err.message;
+          }
+        });
+      });
+
+      const vBanner = document.getElementById("viewer-source-banner");
+      const vText = document.getElementById("viewer-source-text");
+      const vBtn = document.getElementById("btn-banner-load-real");
+      if (ws.preset_key === "rt_demo" || ws.preset_key === "brain_rn_multimodal") {
+        vBanner.style.display = "flex";
+        vBtn.style.display = "inline-block";
+        vText.innerHTML =
+          `<strong>Synthetic Mathematical Phantom (${esc(ws.preset_key)}):</strong> Built-in demo anatomy for offline geometry &amp; interpretability testing (no clinical patient scans are bundled in PyNumbra). Load real human CT/MRI/RT DICOM studies in <strong>1. Workspace &amp; Load</strong>.`;
+      } else {
+        vBanner.style.display = "none";
+      }
+
+      const hints = document.getElementById("local-hints");
+      hints.innerHTML = (ws.local_data_hints || []).map(p =>
+        `<button class="btn btn-sm hint-btn" data-path="${esc(p)}">${esc(p.split("/").slice(-1)[0])}</button>`
+      ).join("");
+      document.querySelectorAll(".hint-btn").forEach(b => {
+        b.addEventListener("click", () => {
+          document.getElementById("dicom-path-input").value = b.dataset.path;
+          document.getElementById("btn-scan-dicom").click();
+        });
+      });
+
+      const mList = document.getElementById("model-selector-list");
+      mList.innerHTML = ws.available_models.map(m =>
+        `<label style="display:block;margin-bottom:6px;cursor:pointer;">
+          <input type="radio" name="ws-model-radio" value="${esc(m.key)}" ${ws.active_model_key === m.key ? "checked" : ""}/>
+          <strong>${esc(m.name)}</strong> <span class="muted">(${esc(m.framework)})</span>
+          <span style="margin-left:6px;">${m.capabilities.map(c => `<span class="pill pill-ok">${esc(c)}</span>`).join("")}</span>
+        </label>`
+      ).join("");
+
+      const expMod = document.getElementById("exp-model");
+      expMod.innerHTML = ws.available_models.map(m => `<option value="${esc(m.key)}">${esc(m.name)}</option>`).join("");
+      expMod.value = ws.active_model_key;
+    }
+
+    let dirBrowserState = { targetInputId: null, autoScan: false, currentPath: "", parentPath: null };
+
+    async function loadDirBrowserPath(reqPath = "") {
+      const errEl = document.getElementById("dir-browse-error");
+      errEl.style.display = "none";
+      const q = reqPath ? `?path=${encodeURIComponent(reqPath)}` : "";
+      const data = await fetchJson(`/api/workspace/browse${q}`);
+      dirBrowserState.currentPath = data.current_path;
+      dirBrowserState.parentPath = data.parent_path;
+      document.getElementById("dir-current-input").value = data.current_path;
+      document.getElementById("btn-dir-up").disabled = !data.parent_path;
+      document.getElementById("dir-bookmarks").innerHTML = (data.bookmarks || []).map(bm =>
+        `<button class="btn btn-sm dir-bm-btn" type="button" data-path="${esc(bm.path)}">${esc(bm.label)}</button>`
+      ).join("");
+      document.querySelectorAll(".dir-bm-btn").forEach(b => {
+        b.addEventListener("click", () => {
+          loadDirBrowserPath(b.dataset.path).catch(err => {
+            errEl.textContent = err.message;
+            errEl.style.display = "block";
+          });
+        });
+      });
+      const listEl = document.getElementById("dir-entries");
+      if (!data.entries.length) {
+        listEl.innerHTML = `<div class="dir-row muted" style="cursor:default;">No subdirectories here (${data.n_files_here} files in this folder) — click Select This Folder to pick it.</div>`;
+      } else {
+        listEl.innerHTML = data.entries.map(en =>
+          `<div class="dir-row" data-path="${esc(en.path)}">
+            <span>&#128193; <strong>${esc(en.name)}</strong></span>
+            <span>${en.has_session_json ? '<span class="pill pill-ok">session.json</span>' : ""}</span>
+          </div>`
+        ).join("");
+        listEl.querySelectorAll(".dir-row[data-path]").forEach(row => {
+          row.addEventListener("click", () => {
+            loadDirBrowserPath(row.dataset.path).catch(err => {
+              errEl.textContent = err.message;
+              errEl.style.display = "block";
+            });
+          });
+        });
+      }
+      document.getElementById("dir-footer-meta").textContent =
+        `${data.entries.length} folders · ${data.n_files_here} files${data.has_session_json ? " · session.json found" : ""}`;
+    }
+
+    async function openDirBrowser(targetInputId, autoScan = false) {
+      dirBrowserState.targetInputId = targetInputId;
+      dirBrowserState.autoScan = autoScan;
+      const modal = document.getElementById("dir-browser-modal");
+      const errEl = document.getElementById("dir-browse-error");
+      modal.classList.add("open");
+      const seedPath = document.getElementById(targetInputId).value.trim();
+      try {
+        await loadDirBrowserPath(seedPath);
+      } catch (_) {
+        try {
+          await loadDirBrowserPath("");
+        } catch (err) {
+          errEl.textContent = err.message;
+          errEl.style.display = "block";
+        }
+      }
+    }
+
+    function closeDirBrowser() {
+      document.getElementById("dir-browser-modal").classList.remove("open");
+    }
+
+    function wireWorkspaceInteractions() {
+      document.getElementById("btn-banner-load-real").addEventListener("click", () => activateTab("workspace"));
+      document.getElementById("btn-browse-dicom").addEventListener("click", () => openDirBrowser("dicom-path-input", true));
+      document.getElementById("btn-browse-session").addEventListener("click", () => openDirBrowser("session-dir-input", false));
+      document.getElementById("btn-dir-cancel").addEventListener("click", closeDirBrowser);
+      document.getElementById("btn-dir-close-x").addEventListener("click", closeDirBrowser);
+      document.getElementById("dir-browser-modal").addEventListener("click", e => {
+        if (e.target.id === "dir-browser-modal") closeDirBrowser();
+      });
+      document.addEventListener("keydown", e => {
+        if (e.key === "Escape") closeDirBrowser();
+      });
+      document.getElementById("btn-dir-up").addEventListener("click", () => {
+        if (dirBrowserState.parentPath) {
+          loadDirBrowserPath(dirBrowserState.parentPath).catch(err => {
+            const errEl = document.getElementById("dir-browse-error");
+            errEl.textContent = err.message;
+            errEl.style.display = "block";
+          });
+        }
+      });
+      document.getElementById("btn-dir-go").addEventListener("click", () => {
+        const p = document.getElementById("dir-current-input").value.trim();
+        loadDirBrowserPath(p).catch(err => {
+          const errEl = document.getElementById("dir-browse-error");
+          errEl.textContent = err.message;
+          errEl.style.display = "block";
+        });
+      });
+      document.getElementById("btn-dir-select").addEventListener("click", () => {
+        if (dirBrowserState.targetInputId && dirBrowserState.currentPath) {
+          document.getElementById(dirBrowserState.targetInputId).value = dirBrowserState.currentPath;
+        }
+        const shouldScan = dirBrowserState.autoScan;
+        closeDirBrowser();
+        if (shouldScan) document.getElementById("btn-scan-dicom").click();
+      });
+
+      document.getElementById("btn-scan-dicom").addEventListener("click", async () => {
+        const folder = document.getElementById("dicom-path-input").value.trim();
+        const recursive = document.getElementById("dicom-recursive").checked;
+        const box = document.getElementById("dicom-scan-results");
+        const dMsg = document.getElementById("dicom-load-msg");
+        dMsg.style.color = "";
+        if (!folder) { box.innerHTML = "<p class='muted'>Please enter or browse to a folder path.</p>"; return; }
+        dMsg.textContent = "Scanning DICOM headers...";
+        box.innerHTML = "<p class='muted'>Scanning DICOM headers...</p>";
+        try {
+          const res = await postJson("/api/workspace/scan-dicom", { path: folder, recursive });
+          dMsg.textContent = `Scanned ${res.series.length} series in ${res.directory}.`;
+          const vols = res.series.filter(s => ["CT", "MR", "PT"].includes(s.modality));
+          const rts = res.series.filter(s => s.modality === "RTSTRUCT");
+          const doses = res.series.filter(s => s.modality === "RTDOSE");
+          let html = `<p class="muted">Found <strong>${res.series.length}</strong> series in <code>${esc(res.directory)}</code></p>`;
+          html += `<table><thead><tr><th>Select</th><th>Key</th><th>Mod</th><th>Instances</th><th>Shape</th></tr></thead><tbody>`;
+          res.series.forEach(s => {
+            const checked = vols[0]?.series_key === s.series_key ? "checked" : "";
+            const isVol = ["CT", "MR", "PT"].includes(s.modality);
+            const ctl = isVol ? `<input type="radio" name="ct-pick" value="${esc(s.series_key)}" ${checked}/>` : esc(s.modality);
+            html += `<tr><td>${ctl}</td><td class="mono">${esc(s.series_key)}</td><td>${esc(s.modality)}</td><td>${s.n_instances}</td><td>${s.rows ?? "-"}x${s.columns ?? "-"}</td></tr>`;
+          });
+          html += `</tbody></table><div class="controls" style="margin-top:10px;">`;
+          html += `<label>RTSTRUCT: <select id="pick-rtstruct"><option value="">None</option>${rts.map(r => `<option value="${esc(r.series_key)}" selected>${esc(r.series_key)}</option>`).join("")}</select></label>`;
+          html += `<label>RTDOSE: <select id="pick-rtdose"><option value="">None</option>${doses.map(d => `<option value="${esc(d.series_key)}" selected>${esc(d.series_key)}</option>`).join("")}</select></label>`;
+          html += `<label>Case ID: <input type="text" id="pick-case-id" value="DICOM_CASE_01" style="width:130px;"/></label>`;
+          html += `<button id="btn-load-dicom-sel" class="btn btn-primary" type="button">Load Selected Series into Studio</button></div>`;
+          box.innerHTML = html;
+          document.getElementById("btn-load-dicom-sel").addEventListener("click", async () => {
+            const btn = document.getElementById("btn-load-dicom-sel");
+            const ctPicked = document.querySelector('input[name="ct-pick"]:checked')?.value || null;
+            const rtPicked = document.getElementById("pick-rtstruct").value || null;
+            const dosePicked = document.getElementById("pick-rtdose").value || null;
+            const cid = document.getElementById("pick-case-id").value.trim() || "DICOM_CASE_01";
+            const wMsg = document.getElementById("workspace-status-msg");
+            btn.disabled = true;
+            dMsg.style.color = "";
+            wMsg.style.color = "";
+            dMsg.textContent = "Loading DICOM volume & RT overlays...";
+            wMsg.textContent = "Loading DICOM volume & RT overlays...";
+            try {
+              await postJson("/api/workspace/load-dicom", {
+                path: folder, ct_series: ctPicked, rtstruct_series: rtPicked, rtdose_series: dosePicked, case_id: cid, recursive,
+              });
+              await refreshSessionViews(cid);
+              const doneMsg = `Loaded DICOM study '${cid}' from ${folder}.`;
+              dMsg.textContent = doneMsg;
+              wMsg.textContent = doneMsg;
+              activateTab("viewer");
+            } catch (err) {
+              dMsg.style.color = "var(--rose)";
+              wMsg.style.color = "var(--rose)";
+              dMsg.textContent = "Error: " + err.message;
+              wMsg.textContent = "Error: " + err.message;
+            } finally {
+              btn.disabled = false;
+            }
+          });
+        } catch (err) {
+          dMsg.style.color = "var(--rose)";
+          dMsg.textContent = "Scan error: " + err.message;
+          box.innerHTML = `<div class="banner">${esc(err.message)}</div>`;
+        }
+      });
+
+      document.getElementById("btn-run-model").addEventListener("click", async () => {
+        const btn = document.getElementById("btn-run-model");
+        const model_key = document.querySelector('input[name="ws-model-radio"]:checked')?.value || state.wsStatus.active_model_key;
+        const case_id = document.getElementById("ws-run-case").value;
+        const wMsg = document.getElementById("workspace-status-msg");
+        btn.disabled = true;
+        wMsg.style.color = "";
+        wMsg.textContent = `Running ${model_key} on ${case_id}...`;
+        try {
+          await postJson("/api/workspace/run-model", { model_key, case_id });
+          state.wsStatus = await fetchJson("/api/workspace/status");
+          renderWorkspaceControls();
+          await refreshSessionViews(case_id);
+          wMsg.textContent = `Executed ${model_key} on ${case_id}.`;
+          activateTab("explorer");
+        } catch (err) {
+          wMsg.style.color = "var(--rose)";
+          wMsg.textContent = "Error: " + err.message;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById("btn-load-session").addEventListener("click", async () => {
+        const p = document.getElementById("session-dir-input").value.trim();
+        const msg = document.getElementById("session-io-msg");
+        try {
+          await postJson("/api/workspace/load-session", { path: p });
+          await refreshSessionViews();
+          msg.textContent = `Loaded session from ${p}.`;
+        } catch (err) { msg.textContent = err.message; }
+      });
+
+      document.getElementById("btn-save-session").addEventListener("click", async () => {
+        const p = document.getElementById("session-dir-input").value.trim();
+        const msg = document.getElementById("session-io-msg");
+        try {
+          const res = await postJson("/api/workspace/save-session", { path: p });
+          msg.textContent = `Saved session to ${res.saved_path}.`;
+        } catch (err) { msg.textContent = err.message; }
+      });
+    }
+
+    async function refreshSessionViews(preferCaseId = null) {
+      state.sliceCache.clear();
+      state.wheelAccum = { axial: 0, coronal: 0, sagittal: 0 };
+      state.wsStatus = await fetchJson("/api/workspace/status");
+      renderWorkspaceControls();
+
       state.overview = await fetchJson("/api/overview");
       document.getElementById("session-title").textContent = state.overview.title;
       const ms = state.overview.model_spec;
-      document.getElementById("model-badge").textContent = ms ? `${ms.name} (${ms.framework})` : "Core Imaging/Eval";
+      document.getElementById("model-badge").textContent = ms ? `${ms.name} (${ms.framework})` : "Core Imaging";
 
       const subs = new Set(state.overview.cases.map(c => c.subgroup).filter(Boolean));
       const subSel = document.getElementById("subgroup-filter");
+      subSel.innerHTML = '<option value="all">All Subgroups</option>';
       subs.forEach(s => { const opt = document.createElement("option"); opt.value = s; opt.textContent = s; subSel.appendChild(opt); });
-      ["case-search", "subgroup-filter", "case-sort"].forEach(id => document.getElementById(id).addEventListener("input", renderCaseTable));
 
-      const vc = document.getElementById("viewer-case");
-      state.overview.cases.forEach(c => { const opt = document.createElement("option"); opt.value = c.case_id; opt.textContent = c.case_id; vc.appendChild(opt); });
-      vc.addEventListener("change", () => selectCase(vc.value));
+      for (const selId of ["viewer-case", "exp-case", "ws-run-case"]) {
+        const sel = document.getElementById(selId);
+        sel.innerHTML = "";
+        state.overview.cases.forEach(c => {
+          const opt = document.createElement("option");
+          opt.value = c.case_id; opt.textContent = c.case_id; sel.appendChild(opt);
+        });
+      }
 
-      wireMprInteractions();
       renderCaseTable();
-      if (state.overview.cases.length > 0) await selectCase(state.overview.cases[0].case_id);
+      const targetCid = preferCaseId && state.overview.cases.some(c => c.case_id === preferCaseId)
+        ? preferCaseId
+        : state.overview.cases[0]?.case_id;
+      if (targetCid) await selectCase(targetCid);
 
       const cohort = await fetchJson("/api/cohort");
+      const statsDiv = document.getElementById("cohort-stats");
+      statsDiv.innerHTML = "";
       if (cohort) {
         document.getElementById("cohort-meta").textContent = `Included: ${cohort.n_included_cases} cases / ${cohort.n_included_patients} patients`;
-        const statsDiv = document.getElementById("cohort-stats");
         Object.entries(cohort.overall || {}).forEach(([k, m]) => {
           const el = document.createElement("div");
           el.className = "card";
-          el.innerHTML = `<div class="muted">${esc(k)}</div><div class="kpi-val">${m.mean == null ? "NA" : m.mean.toFixed(3)}</div><div class="mono muted" style="color:var(--cyan);">95% CI [${m.ci_low != null ? m.ci_low.toFixed(3) : "-"}, ${m.ci_high != null ? m.ci_high.toFixed(3) : "-"}]</div>`;
+          el.innerHTML = `<div class="muted">${esc(k)}</div><div class="kpi-val">${m.mean == null ? "NA" : m.mean.toFixed(3)}</div><div class="mono muted" style="color:var(--cyan);">95% CI [${fmt(m.ci_low, 3)}, ${fmt(m.ci_high, 3)}]</div>`;
           statsDiv.appendChild(el);
         });
         const sgs = Object.entries(cohort.by_subgroup || {});
@@ -1059,77 +2135,51 @@
           document.getElementById("subgroup-card").style.display = "block";
           let st = `<table><thead><tr><th>Subgroup</th><th>Metric</th><th>n</th><th>Mean</th><th>95% CI</th></tr></thead><tbody>`;
           sgs.forEach(([sg, mp]) => Object.entries(mp).forEach(([mk, mv]) => {
-            st += `<tr><td><strong>${esc(sg)}</strong></td><td>${esc(mk)}</td><td>${mv.n_cases}</td><td>${mv.mean?.toFixed(3) ?? "NA"}</td><td class="mono">[${mv.ci_low?.toFixed(3) ?? "-"}, ${mv.ci_high?.toFixed(3) ?? "-"}]</td></tr>`;
+            st += `<tr><td><strong>${esc(sg)}</strong></td><td>${esc(mk)}</td><td>${mv.n_cases}</td><td>${fmt(mv.mean, 3)}</td><td class="mono">[${fmt(mv.ci_low, 3)}, ${fmt(mv.ci_high, 3)}]</td></tr>`;
           }));
           document.getElementById("subgroup-table").innerHTML = st + "</tbody></table>";
+        } else {
+          document.getElementById("subgroup-card").style.display = "none";
         }
-      }
-
-      state.graph = await fetchJson("/api/graph");
-      renderGraphPanel(state.graph, ms);
-      document.getElementById("btn-copy-mermaid").addEventListener("click", () => {
-        if (state.graph?.mermaid) navigator.clipboard?.writeText(state.graph.mermaid);
-      });
-
-      const ch = await fetchJson("/api/channels");
-      state.channels = ch;
-      const layerSel = document.getElementById("channel-layer-select");
-      const drawLayer = idx => {
-        const l = ch.diagnostics.layers[idx];
-        let h = `<p class="muted">Shape: ${l.shape.join("x")} | Dead: ${l.dead_channel_indices.join(", ") || "none"} | Saturated: ${l.saturated_channel_indices.join(", ") || "none"}</p><table><thead><tr><th>Ch</th><th>Mean</th><th>Std</th><th>Zero%</th><th>Status</th></tr></thead><tbody>`;
-        l.channels.forEach(c => {
-          const st = c.is_dead ? '<span class="pill pill-bad">DEAD</span>' : (c.is_saturated ? '<span class="pill pill-warn-sm">SAT</span>' : '<span class="pill pill-ok">ACTIVE</span>');
-          h += `<tr><td>ch${c.channel_index}</td><td class="mono">${c.mean.toFixed(3)}</td><td class="mono">${c.std.toFixed(3)}</td><td>${(c.zero_fraction * 100).toFixed(1)}%</td><td>${st}</td></tr>`;
-        });
-        document.getElementById("channel-diag-body").innerHTML = h + "</tbody></table>";
-      };
-      if (ch.diagnostics?.layers?.length) {
-        ch.diagnostics.layers.forEach((l, i) => { const o = document.createElement("option"); o.value = i; o.textContent = l.layer_name; layerSel.appendChild(o); });
-        layerSel.addEventListener("change", () => drawLayer(Number(layerSel.value)));
-        drawLayer(0);
       } else {
-        document.getElementById("channel-diag-body").innerHTML = "<p class='muted'>Channel diagnostics unavailable (requires PyTorchModelAdapter).</p>";
-      }
-      if (ch.ablation) {
-        renderDivergingBars("channel-abl-svg", ch.ablation.entries.map(e => ({ label: `ch[${e.channels.join(",")}]`, val: e.target_delta, ctrl: e.control_delta_mean })));
-        document.getElementById("channel-abl-body").innerHTML = `<p class="muted">Layer: <strong>${esc(ch.ablation.layer_name)}</strong> (${ch.ablation.mode}) | Baseline=${ch.ablation.baseline_scalar.toFixed(4)} | Amber dot = matched random control mean</p>`;
-      } else {
-        document.getElementById("channel-abl-svg").innerHTML = "<p class='muted'>Channel ablation unavailable.</p>";
+        document.getElementById("cohort-meta").textContent = `Loaded cases: ${state.overview.n_cases}`;
+        document.getElementById("subgroup-card").style.display = "none";
       }
 
+      if (targetCid) await loadExplorer(targetCid);
       const interv = await fetchJson("/api/interventions");
-      const iCards = [];
-      if (interv.attribution) iCards.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Integrated Gradients</strong><div class="muted">${esc(interv.attribution.request.baseline_description)}</div><div class="mono muted">${Object.entries(interv.attribution.metrics).map(([k,v]) => `${k}=${v.toExponential ? (Math.abs(v) < 0.001 ? v.toExponential(2) : v.toFixed(3)) : v}`).join(" | ")}</div></div>`);
-      if (interv.occlusion) iCards.push(`<div class="card-muted"><strong>Controlled Spatial Occlusion</strong><div class="muted">${esc(interv.occlusion.request.baseline_description)}</div><div class="mono muted">${Object.entries(interv.occlusion.metrics).map(([k,v]) => `${k}=${v.toFixed(3)}`).join(" | ")}</div></div>`);
-      document.getElementById("interventions-body").innerHTML = iCards.join("") || "<p class='muted'>No intervention summaries.</p>";
-      if (interv.modality_ablation) {
-        const ma = interv.modality_ablation;
-        renderDivergingBars("modality-abl-svg", ma.entries.map(e => ({ label: e.modality, val: e.delta ?? 0, missing: e.status === "already_missing" })));
-        document.getElementById("modality-abl-body").innerHTML = `<p class="muted">Target: <strong>${esc(ma.target_name)}</strong> | Baseline=${fmt(ma.baseline_score, 4)}</p>`;
-      }
-
       const analytics = await fetchJson("/api/analytics");
       renderAnalytics(analytics);
-
       const disc = await fetchJson("/api/discovery");
       const nlp = await fetchJson("/api/nlp");
-      renderDiscoveryAndNlp(disc, nlp);
+      renderDiscoveryAndNlp(disc, nlp, interv.modality_ablation);
 
       const cmp = await fetchJson("/api/comparison");
       if (cmp) {
         let cHtml = `<p><strong>${esc(cmp.model_a_name)}</strong> vs <strong>${esc(cmp.model_b_name)}</strong> (${esc(cmp.output_name)})</p>`;
-        cHtml += `<div class="grid-4"><div class="card-muted"><div class="muted">Max |diff|</div><div class="kpi-val">${cmp.prediction_max_abs_diff.toFixed(4)}</div></div><div class="card-muted"><div class="muted">Mean |diff|</div><div class="kpi-val">${cmp.prediction_mean_abs_diff.toFixed(4)}</div></div><div class="card-muted"><div class="muted">Agreement Dice</div><div class="kpi-val">${cmp.prediction_dice == null ? "-" : cmp.prediction_dice.toFixed(4)}</div></div><div class="card-muted"><div class="muted">Target Delta</div><div class="kpi-val">${cmp.target_delta == null ? "-" : cmp.target_delta.toFixed(4)}</div></div></div>`;
+        cHtml += `<div class="grid-4"><div class="card-muted"><div class="muted">Max |diff|</div><div class="kpi-val">${fmt(cmp.prediction_max_abs_diff, 4)}</div></div><div class="card-muted"><div class="muted">Mean |diff|</div><div class="kpi-val">${fmt(cmp.prediction_mean_abs_diff, 4)}</div></div><div class="card-muted"><div class="muted">Agreement Dice</div><div class="kpi-val">${fmt(cmp.prediction_dice, 4)}</div></div><div class="card-muted"><div class="muted">Target Delta</div><div class="kpi-val">${fmt(cmp.target_delta, 4)}</div></div></div>`;
         const ckas = Object.entries(cmp.layer_cka || {});
         if (ckas.length) {
-          cHtml += "<h4>Per-Layer Debiased Linear CKA</h4>" + ckas.map(([k, v]) => `<div style="margin-bottom:6px;"><span class="mono">${esc(k)}: ${v.toFixed(4)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, v * 100))}%"></div></div></div>`).join("");
+          cHtml += "<h4>Per-Layer Debiased Linear CKA</h4>" + ckas.map(([k, v]) => `<div style="margin-bottom:6px;"><span class="mono">${esc(k)}: ${fmt(v, 4)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, v * 100))}%"></div></div></div>`).join("");
         }
         document.getElementById("cmp-body").innerHTML = cHtml;
+      } else {
+        document.getElementById("cmp-body").innerHTML = "<p class='muted'>No checkpoint comparison loaded in this session.</p>";
       }
 
       const manifests = await fetchJson("/api/manifests");
       state.manifestsText = JSON.stringify(manifests, null, 2);
       document.getElementById("manifest-body").textContent = state.manifestsText;
+    }
+
+    async function init() {
+      wireWorkspaceInteractions();
+      wireMprInteractions();
+      wireExplorerInteractions();
+      document.getElementById("viewer-case").addEventListener("change", () => selectCase(document.getElementById("viewer-case").value));
+      ["case-search", "subgroup-filter", "case-sort"].forEach(id => document.getElementById(id).addEventListener("input", renderCaseTable));
       document.getElementById("btn-copy-manifests").addEventListener("click", () => navigator.clipboard?.writeText(state.manifestsText));
+      await refreshSessionViews();
     }
 
     init().catch(err => {

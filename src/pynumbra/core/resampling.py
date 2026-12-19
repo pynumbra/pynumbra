@@ -12,17 +12,18 @@ fabricating fractional or invalid label classes.
 from __future__ import annotations
 
 from math import isfinite
-from typing import Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.image import ProcessingStep, SpatialImage
+from pynumbra.core.longitudinal import compute_displacement_jacobian
 from pynumbra.core.transforms import AffineTransform
-from pynumbra.errors import ContractViolationError, GeometryError
+from pynumbra.errors import ContractViolationError, GeometryError, InputError
 
-__all__ = ["InterpolationMethod", "resample_image"]
+__all__ = ["InterpolationMethod", "resample_image", "warp_image_dvf"]
 
 InterpolationMethod = Literal["nearest", "linear"]
 _BOUNDARY_EPS = 1e-9
@@ -227,6 +228,103 @@ def resample_image(
     return SpatialImage(
         array=resampled,
         geometry=target_geometry,
+        intensity_unit=image.intensity_unit,
+        lineage=(*image.lineage, step),
+    )
+
+
+def warp_image_dvf(
+    image: SpatialImage,
+    displacement_field_mm: NDArray[Any],
+    *,
+    interpolation: InterpolationMethod | None = None,
+    fill_value: float | None = None,
+    require_non_folding: bool = True,
+) -> SpatialImage:
+    """Warp a 3D :class:`SpatialImage` using a pull-mapping displacement field (mm).
+
+    For every target voxel ``(k, j, i)`` on ``image.geometry``, the source
+    sampling index is ``(k + disp[0]/s_k, j + disp[1]/s_j, i + disp[2]/s_i)``,
+    where ``disp`` has shape ``(3, S, R, C)`` in millimeters along the
+    ``("slice", "row", "column")`` axes.
+    """
+    if not isinstance(cast(Any, image), SpatialImage):
+        raise ContractViolationError("image must be a SpatialImage instance.")
+
+    is_mask = image.intensity_unit == "mask" or image.array.dtype == np.dtype(np.bool_)
+    method: InterpolationMethod
+    if interpolation is None:
+        method = "nearest" if is_mask else "linear"
+    else:
+        if interpolation not in ("nearest", "linear"):
+            raise ContractViolationError(
+                f"interpolation must be 'nearest' or 'linear', got {interpolation!r}."
+            )
+        if is_mask and interpolation != "nearest":
+            raise ContractViolationError(
+                "Masks and boolean segmentations must use interpolation='nearest'; "
+                "linear interpolation fabricates invalid intermediate label values."
+            )
+        method = interpolation
+
+    try:
+        disp = np.asarray(displacement_field_mm, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ContractViolationError(f"displacement_field_mm must be numeric: {exc}") from exc
+
+    expected_shape = (3, *image.geometry.shape)
+    if disp.shape != expected_shape:
+        raise GeometryError(
+            f"displacement_field_mm shape {disp.shape} must match {expected_shape}."
+        )
+    if not np.all(np.isfinite(disp)):
+        raise InputError("displacement_field_mm must contain finite values only.")
+
+    spacing = image.geometry.spacing
+    jac_min: float | None = None
+    if require_non_folding and all(dim >= 2 for dim in image.geometry.shape):
+        jac = compute_displacement_jacobian(disp, spacing)
+        jac_min = float(np.min(jac))
+        if jac_min <= 0.0:
+            raise GeometryError(
+                f"Deformation field exhibits Jacobian folding (min det(J)={jac_min:.4g} <= 0); "
+                "refusing image warp."
+            )
+
+    pad = _default_fill_value(image) if fill_value is None else float(fill_value)
+    if not isfinite(pad):
+        raise ContractViolationError(f"fill_value must be finite, got {pad}.")
+
+    s0, s1, s2 = image.geometry.shape
+    kk, jj, ii = np.meshgrid(
+        np.arange(s0, dtype=np.float64),
+        np.arange(s1, dtype=np.float64),
+        np.arange(s2, dtype=np.float64),
+        indexing="ij",
+    )
+    idx = np.empty((s0, s1, s2, 3), dtype=np.float64)
+    idx[..., 0] = kk + disp[0] / spacing[0]
+    idx[..., 1] = jj + disp[1] / spacing[1]
+    idx[..., 2] = ii + disp[2] / spacing[2]
+
+    warped = (
+        _resample_nearest(image.array, idx, pad)
+        if method == "nearest"
+        else _resample_linear(image.array, idx, pad)
+    )
+    step = ProcessingStep(
+        name="spatial.warp_dvf",
+        parameters={
+            "interpolation": method,
+            "fill_value": pad,
+            "require_non_folding": require_non_folding,
+            "jacobian_min": jac_min,
+            "shape": list(image.geometry.shape),
+        },
+    )
+    return SpatialImage(
+        array=warped,
+        geometry=image.geometry,
         intensity_unit=image.intensity_unit,
         lineage=(*image.lineage, step),
     )

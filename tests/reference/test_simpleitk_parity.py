@@ -13,6 +13,7 @@ from pynumbra.imaging import (
     SyntheticCTSpec,
     build_synthetic_ct_datasets,
     load_ct_series,
+    load_mr_series,
     load_rtdose,
     save_nifti,
     write_synthetic_ct_series,
@@ -195,3 +196,40 @@ def test_sitk_parity_segmentation_hausdorff() -> None:
     hd_filter = sitk.HausdorffDistanceImageFilter()
     hd_filter.Execute(sitk_ref, sitk_pred)
     assert pn_metrics.max_hausdorff_mm == pytest.approx(hd_filter.GetHausdorffDistance(), abs=1e-5)
+
+
+def test_sitk_parity_mr_series(tmp_path) -> None:
+    spec = SyntheticCTSpec(
+        shape=(4, 5, 6),
+        pixel_spacing=(0.6, 0.8),
+        slice_spacing=2.5,
+        origin=(-10.0, 15.0, -25.0),
+        row_direction=(0.36, 0.48, 0.8),
+        column_direction=(0.8, -0.6, 0.0),
+        rescale_slope=1.0,
+        rescale_intercept=0.0,
+    )
+    stored = index_encoded_stored_values(spec.shape)
+    datasets = build_synthetic_ct_datasets(spec, stored_values=stored)
+    for ds in datasets:
+        ds.Modality = "MR"
+        ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.4"
+        ds.file_meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.4"  # type: ignore[assignment]
+        del ds.RescaleSlope
+        del ds.RescaleIntercept
+    save_datasets(tmp_path, datasets)
+
+    mr = load_mr_series(tmp_path)
+    reader = sitk.ImageSeriesReader()
+    sids = reader.GetGDCMSeriesIDs(str(tmp_path))
+    reader.SetFileNames(reader.GetGDCMSeriesFileNames(str(tmp_path), sids[0]))
+    sitk_img = reader.Execute()
+
+    geom = mr.image.geometry
+    np.testing.assert_allclose(sitk_img.GetOrigin(), geom.origin, atol=1e-6, rtol=0.0)
+    np.testing.assert_allclose(sitk_img.GetSpacing(), geom.spacing[::-1], atol=1e-6, rtol=0.0)
+    sitk_dir = np.asarray(sitk_img.GetDirection(), dtype=np.float64).reshape(3, 3)
+    np.testing.assert_allclose(sitk_dir[:, ::-1], geom.direction, atol=1e-6, rtol=0.0)
+    np.testing.assert_allclose(
+        sitk.GetArrayFromImage(sitk_img).astype(np.float32), mr.image.array, atol=1e-4, rtol=0.0
+    )

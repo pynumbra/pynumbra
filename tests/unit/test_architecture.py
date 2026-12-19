@@ -13,6 +13,7 @@ _FORBIDDEN_PACKAGES = {
     "tensorflow",
     "SimpleITK",
     "nibabel",
+    "matplotlib",
     "tkinter",
     "PyQt5",
     "PySide6",
@@ -159,3 +160,16 @@ def test_package_layering_and_dependency_boundaries() -> None:
                 f"studio module {rel} imports disallowed internal module(s): {bad_internal}"
             )
             assert "pydicom" not in top_roots, f"studio module {rel} must not depend on pydicom"
+        elif rel.parts[0] == "viz":
+            bad_internal = {
+                m
+                for m in imports
+                if m.startswith("pynumbra.")
+                and not m.startswith(
+                    ("pynumbra.core", "pynumbra.evaluation", "pynumbra.viz", "pynumbra.errors")
+                )
+            }
+            assert not bad_internal, (
+                f"viz module {rel} imports disallowed internal module(s): {bad_internal}"
+            )
+            assert "pydicom" not in top_roots, f"viz module {rel} must not depend on pydicom"

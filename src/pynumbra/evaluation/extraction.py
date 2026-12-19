@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
+
+import numpy as np
+from numpy.typing import NDArray
 
 from pynumbra.core.findings import Finding
 from pynumbra.core.text import ClaimValue, ClinicalDocument, ExtractedClaim, ExtractionRecord
@@ -16,6 +20,8 @@ from pynumbra.errors import ContractViolationError, InputError
 __all__ = [
     "ExtractionAuditResult",
     "FieldAuditMetrics",
+    "InterRaterResult",
+    "compute_inter_rater_agreement",
     "evaluate_structured_extraction",
 ]
 
@@ -357,4 +363,180 @@ def evaluate_structured_extraction(
         hallucinated_citation_rate=halluc_rate,
         field_metrics=MappingProxyType(field_results),
         findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True)
+class InterRaterResult:
+    """Cohen's kappa inter-rater reliability with optional patient-clustered bootstrap CIs."""
+
+    n_items: int
+    n_patients: int | None
+    weighting: Literal["none", "linear", "quadratic"]
+    categories: tuple[Any, ...]
+    kappa: float
+    observed_agreement: float
+    expected_agreement: float
+    confusion_matrix: NDArray[np.int64]
+    ci_low: float | None = None
+    ci_high: float | None = None
+    ci_level: float = 0.95
+
+    def __post_init__(self) -> None:
+        """Freeze confusion matrix."""
+        mat = np.array(self.confusion_matrix, dtype=np.int64, copy=True)
+        mat.flags.writeable = False
+        object.__setattr__(self, "confusion_matrix", mat)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize inter-rater agreement metrics to a JSON-compatible dictionary."""
+        return {
+            "n_items": self.n_items,
+            "n_patients": self.n_patients,
+            "weighting": self.weighting,
+            "categories": [str(c) for c in self.categories],
+            "kappa": self.kappa,
+            "observed_agreement": self.observed_agreement,
+            "expected_agreement": self.expected_agreement,
+            "confusion_matrix": self.confusion_matrix.tolist(),
+            "ci_low": self.ci_low,
+            "ci_high": self.ci_high,
+            "ci_level": self.ci_level,
+        }
+
+
+def _compute_kappa_from_indices(
+    idx_a: NDArray[np.int64],
+    idx_b: NDArray[np.int64],
+    n_cat: int,
+    weighting: Literal["none", "linear", "quadratic"],
+) -> tuple[float, float, float, NDArray[np.int64]]:
+    conf = np.zeros((n_cat, n_cat), dtype=np.int64)
+    np.add.at(conf, (idx_a, idx_b), 1)
+    n = float(idx_a.size)
+    p_obs_mat = conf.astype(np.float64) / n
+    hist_a = np.sum(p_obs_mat, axis=1)
+    hist_b = np.sum(p_obs_mat, axis=0)
+    p_exp_mat = np.outer(hist_a, hist_b)
+
+    if weighting == "none":
+        po = float(np.trace(p_obs_mat))
+        pe = float(np.trace(p_exp_mat))
+        kappa = (po - pe) / (1.0 - pe) if (1.0 - pe) > 1e-12 else 1.0
+        return kappa, po, pe, conf
+
+    ii, jj = np.meshgrid(np.arange(n_cat), np.arange(n_cat), indexing="ij")
+    denom_k = max(n_cat - 1, 1)
+    if weighting == "linear":
+        disagree = np.abs(ii - jj) / float(denom_k)
+    else:
+        disagree = ((ii - jj) ** 2) / float(denom_k**2)
+
+    d_obs = float(np.sum(disagree * p_obs_mat))
+    d_exp = float(np.sum(disagree * p_exp_mat))
+    kappa = 1.0 - (d_obs / d_exp) if d_exp > 1e-12 else 1.0
+    return kappa, 1.0 - d_obs, 1.0 - d_exp, conf
+
+
+def compute_inter_rater_agreement(
+    rater_a: Sequence[Any],
+    rater_b: Sequence[Any],
+    *,
+    weighting: Literal["none", "linear", "quadratic"] = "none",
+    categories: Sequence[Any] | None = None,
+    patient_ids: Sequence[str] | None = None,
+    ci_level: float = 0.95,
+    n_bootstrap: int = 0,
+    seed: int = 0,
+) -> InterRaterResult:
+    """Compute unweighted, linear-weighted, or quadratic-weighted Cohen's kappa.
+
+    Supports patient-clustered bootstrap confidence intervals when ``n_bootstrap > 0``
+    and ``patient_ids`` are supplied.
+    """
+    a_list = list(rater_a)
+    b_list = list(rater_b)
+    if not a_list or len(a_list) != len(b_list):
+        raise InputError("rater_a and rater_b must be non-empty sequences of equal length.")
+    if weighting not in ("none", "linear", "quadratic"):
+        raise ContractViolationError(
+            f"weighting must be 'none', 'linear', or 'quadratic', got {weighting!r}."
+        )
+    if type(n_bootstrap) is bool or n_bootstrap < 0:
+        raise ContractViolationError("n_bootstrap must be a non-negative integer.")
+    if not math.isfinite(ci_level) or ci_level <= 0.0 or ci_level >= 1.0:
+        raise ContractViolationError(f"ci_level must be in (0, 1), got {ci_level}.")
+
+    if categories is None:
+        cats = tuple(sorted(set(a_list) | set(b_list), key=lambda x: (type(x).__name__, str(x))))
+    else:
+        cats = tuple(categories)
+        if len(set(cats)) != len(cats) or not cats:
+            raise ContractViolationError("categories must be non-empty and unique.")
+    cat_to_idx = {c: i for i, c in enumerate(cats)}
+    for item in (*a_list, *b_list):
+        if item not in cat_to_idx:
+            raise ContractViolationError(f"Rating {item!r} not in specified categories {cats!r}.")
+
+    idx_a = np.array([cat_to_idx[x] for x in a_list], dtype=np.int64)
+    idx_b = np.array([cat_to_idx[x] for x in b_list], dtype=np.int64)
+    n_cat = len(cats)
+    if n_cat == 1:
+        conf_1 = np.array([[len(a_list)]], dtype=np.int64)
+        return InterRaterResult(
+            n_items=len(a_list),
+            n_patients=len(set(patient_ids)) if patient_ids is not None else None,
+            weighting=weighting,
+            categories=cats,
+            kappa=1.0,
+            observed_agreement=1.0,
+            expected_agreement=1.0,
+            confusion_matrix=conf_1,
+            ci_low=1.0 if n_bootstrap > 0 else None,
+            ci_high=1.0 if n_bootstrap > 0 else None,
+            ci_level=ci_level,
+        )
+
+    kappa, po, pe, conf = _compute_kappa_from_indices(idx_a, idx_b, n_cat, weighting)
+
+    n_patients: int | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    if patient_ids is not None:
+        p_list = list(patient_ids)
+        if len(p_list) != len(a_list):
+            raise InputError("patient_ids length must match rater_a/rater_b length.")
+        by_pat: dict[str, list[int]] = defaultdict(list)
+        for i, pid in enumerate(p_list):
+            by_pat[str(pid)].append(i)
+        clusters = [np.array(by_pat[pid], dtype=np.int64) for pid in sorted(by_pat)]
+        n_patients = len(clusters)
+    else:
+        clusters = [np.array([i], dtype=np.int64) for i in range(len(a_list))]
+
+    if n_bootstrap > 0:
+        rng = np.random.default_rng(seed)
+        n_cl = len(clusters)
+        boot_vals = np.empty(n_bootstrap, dtype=np.float64)
+        for b_idx in range(n_bootstrap):
+            sampled = rng.integers(0, n_cl, size=n_cl)
+            sel = np.concatenate([clusters[int(ci)] for ci in sampled])
+            bk, _, _, _ = _compute_kappa_from_indices(idx_a[sel], idx_b[sel], n_cat, weighting)
+            boot_vals[b_idx] = bk
+        alpha = 1.0 - ci_level
+        ci_low = float(np.percentile(boot_vals, 100.0 * (alpha / 2.0)))
+        ci_high = float(np.percentile(boot_vals, 100.0 * (1.0 - alpha / 2.0)))
+
+    return InterRaterResult(
+        n_items=len(a_list),
+        n_patients=n_patients,
+        weighting=weighting,
+        categories=cats,
+        kappa=kappa,
+        observed_agreement=po,
+        expected_agreement=pe,
+        confusion_matrix=conf,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        ci_level=ci_level,
     )

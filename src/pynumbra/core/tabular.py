@@ -15,7 +15,7 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import ProcessingStep, SpatialImage
 from pynumbra.errors import ContractViolationError
 
-__all__ = ["FeatureTable", "MultimodalCase"]
+__all__ = ["CombatParameters", "FeatureTable", "MultimodalCase"]
 
 
 def _empty_units() -> dict[str, str]:
@@ -40,6 +40,50 @@ def _require_nonempty_unique_strings(label: str, values: Sequence[str]) -> tuple
     if len(set(items)) != len(items):
         raise ContractViolationError(f"{label} must not contain duplicate entries: {items!r}.")
     return items
+
+
+@dataclass(frozen=True)
+class CombatParameters:
+    """Fitted Empirical Bayes ComBat location/scale harmonization parameters."""
+
+    feature_names: tuple[str, ...]
+    grand_mean: NDArray[np.float64]
+    pooled_std: NDArray[np.float64]
+    gamma_star: Mapping[str, NDArray[np.float64]]
+    delta_star: Mapping[str, NDArray[np.float64]]
+
+    def __post_init__(self) -> None:
+        """Freeze internal NumPy arrays and batch parameter mappings."""
+        gm = np.array(self.grand_mean, dtype=np.float64, copy=True)
+        ps = np.array(self.pooled_std, dtype=np.float64, copy=True)
+        gm.flags.writeable = False
+        ps.flags.writeable = False
+        object.__setattr__(self, "grand_mean", gm)
+        object.__setattr__(self, "pooled_std", ps)
+
+        frozen_g: dict[str, NDArray[np.float64]] = {}
+        frozen_d: dict[str, NDArray[np.float64]] = {}
+        for k, v in self.gamma_star.items():
+            arr = np.array(v, dtype=np.float64, copy=True)
+            arr.flags.writeable = False
+            frozen_g[str(k)] = arr
+        for k, v in self.delta_star.items():
+            arr = np.array(v, dtype=np.float64, copy=True)
+            arr.flags.writeable = False
+            frozen_d[str(k)] = arr
+        object.__setattr__(self, "gamma_star", MappingProxyType(frozen_g))
+        object.__setattr__(self, "delta_star", MappingProxyType(frozen_d))
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize fitted ComBat parameters to a JSON-compatible dictionary."""
+        return {
+            "feature_names": list(self.feature_names),
+            "grand_mean": self.grand_mean.tolist(),
+            "pooled_std": self.pooled_std.tolist(),
+            "batches": sorted(self.gamma_star.keys()),
+            "gamma_star": {k: v.tolist() for k, v in sorted(self.gamma_star.items())},
+            "delta_star": {k: v.tolist() for k, v in sorted(self.delta_star.items())},
+        }
 
 
 @dataclass(frozen=True, eq=False)
@@ -339,6 +383,157 @@ class FeatureTable:
             lineage=(*self.lineage, step),
         )
         return new_table, mean_arr, std_arr
+
+    def combat_harmonize(
+        self,
+        batches: Sequence[str],
+        *,
+        fit_indices: Sequence[int] | None = None,
+        parameters: CombatParameters | None = None,
+        n_iter: int = 15,
+    ) -> tuple[FeatureTable, CombatParameters]:
+        """Apply leakage-free Empirical Bayes ComBat location/scale harmonization.
+
+        Either fit ComBat batch location/scale parameters on ``fit_indices``
+        (defaulting to all rows if both ``fit_indices`` and ``parameters`` are
+        ``None``) OR apply previously fitted ``parameters`` to held-out samples.
+        Preserves ``NaN`` missingness without silent zero imputation.
+        """
+        if fit_indices is not None and parameters is not None:
+            raise ContractViolationError(
+                "Pass either fit_indices OR parameters to combat_harmonize, not both."
+            )
+        if type(n_iter) is bool or n_iter < 1:
+            raise ContractViolationError(f"n_iter must be an integer >= 1, got {n_iter}.")
+
+        batch_list = [str(b).strip() for b in batches]
+        if len(batch_list) != self.n_samples:
+            raise ContractViolationError(
+                f"batches length ({len(batch_list)}) must match n_samples ({self.n_samples})."
+            )
+        if any(not b for b in batch_list):
+            raise ContractViolationError("All entries in batches must be non-empty strings.")
+        batch_arr = np.array(batch_list, dtype=object)
+
+        if parameters is None:
+            idx_list: list[int] = []
+            if fit_indices is None:
+                idx_list = list(range(self.n_samples))
+            else:
+                for idx in fit_indices:
+                    raw_idx: Any = idx
+                    if type(raw_idx) is bool or not isinstance(raw_idx, int | np.integer):
+                        raise ContractViolationError(
+                            f"fit_indices must contain integers, got {type(raw_idx).__name__}."
+                        )
+                    idx_int = int(cast(int, raw_idx))
+                    if idx_int < 0 or idx_int >= self.n_samples:
+                        raise ContractViolationError(
+                            f"fit_indices entry {idx_int} is out of bounds for "
+                            f"{self.n_samples} samples."
+                        )
+                    idx_list.append(idx_int)
+                if not idx_list:
+                    raise ContractViolationError("fit_indices must not be empty.")
+
+            fit_vals = self.values[idx_list, :]
+            fit_batches = batch_arr[idx_list]
+            if np.any(np.all(np.isnan(fit_vals), axis=0)):
+                raise ContractViolationError(
+                    "Cannot fit ComBat with a feature that is entirely NaN in fit_indices."
+                )
+
+            grand_mean = np.nanmean(fit_vals, axis=0)
+            pooled_std = np.maximum(np.nanstd(fit_vals, axis=0, ddof=1), 1e-6)
+            z_fit = (fit_vals - grand_mean) / pooled_std
+
+            gamma_star: dict[str, NDArray[np.float64]] = {}
+            delta_star: dict[str, NDArray[np.float64]] = {}
+            unique_fit_batches = sorted({str(cast(str, b)) for b in fit_batches.tolist()})
+            for b_name in unique_fit_batches:
+                b_mask = fit_batches == b_name
+                zb = z_fit[b_mask]
+                n_obs = np.sum(~np.isnan(zb), axis=0).astype(np.float64)
+                if np.any(n_obs < 2):
+                    raise ContractViolationError(
+                        f"ComBat batch {b_name!r} requires at least 2 finite observations per "
+                        "feature in the fit subset."
+                    )
+                g_hat = np.asarray(np.nanmean(zb, axis=0), dtype=np.float64)
+                d_hat = np.maximum(
+                    np.asarray(np.nanvar(zb, axis=0, ddof=1), dtype=np.float64), 1e-4
+                )
+
+                g_bar = float(np.mean(g_hat))
+                tau2 = max(
+                    float(np.var(g_hat, ddof=1)) if len(g_hat) > 1 else 1e-4,
+                    1e-4,
+                )
+                m_v = float(np.mean(d_hat))
+                s2_v = max(
+                    float(np.var(d_hat, ddof=1)) if len(d_hat) > 1 else 1e-4,
+                    1e-4,
+                )
+                lam = (m_v**2) / s2_v + 2.0
+                theta = m_v * (lam - 1.0)
+
+                g_cur = g_hat.copy()
+                d_cur = d_hat.copy()
+                for _ in range(n_iter):
+                    denom = n_obs * tau2 + d_cur
+                    g_cur = (n_obs * tau2 * g_hat + d_cur * g_bar) / denom
+                    ss = np.nansum((zb - g_cur) ** 2, axis=0)
+                    d_cur = (theta + 0.5 * ss) / (0.5 * n_obs + lam - 1.0)
+                gamma_star[b_name] = np.array(g_cur, dtype=np.float64, copy=True)
+                delta_star[b_name] = np.maximum(d_cur, 1e-4)
+            params = CombatParameters(
+                feature_names=self.feature_names,
+                grand_mean=grand_mean,
+                pooled_std=pooled_std,
+                gamma_star=gamma_star,
+                delta_star=delta_star,
+            )
+            fit_count: int | None = len(idx_list)
+        else:
+            if parameters.feature_names != self.feature_names:
+                raise ContractViolationError(
+                    "CombatParameters.feature_names do not match FeatureTable.feature_names."
+                )
+            params = parameters
+            fit_count = None
+
+        z_all = (self.values - params.grand_mean) / params.pooled_std
+        z_adj = z_all.copy()
+        for b_name in sorted(set(batch_list)):
+            if b_name not in params.gamma_star:
+                raise ContractViolationError(
+                    f"Unseen batch {b_name!r} in combat_harmonize; "
+                    f"fitted batches: {sorted(params.gamma_star)}."
+                )
+            mask = batch_arr == b_name
+            z_adj[mask] = (z_all[mask] - params.gamma_star[b_name]) / np.sqrt(
+                params.delta_star[b_name]
+            )
+        harmonized = z_adj * params.pooled_std + params.grand_mean
+
+        step = ProcessingStep(
+            name="tabular.combat_harmonize",
+            parameters={
+                "fit_sample_count": fit_count,
+                "batches": sorted(set(batch_list)),
+                "n_iter": n_iter,
+            },
+        )
+        new_table = FeatureTable(
+            modality=self.modality,
+            sample_ids=self.sample_ids,
+            patient_ids=self.patient_ids,
+            feature_names=self.feature_names,
+            values=harmonized,
+            units=dict(self.units),
+            lineage=(*self.lineage, step),
+        )
+        return new_table, params
 
     def summary(self) -> dict[str, Any]:
         """Return a sanitized metadata summary without sample or patient identifiers."""

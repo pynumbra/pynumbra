@@ -53,6 +53,9 @@ tcia = [
 torch = [
     "torch>=2.4",
 ]
+viz = [
+    "matplotlib>=3.8",
+]
 
 [project.urls]
 Homepage = "https://github.com/pynumbra/pynumbra"

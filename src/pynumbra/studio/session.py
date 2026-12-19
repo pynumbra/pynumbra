@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Any, Literal, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from pynumbra.analysis.ablation import ModalityAblationResult, run_modality_ablation
 from pynumbra.analysis.channels import (
@@ -218,6 +219,10 @@ class StudioCaseBundle:
         }
 
 
+def _empty_bounds_cache() -> dict[tuple[str, str], tuple[float, float]]:
+    return {}
+
+
 @dataclass(frozen=True)
 class StudioSession:
     """Read-only workspace bundle powering PyNumbra Studio HTTP endpoints and offline saves."""
@@ -248,6 +253,17 @@ class StudioSession:
     _cached_sections: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
+    _bounds_cache: dict[tuple[str, str], tuple[float, float]] = field(
+        default_factory=_empty_bounds_cache, init=False, repr=False, compare=False
+    )
+
+    def _array_bounds(self, key: tuple[str, str], arr: NDArray[Any]) -> tuple[float, float]:
+        cached = self._bounds_cache.get(key)
+        if cached is not None:
+            return cached
+        bounds = (float(np.min(arr)), float(np.max(arr)))
+        self._bounds_cache[key] = bounds
+        return bounds
 
     def __post_init__(self) -> None:
         """Freeze session mappings and verify non-empty case dictionary."""
@@ -484,8 +500,7 @@ class StudioSession:
         raw_2d = _extract_plane(bundle.image.array, plane, k)
         img_2d, stride_r, stride_c = _downsample_2d(raw_2d)
         img_rounded = np.round(img_2d.astype(np.float64), 3).tolist()
-        v_min = float(np.min(bundle.image.array))
-        v_max = float(np.max(bundle.image.array))
+        v_min, v_max = self._array_bounds((case_id, "__image__"), bundle.image.array)
 
         def _opt_2d(sp: SpatialImage | None, *, integer: bool = False) -> list[list[Any]] | None:
             if sp is None:
@@ -516,27 +531,37 @@ class StudioSession:
 
         selected_key: str | None = None
         selected_overlay: StudioOverlay | None = None
-        if overlay_key is not None and overlay_key != "":
-            if overlay_key in bundle.overlays:
-                selected_key = overlay_key
-                selected_overlay = bundle.overlays[overlay_key]
-            elif overlay_key == "primary" and bundle.overlay_map is not None:
-                selected_key = "primary"
-                selected_overlay = StudioOverlay(
-                    label=bundle.overlay_label or bundle.overlay_map.intensity_unit or "Overlay",
-                    image=bundle.overlay_map,
-                )
-            else:
-                raise InputError(f"Unknown overlay_key {overlay_key!r} for case {case_id!r}.")
-        elif bundle.overlays:
-            selected_key = sorted(bundle.overlays)[0]
-            selected_overlay = bundle.overlays[selected_key]
+        ov_img: SpatialImage | None = None
+        if overlay_key != "none":
+            if overlay_key is not None and overlay_key != "":
+                if overlay_key in bundle.overlays:
+                    selected_key = overlay_key
+                    selected_overlay = bundle.overlays[overlay_key]
+                elif overlay_key == "primary" and bundle.overlay_map is not None:
+                    selected_key = "primary"
+                    selected_overlay = StudioOverlay(
+                        label=bundle.overlay_label
+                        or bundle.overlay_map.intensity_unit
+                        or "Overlay",
+                        image=bundle.overlay_map,
+                    )
+                else:
+                    raise InputError(f"Unknown overlay_key {overlay_key!r} for case {case_id!r}.")
+            elif bundle.overlays:
+                selected_key = sorted(bundle.overlays)[0]
+                selected_overlay = bundle.overlays[selected_key]
 
-        ov_img = selected_overlay.image if selected_overlay is not None else bundle.overlay_map
+            ov_img = selected_overlay.image if selected_overlay is not None else bundle.overlay_map
+
         ov_meta = selected_overlay.to_meta_dict() if selected_overlay is not None else None
         overlay_2d = _opt_2d(ov_img)
-        ov_min = float(np.min(ov_img.array)) if ov_img is not None else None
-        ov_max = float(np.max(ov_img.array)) if ov_img is not None else None
+        if ov_img is not None:
+            ov_min, ov_max = self._array_bounds(
+                (case_id, f"ov:{selected_key or '__primary__'}"),
+                ov_img.array,
+            )
+        else:
+            ov_min, ov_max = None, None
         ov_label = (
             selected_overlay.label if selected_overlay is not None else (bundle.overlay_label or "")
         )
@@ -797,8 +822,8 @@ class StudioSession:
 def build_demo_session() -> StudioSession:
     """Construct a deterministic offline multi-pillar demo session for PyNumbra Studio."""
     rng = np.random.default_rng(2026)
-    shape = (12, 32, 32)
-    affine = np.diag([2.5, 1.5, 1.5, 1.0])
+    shape = (20, 64, 64)
+    affine = np.diag([3.0, 2.0, 2.0, 1.0])
     geom = SpatialGeometry(shape=shape, affine=affine, coordinate_system="LPS")
     zz, yy, xx = np.meshgrid(
         np.arange(shape[0], dtype=np.float32),
@@ -829,15 +854,36 @@ def build_demo_session() -> StudioSession:
     oar_mask_last: SpatialImage | None = None
 
     for cid, pid, subgroup, shift_x, rad, shift_z, has_rna, emb_off, note in specs:
-        ct_arr = rng.normal(-20.0, 12.0, size=shape).astype(np.float32)
-        dist2_gt = (zz - 6.0) ** 2 + (yy - 16.0) ** 2 + (xx - 16.0) ** 2
-        gt_mask = dist2_gt <= 4.5**2
-        oar_mask = ((zz - 6.0) ** 2 + (yy - 24.0) ** 2 + (xx - 16.0) ** 2) <= 2.4**2
-        ct_arr[gt_mask] += 180.0
-        ct_arr[oar_mask] += 420.0
+        # Anatomically recognizable thoracic CT cross-section in calibrated HU
+        z_taper = np.maximum(0.45, 1.0 - 0.35 * ((zz - 10.0) / 10.0) ** 2)
+        torso_r2 = ((yy - 32.0) / (21.5 * z_taper)) ** 2 + ((xx - 32.0) / (26.5 * z_taper)) ** 2
+        torso_mask = torso_r2 <= 1.0
+        subq_fat = torso_mask & (torso_r2 >= 0.80)
+        lung_r = (((yy - 31.0) / (12.2 * z_taper)) ** 2 + ((xx - 20.0) / 9.2) ** 2) <= 1.0
+        lung_l = (((yy - 31.0) / (12.2 * z_taper)) ** 2 + ((xx - 44.0) / 9.2) ** 2) <= 1.0
+        lungs_mask = torso_mask & (lung_r | lung_l)
+        mediastinum = (((yy - 27.0) / 8.5) ** 2 + ((xx - 33.5) / 7.2) ** 2) <= 1.0
+        vert_body = (((yy - 43.0) / 4.2) ** 2 + ((xx - 32.0) / 4.8) ** 2) <= 1.0
+        rib_ring = (
+            torso_mask & (torso_r2 >= 0.72) & (torso_r2 <= 0.80) & ((zz.astype(np.int32) % 2) == 0)
+        )
+
+        dist2_gt = (zz - 10.0) ** 2 + (yy - 28.0) ** 2 + (xx - 20.0) ** 2
+        gt_mask = dist2_gt <= 4.8**2
+        oar_mask = ((zz - 10.0) ** 2 + (yy - 47.5) ** 2 + (xx - 32.0) ** 2) <= 2.4**2
+
+        ct_arr = rng.normal(-1000.0, 10.0, size=shape).astype(np.float32)
+        ct_arr[torso_mask] = 35.0 + rng.normal(0.0, 10.0, size=shape)[torso_mask]
+        ct_arr[subq_fat] = -90.0 + rng.normal(0.0, 12.0, size=shape)[subq_fat]
+        ct_arr[lungs_mask] = -760.0 + rng.normal(0.0, 22.0, size=shape)[lungs_mask]
+        ct_arr[mediastinum] = 45.0 + rng.normal(0.0, 10.0, size=shape)[mediastinum]
+        ct_arr[rib_ring] = 600.0 + rng.normal(0.0, 30.0, size=shape)[rib_ring]
+        ct_arr[vert_body] = 520.0 + rng.normal(0.0, 25.0, size=shape)[vert_body]
+        ct_arr[oar_mask] = 15.0 + rng.normal(0.0, 8.0, size=shape)[oar_mask]
+        ct_arr[gt_mask] = 60.0 + rng.normal(0.0, 12.0, size=shape)[gt_mask]
 
         pred_mask = (
-            (zz - (6.0 + shift_z)) ** 2 + (yy - 16.0) ** 2 + (xx - (16.0 + shift_x)) ** 2
+            (zz - (10.0 + shift_z)) ** 2 + (yy - 28.0) ** 2 + (xx - (20.0 + shift_x)) ** 2
         ) <= rad**2
         ct_img = SpatialImage(array=ct_arr, geometry=geom, intensity_unit="HU")
         ref_img = SpatialImage(array=gt_mask, geometry=geom, intensity_unit="mask")
@@ -850,13 +896,13 @@ def build_demo_session() -> StudioSession:
         pred_dose_arr = (
             (60.0 - 1.5 * abs(shift_x))
             * np.exp(
-                -((zz - 6.0) ** 2 + (yy - 16.0) ** 2 + (xx - (16.0 + 0.5 * shift_x)) ** 2) / 36.0
+                -((zz - 10.0) ** 2 + (yy - 28.0) ** 2 + (xx - (20.0 + 0.5 * shift_x)) ** 2) / 36.0
             )
         ).astype(np.float32)
         dose_img = SpatialImage(array=pred_dose_arr, geometry=geom, intensity_unit="Gy")
         ref_dose_img = SpatialImage(array=ref_dose_arr, geometry=geom, intensity_unit="Gy")
 
-        unc_arr = (0.35 * np.exp(-((np.sqrt(dist2_gt) - 4.5) ** 2) / 1.5)).astype(np.float32)
+        unc_arr = (0.35 * np.exp(-((np.sqrt(dist2_gt) - 4.8) ** 2) / 1.5)).astype(np.float32)
         unc_img = SpatialImage(array=unc_arr, geometry=geom, intensity_unit="nats")
 
         attr_arr = ((ct_arr - np.mean(ct_arr)) / 180.0).astype(np.float32)
@@ -1282,7 +1328,7 @@ def build_demo_session() -> StudioSession:
         findings=tuple(findings),
     )
     return StudioSession(
-        title="PyNumbra Studio — Multimodal Research Workbench",
+        title="PyNumbra Studio — RT Thoracic Workbench (Synthetic Phantom)",
         cases=cases,
         cohort=cohort,
         model_spec=model_spec,

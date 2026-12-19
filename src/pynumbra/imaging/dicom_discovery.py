@@ -16,12 +16,18 @@ from pynumbra.imaging.tcia import is_tcia_manifest
 
 __all__ = [
     "CT_IMAGE_STORAGE_UID",
+    "MR_IMAGE_STORAGE_UID",
+    "PT_IMAGE_STORAGE_UID",
+    "SEG_STORAGE_UID",
     "DicomSeriesSummary",
     "SeriesDiscovery",
     "discover_dicom_series",
 ]
 
 CT_IMAGE_STORAGE_UID = "1.2.840.10008.5.1.4.1.1.2"
+MR_IMAGE_STORAGE_UID = "1.2.840.10008.5.1.4.1.1.4"
+PT_IMAGE_STORAGE_UID = "1.2.840.10008.5.1.4.1.1.128"
+SEG_STORAGE_UID = "1.2.840.10008.5.1.4.1.1.66.4"
 _DICOMDIR_SOP_CLASS_UID = "1.2.840.10008.1.3.10"
 
 
@@ -90,6 +96,30 @@ class SeriesDiscovery:
             item
             for item in self.series
             if item.modality == "CT" and item.sop_class_uid == CT_IMAGE_STORAGE_UID
+        )
+
+    def mr_image_series(self) -> tuple[DicomSeriesSummary, ...]:
+        """Return discovered series with modality ``"MR"`` and MR Image Storage SOP class."""
+        return tuple(
+            item
+            for item in self.series
+            if item.modality == "MR" and item.sop_class_uid == MR_IMAGE_STORAGE_UID
+        )
+
+    def pt_image_series(self) -> tuple[DicomSeriesSummary, ...]:
+        """Return discovered series with modality ``"PT"`` and PET Image Storage SOP class."""
+        return tuple(
+            item
+            for item in self.series
+            if item.modality == "PT" and item.sop_class_uid == PT_IMAGE_STORAGE_UID
+        )
+
+    def seg_series(self) -> tuple[DicomSeriesSummary, ...]:
+        """Return discovered series with modality ``"SEG"`` and Segmentation Storage SOP class."""
+        return tuple(
+            item
+            for item in self.series
+            if item.modality == "SEG" and item.sop_class_uid == SEG_STORAGE_UID
         )
 
     def find(self, selector: str) -> DicomSeriesSummary:

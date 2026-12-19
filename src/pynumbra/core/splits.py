@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -70,12 +70,15 @@ class CaseRecord:
         Optional outcome or class label used when ``stratify=True``.
     timepoint : str | None, optional
         Optional pseudonymous timepoint label.
+    lesion_id : str | None, optional
+        Optional pseudonymous lesion identifier for multi-lesion cohorts.
     """
 
     case_id: str
     patient_id: str
     label: str | int | None = None
     timepoint: str | None = None
+    lesion_id: str | None = None
 
     def __post_init__(self) -> None:
         """Validate pseudonymous identifiers and optional label type."""
@@ -83,6 +86,8 @@ class CaseRecord:
         validate_identifier("patient_id", self.patient_id)
         if self.timepoint is not None:
             validate_identifier("timepoint", self.timepoint)
+        if self.lesion_id is not None:
+            validate_identifier("lesion_id", self.lesion_id)
         object.__setattr__(self, "label", _validate_label(self.label))
 
     def to_dict(self) -> dict[str, str | int | None]:
@@ -92,6 +97,7 @@ class CaseRecord:
             "patient_id": self.patient_id,
             "label": self.label,
             "timepoint": self.timepoint,
+            "lesion_id": self.lesion_id,
         }
 
 
@@ -219,6 +225,7 @@ def group_split_cases(
     test_fraction: float = 0.15,
     seed: int = 0,
     stratify: bool = False,
+    patient_stratify_labels: Mapping[str, str | int] | None = None,
 ) -> SplitAssignment:
     """Split cases into train/val/test without patient-level leakage.
 
@@ -239,9 +246,13 @@ def group_split_cases(
     seed : int, optional
         Deterministic NumPy random seed. Defaults to ``0``.
     stratify : bool, optional
-        Whether to stratify patient groups by ``CaseRecord.label``. Requires every
-        record to have a non-``None`` label and every case belonging to the same
-        patient to share the same label. Defaults to ``False``.
+        Whether to stratify patient groups by label. Requires every record to have
+        a non-``None`` label and consistent per-patient labels unless
+        ``patient_stratify_labels`` is supplied. Defaults to ``False``.
+    patient_stratify_labels : Mapping[str, str | int] | None, optional
+        Optional patient-level stratification labels keyed by ``patient_id`` for
+        multi-lesion cohorts where lesions within one patient may have different
+        lesion-level ``CaseRecord.label`` values. Only valid with ``stratify=True``.
 
     Returns
     -------
@@ -252,6 +263,10 @@ def group_split_cases(
         raise ContractViolationError("Cannot split an empty sequence of CaseRecord items.")
     if isinstance(seed, bool) or not isinstance(cast(Any, seed), int):
         raise ContractViolationError("seed must be an integer.")
+    if patient_stratify_labels is not None and not stratify:
+        raise ContractViolationError(
+            "patient_stratify_labels may only be provided when stratify=True."
+        )
 
     fractions = (float(train_fraction), float(val_fraction), float(test_fraction))
     for name, frac in zip(_SPLIT_NAMES, fractions, strict=True):
@@ -289,17 +304,29 @@ def group_split_cases(
     else:
         strata: dict[tuple[str, str], list[str]] = defaultdict(list)
         for pid in sorted(grouped):
-            labels = {rec.label for rec in grouped[pid]}
-            if None in labels:
-                raise ContractViolationError(
-                    f"Stratified splitting requires non-None labels (missing for patient {pid!r})."
-                )
-            if len(labels) != 1:
-                raise ContractViolationError(
-                    f"Stratified splitting requires one consistent label per patient, "
-                    f"but patient {pid!r} has {len(labels)} distinct labels."
-                )
-            label_val = next(iter(labels))
+            if patient_stratify_labels is not None:
+                if pid not in patient_stratify_labels:
+                    raise ContractViolationError(
+                        f"patient_stratify_labels missing label for patient {pid!r}."
+                    )
+                label_val = _validate_label(patient_stratify_labels[pid])
+                if label_val is None:
+                    raise ContractViolationError(
+                        f"patient_stratify_labels[{pid!r}] must not be None."
+                    )
+            else:
+                labels = {rec.label for rec in grouped[pid]}
+                if None in labels:
+                    raise ContractViolationError(
+                        f"Stratified splitting requires non-None labels "
+                        f"(missing for patient {pid!r})."
+                    )
+                if len(labels) != 1:
+                    raise ContractViolationError(
+                        f"Stratified splitting requires one consistent label per patient, "
+                        f"but patient {pid!r} has {len(labels)} distinct labels."
+                    )
+                label_val = next(iter(labels))
             strata[(type(label_val).__name__, str(label_val))].append(pid)
 
         for stratum_key in sorted(strata):

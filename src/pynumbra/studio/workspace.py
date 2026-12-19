@@ -1,0 +1,1485 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Live research workspace controller and neural explorer engine for PyNumbra Studio."""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, cast
+
+import numpy as np
+from numpy.typing import NDArray
+
+from pynumbra.analysis.ablation import run_modality_ablation
+from pynumbra.analysis.channels import (
+    ChannelAblationMode,
+    diagnose_layer_channels,
+    run_channel_ablation,
+)
+from pynumbra.analysis.comparison import compare_model_adapters
+from pynumbra.analysis.discovery import discover_failure_modes
+from pynumbra.analysis.representation import fit_reference_pca
+from pynumbra.analysis.uncertainty import calibration_metrics, risk_coverage_curve
+from pynumbra.artifacts.run_manifest import build_run_manifest
+from pynumbra.core.dvh import compute_dvh
+from pynumbra.core.geometry import SpatialGeometry
+from pynumbra.core.identity import CaseRef
+from pynumbra.core.image import SpatialImage
+from pynumbra.core.tabular import FeatureTable, MultimodalCase
+from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
+from pynumbra.errors import CapabilityError, ContractViolationError, InputError
+from pynumbra.evaluation.classification import evaluate_classification
+from pynumbra.evaluation.cohort import CaseMetricRecord, aggregate_cohort_metrics
+from pynumbra.evaluation.dose import evaluate_dose_prediction
+from pynumbra.evaluation.external import evaluate_external_validation
+from pynumbra.evaluation.extraction import evaluate_structured_extraction
+from pynumbra.evaluation.segmentation import build_error_map, evaluate_segmentation
+from pynumbra.evaluation.survival import evaluate_survival
+from pynumbra.models.callable import CallableModelAdapter
+from pynumbra.models.contracts import ModelAdapter, ModelCapability, ModelTask, TargetSpec
+from pynumbra.models.graph import trace_executed_graph
+from pynumbra.studio.session import (
+    StudioCaseBundle,
+    StudioOverlay,
+    StudioSession,
+    build_demo_session,
+)
+
+__all__ = [
+    "DicomLoadFn",
+    "DicomScanFn",
+    "StudioWorkspace",
+    "build_brain_multimodal_session",
+]
+
+DicomScanFn = Callable[[str, bool], dict[str, Any]]
+DicomLoadFn = Callable[
+    [str, str | None, str | None, str | None, str, bool],
+    StudioSession,
+]
+
+_MAX_LIVE_VOXELS = 24 * 96 * 96
+
+
+def _downsample_map_2d(arr2d: np.ndarray, *, max_dim: int = 64) -> list[list[float]]:
+    sr = 1
+    while arr2d.shape[0] // sr > max_dim:
+        sr *= 2
+    sc = 1
+    while arr2d.shape[1] // sc > max_dim:
+        sc *= 2
+    sub = arr2d[::sr, ::sc] if (sr > 1 or sc > 1) else arr2d
+    return np.round(sub.astype(np.float64), 4).tolist()
+
+
+def _extract_model_crop(
+    bundle: StudioCaseBundle,
+) -> tuple[SpatialImage, np.ndarray | None, tuple[slice, slice, slice] | None, int]:
+    """Return full volume when small, or centered crop for responsive CPU introspection."""
+    img = bundle.image
+    shape = img.geometry.shape
+    total = shape[0] * shape[1] * shape[2]
+    if total <= _MAX_LIVE_VOXELS:
+        ref = bundle.reference_mask.array if bundle.reference_mask is not None else None
+        return img, ref, None, shape[0] // 2
+
+    target = (min(shape[0], 16), min(shape[1], 64), min(shape[2], 64))
+    starts = [max(0, (shape[i] - target[i]) // 2) for i in range(3)]
+    slices = (
+        slice(starts[0], starts[0] + target[0]),
+        slice(starts[1], starts[1] + target[1]),
+        slice(starts[2], starts[2] + target[2]),
+    )
+    cropped_arr = np.asarray(img.array[slices[0], slices[1], slices[2]], dtype=np.float32)
+    cropped_geom = SpatialGeometry(
+        shape=(target[0], target[1], target[2]),
+        affine=img.geometry.affine.copy(),
+        axes=img.geometry.axes,
+        coordinate_system=img.geometry.coordinate_system,
+    )
+    cropped_img = SpatialImage(
+        array=cropped_arr,
+        geometry=cropped_geom,
+        intensity_unit=img.intensity_unit,
+    )
+    ref_crop = (
+        np.asarray(
+            bundle.reference_mask.array[slices[0], slices[1], slices[2]],
+            dtype=np.bool_,
+        )
+        if bundle.reference_mask is not None
+        else None
+    )
+    return cropped_img, ref_crop, slices, target[0] // 2
+
+
+def _make_torch_seg_adapter(name: str = "studio_3d_segnet") -> Any:
+    torch = importlib.import_module("torch")
+    nn = importlib.import_module("torch.nn")
+    from pynumbra.models.pytorch import PyTorchModelAdapter
+
+    nn_base: type[Any] = nn.Module
+
+    class _StudioSegNet3D(nn_base):
+        def __init__(self, shift_bias: float = 0.0) -> None:
+            super().__init__()  # pyright: ignore[reportUnknownMemberType]  # lazy torch.nn.Module base
+            self.stem = nn.Conv3d(1, 4, kernel_size=3, padding=1)
+            self.relu = nn.ReLU()
+            self.shared_refine = nn.Conv3d(4, 4, kernel_size=1)
+            self.head = nn.Conv3d(4, 2, kernel_size=1)
+            self.unused_aux = nn.Conv3d(4, 4, kernel_size=1)
+            with torch.no_grad():
+                self.stem.weight.fill_(0.02)
+                self.stem.bias.copy_(torch.tensor([0.2, 0.1, -50.0, 0.15 + shift_bias]))
+                self.shared_refine.weight.zero_()
+                for ch in range(4):
+                    self.shared_refine.weight[ch, ch, 0, 0, 0] = 1.0
+                self.shared_refine.bias.zero_()
+                self.head.weight.zero_()
+                self.head.weight[1, 0] = 0.45
+                self.head.weight[1, 3] = 0.25
+                self.head.bias.copy_(torch.tensor([0.0, -0.35]))
+
+        def forward(self, x: Any) -> Any:
+            h = self.relu(self.stem(x))
+            if float(x.mean().item()) > 1e8:
+                h = self.unused_aux(h)
+            h = self.shared_refine(h)
+            h = self.shared_refine(h)
+            return self.head(h)
+
+    torch.manual_seed(0)
+    return PyTorchModelAdapter(
+        _StudioSegNet3D(),
+        name=name,
+        task=ModelTask.SEGMENTATION,
+        output_name="seg",
+        class_names=("bg", "target"),
+        apply_softmax=True,
+    )
+
+
+def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> Any:
+    """Create a multi-branch PyTorch fusion model with first-class branch gating."""
+    torch = importlib.import_module("torch")
+    nn = importlib.import_module("torch.nn")
+    from pynumbra.models.pytorch import PyTorchModelAdapter
+
+    nn_base: type[Any] = nn.Module
+
+    class _BrainFusionSegClsNet(nn_base):
+        """Parallel imaging/clinical encoder streams -> fusion block -> seg + recurrence heads."""
+
+        def __init__(self) -> None:
+            super().__init__()  # pyright: ignore[reportUnknownMemberType]  # lazy torch.nn.Module base
+            self.t1c_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
+            self.flair_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
+            self.perfusion_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
+            self.clinical_enc = nn.Conv3d(1, 3, kernel_size=1)
+            self.fusion_relu = nn.ReLU()
+            self.fusion_conv = nn.Conv3d(3, 4, kernel_size=3, padding=1)
+            self.seg_head = nn.Conv3d(4, 2, kernel_size=1)
+            self.cls_head = nn.Linear(4, 2)
+            self.active_branches: dict[str, bool] = {
+                "t1c_mri": True,
+                "flair_mri": True,
+                "rcbv_perfusion": True,
+                "clinical_history": True,
+            }
+            self.latest_branch_norms: dict[str, float] = {}
+            self.latest_cls_probs: list[float] = [0.5, 0.5]
+            self.latest_fusion_vec: list[float] = [0.0, 0.0, 0.0, 0.0]
+
+            with torch.no_grad():
+                for enc, w_val, b_vec in (
+                    (self.t1c_enc, 0.06, [0.15, 0.25, -40.0]),
+                    (self.flair_enc, 0.05, [0.1, 0.2, 0.05]),
+                    (self.perfusion_enc, 0.14, [0.3, 0.2, 0.1]),
+                    (self.clinical_enc, 0.04, [0.05, 0.1, 0.0]),
+                ):
+                    enc.weight.fill_(w_val)
+                    enc.bias.copy_(torch.tensor(b_vec))
+                self.fusion_conv.weight.fill_(0.05)
+                self.fusion_conv.bias.copy_(torch.tensor([0.2, 0.15, 0.1, -30.0]))
+                self.seg_head.weight.zero_()
+                self.seg_head.weight[1, 0] = 0.6
+                self.seg_head.weight[1, 1] = 0.4
+                self.seg_head.bias.copy_(torch.tensor([0.0, -0.5]))
+                self.cls_head.weight.zero_()
+                self.cls_head.weight[1, 0] = 0.55
+                self.cls_head.weight[1, 2] = 0.45
+                self.cls_head.weight[0, 1] = 0.50
+                self.cls_head.bias.copy_(torch.tensor([0.1, -0.45]))
+
+        def forward(self, x: Any) -> Any:
+            if x.shape[1] == 1:
+                ch_t1c = x
+                ch_flair = x * 0.6
+                ch_rcbv = x * 0.4
+                ch_clin = torch.ones_like(x) * 0.5
+            else:
+                ch_t1c = x[:, 0:1]
+                ch_flair = x[:, 1:2] if x.shape[1] > 1 else x[:, 0:1]
+                ch_rcbv = x[:, 2:3] if x.shape[1] > 2 else x[:, 0:1]
+                ch_clin = x[:, 3:4] if x.shape[1] > 3 else torch.ones_like(ch_t1c)
+
+            streams: list[Any] = []
+            norms: dict[str, float] = {}
+            for key, mod, inp in (
+                ("t1c_mri", self.t1c_enc, ch_t1c),
+                ("flair_mri", self.flair_enc, ch_flair),
+                ("rcbv_perfusion", self.perfusion_enc, ch_rcbv),
+                ("clinical_history", self.clinical_enc, ch_clin),
+            ):
+                if self.active_branches.get(key, True):
+                    feat = mod(inp)
+                    streams.append(feat)
+                    norms[key] = float(feat.detach().pow(2).mean().sqrt().item())
+                else:
+                    norms[key] = 0.0
+
+            if not streams:
+                streams.append(self.t1c_enc(ch_t1c) * 0.0)
+            fused_in = sum(streams) / float(len(streams))
+            fused = self.fusion_relu(self.fusion_conv(fused_in))
+            pooled = fused.mean(dim=(2, 3, 4))
+            cls_logits = self.cls_head(pooled)
+            cls_probs = torch.softmax(cls_logits, dim=1)
+            self.latest_branch_norms = norms
+            self.latest_cls_probs = [float(v) for v in cls_probs[0].detach().tolist()]
+            self.latest_fusion_vec = [float(v) for v in pooled[0].detach().tolist()]
+            return self.seg_head(fused)
+
+    torch.manual_seed(7)
+    return PyTorchModelAdapter(
+        _BrainFusionSegClsNet(),
+        name=name,
+        task=ModelTask.SEGMENTATION,
+        output_name="seg",
+        input_axes=("batch", "channel", "slice", "row", "column"),
+        class_names=("necrosis_or_bg", "viable_tumor"),
+        apply_softmax=True,
+    )
+
+
+def build_brain_multimodal_session() -> StudioSession:
+    """Build synthetic Brain SRS Recurrence vs. Radiation Necrosis multimodal demo."""
+    rng = np.random.default_rng(707)
+    shape = (20, 64, 64)
+    affine = np.diag([2.5, 2.0, 2.0, 1.0])
+    geom = SpatialGeometry(shape=shape, affine=affine, coordinate_system="LPS")
+    zz, yy, xx = np.meshgrid(
+        np.arange(shape[0], dtype=np.float32),
+        np.arange(shape[1], dtype=np.float32),
+        np.arange(shape[2], dtype=np.float32),
+        indexing="ij",
+    )
+
+    cases: dict[str, StudioCaseBundle] = {}
+    cohort_recs: list[CaseMetricRecord] = []
+    # (cid, pid, site, rcbv_peak, has_rcbv, has_rna, recurrence_label, rad_pred, shift_x, note)
+    specs = [
+        (
+            "BRAIN_01",
+            "bpat_01",
+            "cohort_int",
+            3.6,
+            True,
+            True,
+            1,
+            4.2,
+            0.0,
+            "Hypervascular rCBV=3.6 recurrence",
+        ),
+        (
+            "BRAIN_02",
+            "bpat_02",
+            "cohort_int",
+            0.7,
+            True,
+            True,
+            0,
+            4.0,
+            0.4,
+            "Hypovascular rCBV=0.7 radiation necrosis",
+        ),
+        (
+            "BRAIN_03",
+            "bpat_03",
+            "cohort_ext",
+            1.8,
+            False,
+            True,
+            1,
+            3.1,
+            2.1,
+            "Missing DSC rCBV; uncertain ring enhancement",
+        ),
+        (
+            "BRAIN_04",
+            "bpat_04",
+            "cohort_int",
+            3.2,
+            True,
+            False,
+            1,
+            4.1,
+            0.3,
+            "Confirmed recurrence (RNA-seq missing)",
+        ),
+        (
+            "BRAIN_05",
+            "bpat_05",
+            "cohort_ext",
+            0.65,
+            True,
+            False,
+            0,
+            2.9,
+            2.3,
+            "Radiation necrosis + edema boundary mismatch",
+        ),
+        (
+            "BRAIN_06",
+            "bpat_06",
+            "cohort_ext",
+            2.1,
+            True,
+            True,
+            1,
+            3.8,
+            0.6,
+            "Mixed lesion biology (ambiguous perfusion)",
+        ),
+    ]
+
+    emb_rows: list[list[float]] = []
+    err_scores: list[float] = []
+    cls_labels: list[int] = []
+    cls_probs: list[float] = []
+    sites: list[str] = []
+    pids: list[str] = []
+    ref_dose_0: SpatialImage | None = None
+    pred_dose_0: SpatialImage | None = None
+    gt_0: SpatialImage | None = None
+    oar_0: SpatialImage | None = None
+
+    for cid, pid, site, rcbv_peak, has_rcbv, has_rna, rec_lbl, pred_r, sx, note in specs:
+        z_norm = ((zz - 10.0) / 9.2) ** 2
+        skull_r2 = ((yy - 32.0) / (26.0 * np.sqrt(np.maximum(0.25, 1.0 - 0.65 * z_norm)))) ** 2 + (
+            (xx - 32.0) / (21.5 * np.sqrt(np.maximum(0.25, 1.0 - 0.65 * z_norm)))
+        ) ** 2
+        scalp_mask = skull_r2 <= 1.12
+        bone_mask = (skull_r2 <= 1.0) & (skull_r2 > 0.84)
+        parenchyma_mask = skull_r2 <= 0.84
+        gm_ribbon = (skull_r2 <= 0.84) & (skull_r2 > 0.68)
+        ventricle_mask = (
+            parenchyma_mask
+            & (np.abs(zz - 10.5) <= 3.0)
+            & (((yy - 31.0) / 6.5) ** 2 + ((np.abs(xx - 32.0) - 3.2) / 2.2) ** 2 <= 1.0)
+        )
+        midline = parenchyma_mask & (np.abs(xx - 32.0) <= 0.6) & (skull_r2 <= 0.78)
+
+        dist2 = (zz - 10.0) ** 2 + (yy - 27.0) ** 2 + (xx - 23.0) ** 2
+        gt_mask = dist2 <= 4.5**2
+        edema_mask = parenchyma_mask & (dist2 <= 7.5**2)
+        oar_mask = ((zz - 10.0) ** 2 + (yy - 44.0) ** 2 + (xx - 32.0) ** 2) <= 3.0**2
+
+        t1c_arr = rng.normal(2.0, 0.8, size=shape).astype(np.float32)
+        t1c_arr[scalp_mask] = 62.0 + rng.normal(0.0, 3.0, size=shape)[scalp_mask]
+        t1c_arr[bone_mask] = 10.0 + rng.normal(0.0, 2.0, size=shape)[bone_mask]
+        t1c_arr[parenchyma_mask] = 56.0 + rng.normal(0.0, 3.5, size=shape)[parenchyma_mask]
+        t1c_arr[gm_ribbon] = 43.0 + rng.normal(0.0, 3.5, size=shape)[gm_ribbon]
+        t1c_arr[ventricle_mask] = 12.0 + rng.normal(0.0, 1.5, size=shape)[ventricle_mask]
+        t1c_arr[midline] = 74.0
+        t1c_arr[oar_mask] = 50.0 + rng.normal(0.0, 2.5, size=shape)[oar_mask]
+        t1c_arr = (t1c_arr + (85.0 * np.exp(-dist2 / 14.0)) * parenchyma_mask).astype(np.float32)
+
+        flair_arr = rng.normal(2.0, 0.8, size=shape).astype(np.float32)
+        flair_arr[parenchyma_mask] = 34.0 + rng.normal(0.0, 3.0, size=shape)[parenchyma_mask]
+        flair_arr[ventricle_mask] = 8.0
+        flair_arr[edema_mask] += 62.0
+
+        rcbv_arr = rng.normal(0.2, 0.05, size=shape).astype(np.float32)
+        rcbv_arr[parenchyma_mask] = 1.0 + rng.normal(0.0, 0.12, size=shape)[parenchyma_mask]
+        rcbv_arr = (
+            rcbv_arr + ((rcbv_peak - 1.0) * np.exp(-dist2 / 10.0)) * parenchyma_mask
+        ).astype(np.float32)
+
+        srs_dose = (20.0 * np.exp(-dist2 / 18.0)).astype(np.float32)
+        ref_srs = (20.2 * np.exp(-dist2 / 18.5)).astype(np.float32)
+        unc_arr = (0.45 * np.exp(-((np.sqrt(dist2) - 4.5) ** 2) / 1.4)).astype(np.float32)
+        attr_arr = ((rcbv_arr - 1.0) * 0.4 + (t1c_arr - 45.0) / 120.0).astype(np.float32)
+
+        pred_mask = ((zz - 10.0) ** 2 + (yy - 27.0) ** 2 + (xx - (23.0 + sx)) ** 2) <= pred_r**2
+        t1c_img = SpatialImage(array=t1c_arr, geometry=geom, intensity_unit="norm_t1c")
+        flair_img = SpatialImage(array=flair_arr, geometry=geom, intensity_unit="norm_flair")
+        rcbv_img = SpatialImage(array=rcbv_arr, geometry=geom, intensity_unit="ml_100g")
+        srs_img = SpatialImage(array=srs_dose, geometry=geom, intensity_unit="Gy")
+        ref_srs_img = SpatialImage(array=ref_srs, geometry=geom, intensity_unit="Gy")
+        unc_img = SpatialImage(array=unc_arr, geometry=geom, intensity_unit="nats")
+        attr_img = SpatialImage(array=attr_arr, geometry=geom, intensity_unit="ig_unit")
+        gt_img = SpatialImage(array=gt_mask, geometry=geom, intensity_unit="mask")
+        pred_img = SpatialImage(array=pred_mask, geometry=geom, intensity_unit="mask")
+        oar_img = SpatialImage(array=oar_mask, geometry=geom, intensity_unit="mask")
+        err_img = build_error_map(pred_img, gt_img)
+        seg = evaluate_segmentation(pred_img, gt_img, structure_name="enhancing_lesion")
+        dice_val = float(seg.dice or 0.0)
+        rec_prob = float(np.clip(0.15 + 0.22 * rcbv_peak, 0.05, 0.96))
+
+        overlays: dict[str, StudioOverlay] = {
+            "flair_mri": StudioOverlay(
+                label="T2-FLAIR Edema",
+                image=flair_img,
+                kind="generic",
+                colormap="viridis",
+                baseline_description="Co-registered FLAIR sequence",
+            ),
+            "srs_dose": StudioOverlay(
+                label="Prior SRS Dose (Gy)",
+                image=srs_img,
+                kind="dose",
+                colormap="turbo",
+                baseline_description="20 Gy single-fraction stereotactic radiosurgery",
+            ),
+            "uncertainty": StudioOverlay(
+                label="BALD Mutual Info",
+                image=unc_img,
+                kind="uncertainty",
+                colormap="inferno",
+                baseline_description="Ensemble diagnostic uncertainty map",
+            ),
+            "attribution": StudioOverlay(
+                label="Multimodal IG Attribution",
+                image=attr_img,
+                kind="attribution",
+                colormap="rdbu",
+                baseline_description="Zero-perfusion & air reference baseline",
+            ),
+        }
+        if has_rcbv:
+            overlays["rcbv_perfusion"] = StudioOverlay(
+                label="DSC rCBV Perfusion",
+                image=rcbv_img,
+                kind="generic",
+                colormap="turbo",
+                baseline_description="Relative cerebral blood volume (vascularity)",
+            )
+
+        metrics = {
+            "dice": dice_val,
+            "surface_dice": float(seg.surface_dice or 0.0),
+            "hd95_mm": float(seg.hd95_mm or 0.0),
+            "recurrence_prob": rec_prob,
+        }
+        cases[cid] = StudioCaseBundle(
+            case_id=cid,
+            image=t1c_img,
+            reference_mask=gt_img,
+            prediction_mask=pred_img,
+            error_map=err_img,
+            overlay_map=rcbv_img if has_rcbv else flair_img,
+            overlay_label="DSC rCBV Perfusion" if has_rcbv else "T2-FLAIR Edema",
+            subgroup=site,
+            metrics=metrics,
+            overlays=overlays,
+            modalities_present={
+                "t1c_mri": True,
+                "flair_mri": True,
+                "rcbv_perfusion": has_rcbv,
+                "srs_dose": True,
+                "clinical_history": True,
+                "rna_seq": has_rna,
+            },
+            timepoint="post_srs_6m",
+            notes=note,
+        )
+        cohort_recs.append(
+            CaseMetricRecord(
+                case_ref=CaseRef(case_id=cid, timepoint="post_srs_6m"),
+                patient_id=pid,
+                metrics=metrics,
+                subgroup=site,
+            )
+        )
+        emb_rows.append([rcbv_peak, float(sx), float(dice_val), 1.0 if has_rcbv else 0.0])
+        err_scores.append(1.0 - dice_val)
+        cls_labels.append(rec_lbl)
+        cls_probs.append(rec_prob)
+        sites.append(site)
+        pids.append(pid)
+        if cid == "BRAIN_01":
+            ref_dose_0 = ref_srs_img
+            pred_dose_0 = srs_img
+            gt_0 = gt_img
+            oar_0 = oar_img
+
+    assert ref_dose_0 is not None
+    assert pred_dose_0 is not None
+    assert gt_0 is not None
+    assert oar_0 is not None
+
+    cohort = aggregate_cohort_metrics(cohort_recs, n_bootstrap=200, seed=7)
+    ext_val = evaluate_external_validation(
+        [r for r in cohort_recs if r.subgroup == "cohort_int"],
+        {"cohort_ext": [r for r in cohort_recs if r.subgroup == "cohort_ext"]},
+        reference_site_name="cohort_int",
+        lower_is_better={"dice": False, "surface_dice": False, "hd95_mm": True},
+        n_bootstrap=200,
+        seed=7,
+    )
+    calibration = calibration_metrics(np.asarray(cls_probs), np.asarray(cls_labels), n_bins=3)
+    risk_cov = risk_coverage_curve(
+        1.0 - np.abs(np.asarray(cls_probs) - 0.5) * 2.0,
+        ((np.asarray(cls_probs) >= 0.5) != (np.asarray(cls_labels) == 1)).astype(np.float64),
+    )
+    dvh_ptv = compute_dvh(pred_dose_0, gt_0, roi_name="SRS_Target", bin_width_gy=0.5)
+    dvh_bs = compute_dvh(pred_dose_0, oar_0, roi_name="Brainstem_OAR", bin_width_gy=0.5)
+    dose_eval = evaluate_dose_prediction(
+        pred_dose_0,
+        ref_dose_0,
+        rois={"SRS_Target": gt_0, "Brainstem_OAR": oar_0},
+        bin_width_gy=0.5,
+        case_ref=CaseRef(case_id="BRAIN_01", timepoint="post_srs_6m"),
+    )
+    cls_eval = evaluate_classification(cls_labels, cls_probs, threshold=0.5)
+    surv_eval = evaluate_survival(
+        [5.0, 12.0, 7.0, 9.0, 15.0, 11.0],
+        [1, 0, 1, 1, 0, 1],
+        cls_probs,
+    )
+
+    clin_tbl = FeatureTable(
+        values=np.array([[20.0, 6.0]]),
+        feature_names=("srs_dose_gy", "months_since_srs"),
+        sample_ids=("BRAIN_01",),
+        patient_ids=("bpat_01",),
+        modality="clinical_history",
+    )
+    mm_case = MultimodalCase(
+        case=CaseRef(case_id="BRAIN_01", timepoint="post_srs_6m"),
+        expected_modalities=("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history"),
+        images={
+            "t1c_mri": cases["BRAIN_01"].image,
+            "flair_mri": cases["BRAIN_01"].overlays["flair_mri"].image,
+            "rcbv_perfusion": cases["BRAIN_01"].overlays["rcbv_perfusion"].image,
+        },
+        tables={"clinical_history": clin_tbl},
+    )
+
+    def _recurrence_score(mc: MultimodalCase) -> float:
+        s = 0.10
+        if "t1c_mri" in mc.images:
+            s += 0.25
+        if "flair_mri" in mc.images:
+            s += 0.12
+        if "rcbv_perfusion" in mc.images:
+            s += 0.38
+        if "clinical_history" in mc.tables:
+            s += 0.08
+        return s
+
+    mod_ablation = run_modality_ablation(mm_case, _recurrence_score, target_name="P(Recurrence)")
+    emb_arr = np.asarray(emb_rows, dtype=np.float64)
+    err_arr = np.asarray(err_scores, dtype=np.float64)
+    pca_coords = fit_reference_pca(emb_arr[:4], n_components=2).transform(emb_arr)
+    rep_pts = tuple(
+        {
+            "case_id": specs[i][0],
+            "subgroup": specs[i][2],
+            "x": round(float(pca_coords[i, 0]), 4),
+            "y": round(float(pca_coords[i, 1]), 4),
+            "dice": float(1.0 - err_arr[i]),
+            "error_score": float(err_arr[i]),
+        }
+        for i in range(len(specs))
+    )
+    fail_disc = discover_failure_modes(
+        [s[0] for s in specs],
+        pids,
+        emb_arr,
+        err_arr,
+        metadata_factors={"site": sites},
+        n_clusters=2,
+        n_resamples=30,
+        n_permutations=50,
+        seed=7,
+    )
+    note_text = (
+        "MRI Brain 6mo post-SRS: nodular T1c enhancement with elevated rCBV 3.6 favors "
+        "tumor recurrence."
+    )
+    span_start = note_text.index("tumor recurrence")
+    doc = ClinicalDocument(
+        doc_id="BRAIN_NOTE_01",
+        text=note_text,
+        case=CaseRef(case_id="BRAIN_01"),
+        document_type="neuroradiology_report",
+    )
+    nlp_audit = evaluate_structured_extraction(
+        predictions=[
+            ExtractionRecord(
+                case=CaseRef(case_id="BRAIN_01"),
+                claims=(
+                    ExtractedClaim(
+                        field_name="impression",
+                        value="tumor recurrence",
+                        evidence=(
+                            EvidenceSpan(
+                                doc_id="BRAIN_NOTE_01",
+                                start=span_start,
+                                end=span_start + len("tumor recurrence"),
+                                quoted_text="tumor recurrence",
+                            ),
+                        ),
+                        confidence=0.93,
+                        rationale_unverified="Elevated rCBV 3.6 cited in impression.",
+                    ),
+                ),
+                model_name="brain_nlp_extractor",
+            )
+        ],
+        references={"BRAIN_01": {"impression": "tumor recurrence"}},
+        documents={"BRAIN_NOTE_01": doc},
+    )
+
+    executed_graph = None
+    ch_diag = None
+    ch_abl = None
+    comparison = None
+    if importlib.util.find_spec("torch") is not None:
+        adp = _make_torch_brain_fusion_adapter()
+        adp_b = _make_torch_brain_fusion_adapter(name="brain_fusion_no_rcbv")
+        adp_b.module.active_branches["rcbv_perfusion"] = False
+        b1 = cases["BRAIN_01"]
+        stacked = np.stack(
+            [
+                b1.image.array,
+                b1.overlays["flair_mri"].image.array,
+                b1.overlays["rcbv_perfusion"].image.array,
+                np.ones_like(b1.image.array) * 0.5,
+            ],
+            axis=0,
+        )
+        executed_graph = trace_executed_graph(adp, stacked)
+        ch_diag = diagnose_layer_channels(adp, stacked, layers=["fusion_conv", "seg_head"])
+        tgt = TargetSpec(
+            output_name="seg",
+            source="probabilities",
+            class_index=1,
+            reduction="mean",
+            roi_mask=gt_0.array,
+            roi_source="ground_truth",
+        )
+        ch_abl = run_channel_ablation(
+            adp, stacked, "fusion_conv", tgt, matched_random_controls=2, seed=7
+        )
+        comparison = compare_model_adapters(
+            adp, adp_b, stacked, output_name="seg", target=tgt, layers=["fusion_conv"]
+        )
+        model_spec = adp.spec
+    else:
+        b_a = CallableModelAdapter(
+            lambda a: a > 60.0,
+            name="brain_thresh_a",
+            task=ModelTask.SEGMENTATION,
+            output_name="seg",
+            output_kind="masks",
+        )
+        b_b = CallableModelAdapter(
+            lambda a: a > 80.0,
+            name="brain_thresh_b",
+            task=ModelTask.SEGMENTATION,
+            output_name="seg",
+            output_kind="masks",
+        )
+        model_spec = b_a.spec
+        comparison = compare_model_adapters(b_a, b_b, cases["BRAIN_01"].image, output_name="seg")
+
+    manifest = build_run_manifest(
+        run_id="studio_brain_multimodal_01",
+        workflow="studio.brain_rn_multimodal",
+        status="completed",
+        seed=7,
+        model=model_spec.to_dict(),
+        parameters={"n_cases": len(cases), "task": "lesion_seg_plus_recurrence_vs_necrosis"},
+        outputs={
+            "mean_dice": cohort.overall["dice"].mean,
+            "auroc": cls_eval.auroc,
+        },
+    )
+    return StudioSession(
+        title="PyNumbra Studio — Brain SRS Recurrence vs. Necrosis (Synthetic Phantom)",
+        cases=cases,
+        cohort=cohort,
+        model_spec=model_spec,
+        executed_graph=executed_graph,
+        channel_diagnostics=ch_diag,
+        channel_ablation=ch_abl,
+        checkpoint_comparison=comparison,
+        manifests=(manifest,),
+        calibration=calibration,
+        risk_coverage=risk_cov,
+        dvh_curves={"SRS_Target": dvh_ptv, "Brainstem_OAR": dvh_bs},
+        dose_evaluation=dose_eval,
+        classification=cls_eval,
+        survival=surv_eval,
+        external_validation=ext_val,
+        modality_ablation=mod_ablation,
+        failure_discovery=fail_disc,
+        representation_points=rep_pts,
+        extraction_audit=nlp_audit,
+    )
+
+
+class StudioWorkspace:
+    """Thread-safe live workbench controller backing PyNumbra Studio interactive routes."""
+
+    def __init__(
+        self,
+        session: StudioSession,
+        *,
+        preset_key: str = "custom",
+        dicom_scanner: DicomScanFn | None = None,
+        dicom_loader: DicomLoadFn | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._session = session
+        self._preset_key = preset_key
+        self._dicom_scanner = dicom_scanner
+        self._dicom_loader = dicom_loader
+        self._has_torch = importlib.util.find_spec("torch") is not None
+        self._active_model_key: str = (
+            "multimodal_fusion"
+            if preset_key == "brain_rn_multimodal" and self._has_torch
+            else ("pytorch_3d_cnn" if self._has_torch else "hu_threshold_blackbox")
+        )
+        self._adapters: dict[str, ModelAdapter] = {}
+        self._init_adapters()
+
+    def _init_adapters(self) -> None:
+        self._adapters["hu_threshold_blackbox"] = CallableModelAdapter(
+            lambda a: (a > 60.0).astype(np.bool_),
+            name="hu_threshold_blackbox",
+            task=ModelTask.SEGMENTATION,
+            output_name="seg",
+            output_kind="masks",
+        )
+        if self._has_torch:
+            self._adapters["pytorch_3d_cnn"] = _make_torch_seg_adapter()
+            self._adapters["multimodal_fusion"] = _make_torch_brain_fusion_adapter()
+
+    @property
+    def session(self) -> StudioSession:
+        """Return the currently loaded ``StudioSession``."""
+        with self._lock:
+            return self._session
+
+    @property
+    def active_adapter(self) -> ModelAdapter:
+        """Return the currently active model adapter."""
+        with self._lock:
+            return self._adapters[self._active_model_key]
+
+    def status_dict(self) -> dict[str, Any]:
+        """Return workspace configuration, available presets, models, and local data hints."""
+        with self._lock:
+            data_hints: list[str] = []
+            pub_dir = Path("data/public_validation")
+            if pub_dir.is_dir():
+                data_hints = sorted(
+                    str(p)
+                    for p in pub_dir.iterdir()
+                    if p.is_dir() and next(p.rglob("*.dcm"), None) is not None
+                )[:6]
+            return {
+                "preset_key": self._preset_key,
+                "available_presets": [
+                    {
+                        "key": "rt_demo",
+                        "label": "RT Thoracic Phantom (Synthetic)",
+                        "description": (
+                            "6-case synthetic CT/RTSTRUCT/RTDOSE + clinical/RNA-seq cohort"
+                        ),
+                    },
+                    {
+                        "key": "brain_rn_multimodal",
+                        "label": "Brain SRS Multimodal Phantom (Synthetic)",
+                        "description": "Synthetic T1c/FLAIR/rCBV/Clinical fusion + dual heads",
+                    },
+                ],
+                "active_model_key": self._active_model_key,
+                "available_models": [
+                    {
+                        "key": k,
+                        "name": adp.spec.name,
+                        "framework": adp.spec.framework,
+                        "capabilities": sorted(c.value for c in adp.capabilities()),
+                    }
+                    for k, adp in sorted(self._adapters.items())
+                ],
+                "can_scan_dicom": self._dicom_scanner is not None
+                and self._dicom_loader is not None,
+                "has_torch": self._has_torch,
+                "local_data_hints": data_hints,
+            }
+
+    def switch_preset(self, preset_key: str) -> dict[str, Any]:
+        """Rebuild and activate a built-in synthetic research workspace."""
+        with self._lock:
+            if preset_key == "rt_demo":
+                self._session = build_demo_session()
+                self._preset_key = "rt_demo"
+                if self._has_torch:
+                    self._active_model_key = "pytorch_3d_cnn"
+            elif preset_key == "brain_rn_multimodal":
+                self._session = build_brain_multimodal_session()
+                self._preset_key = "brain_rn_multimodal"
+                if self._has_torch:
+                    self._active_model_key = "multimodal_fusion"
+            else:
+                raise InputError(f"Unknown Studio preset {preset_key!r}.")
+            return self.status_dict()
+
+    def scan_dicom_directory(self, path: str, *, recursive: bool = True) -> dict[str, Any]:
+        """Delegate DICOM folder scanning to the injected imaging scanner callback."""
+        if self._dicom_scanner is None:
+            raise CapabilityError(
+                "dicom_scanner",
+                "studio_workspace",
+                "Local DICOM scanning unavailable unless Studio runs via `pynumbra studio`.",
+            )
+        return self._dicom_scanner(path, recursive)
+
+    def load_dicom_directory(
+        self,
+        path: str,
+        *,
+        ct_series: str | None = None,
+        rtstruct_series: str | None = None,
+        rtdose_series: str | None = None,
+        case_id: str = "DICOM_CASE_01",
+        recursive: bool = True,
+    ) -> dict[str, Any]:
+        """Load selected DICOM series into the active Studio session."""
+        if self._dicom_loader is None:
+            raise CapabilityError(
+                "dicom_loader",
+                "studio_workspace",
+                "Local DICOM loading unavailable unless Studio runs via `pynumbra studio`.",
+            )
+        new_sess = self._dicom_loader(
+            path, ct_series, rtstruct_series, rtdose_series, case_id, recursive
+        )
+        with self._lock:
+            self._session = new_sess
+            self._preset_key = "dicom_study"
+            return self._session.overview_dict()
+
+    def load_session_directory(self, path: str) -> dict[str, Any]:
+        """Load a previously exported ``StudioSession`` directory."""
+        loaded = StudioSession.load(path)
+        with self._lock:
+            self._session = loaded
+            self._preset_key = "saved_session"
+            return self._session.overview_dict()
+
+    def save_session_directory(self, path: str) -> str:
+        """Persist the active ``StudioSession`` bundle to disk."""
+        with self._lock:
+            saved = self._session.save(path)
+            return str(saved)
+
+    def browse_local_directory(self, path: str | None = None) -> dict[str, Any]:
+        """List local subdirectories and quick-jump bookmarks for the UI folder picker."""
+        cwd = Path.cwd().resolve()
+        home = Path.home().resolve()
+        target = cwd if path is None or not str(path).strip() else Path(path).expanduser().resolve()
+        if target.is_file():
+            target = target.parent
+        if not target.is_dir():
+            raise InputError(f"Directory does not exist: {path!r}")
+
+        bookmarks: list[dict[str, str]] = []
+        candidates = (
+            ("Workspace", cwd),
+            ("Public Validation Data", (cwd / "data" / "public_validation").resolve()),
+            ("Downloads", (home / "Downloads").resolve()),
+            ("Home", home),
+        )
+        seen_bm: set[str] = set()
+        for label, bm_path in candidates:
+            s_bm = str(bm_path)
+            if bm_path.is_dir() and s_bm not in seen_bm:
+                bookmarks.append({"label": label, "path": s_bm})
+                seen_bm.add(s_bm)
+
+        entries: list[dict[str, Any]] = []
+        n_files_here = 0
+        for child in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+            if child.name.startswith("."):
+                continue
+            try:
+                if child.is_dir():
+                    entries.append(
+                        {
+                            "name": child.name,
+                            "path": str(child),
+                            "has_session_json": (child / "session.json").is_file(),
+                        }
+                    )
+                elif child.is_file():
+                    n_files_here += 1
+            except OSError:
+                continue
+            if len(entries) >= 200:
+                break
+
+        parent_str = str(target.parent) if target.parent != target else None
+        return {
+            "current_path": str(target),
+            "parent_path": parent_str,
+            "bookmarks": bookmarks,
+            "entries": entries,
+            "n_files_here": n_files_here,
+            "has_session_json": (target / "session.json").is_file(),
+        }
+
+    def _model_input_for_case(
+        self,
+        bundle: StudioCaseBundle,
+        adapter: ModelAdapter,
+        *,
+        active_modalities: Mapping[str, bool] | None = None,
+        override_img: SpatialImage | None = None,
+    ) -> tuple[
+        SpatialImage | NDArray[np.float32],
+        SpatialGeometry,
+        NDArray[Any] | None,
+        int,
+        bool,
+        tuple[int, int, int],
+    ]:
+        crop_img, ref_crop, crop_slices, mid_s = _extract_model_crop(bundle)
+        if override_img is not None:
+            crop_img = (
+                override_img
+                if crop_slices is None
+                else SpatialImage(
+                    array=np.asarray(
+                        override_img.array[crop_slices[0], crop_slices[1], crop_slices[2]],
+                        dtype=np.float32,
+                    ),
+                    geometry=crop_img.geometry,
+                    intensity_unit=override_img.intensity_unit,
+                )
+            )
+        if adapter.spec.name == "brain_multimodal_fusion" and hasattr(adapter, "module"):
+            mod = cast(Any, adapter).module
+            if active_modalities is not None:
+                mod.active_branches = {
+                    k: bool(active_modalities.get(k, bundle.modalities_present.get(k, True)))
+                    for k in ("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history")
+                }
+            else:
+                mod.active_branches = {
+                    k: bool(bundle.modalities_present.get(k, True))
+                    for k in ("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history")
+                }
+
+            def _ov_arr(key: str) -> NDArray[np.float32]:
+                if key not in bundle.overlays:
+                    return np.asarray(crop_img.array, dtype=np.float32)
+                full = bundle.overlays[key].image.array
+                if crop_slices is not None:
+                    full = full[crop_slices[0], crop_slices[1], crop_slices[2]]
+                return np.asarray(full, dtype=np.float32)
+
+            stacked = np.stack(
+                [
+                    np.asarray(crop_img.array, dtype=np.float32),
+                    _ov_arr("flair_mri"),
+                    _ov_arr("rcbv_perfusion"),
+                    np.ones_like(crop_img.array, dtype=np.float32) * 0.5,
+                ],
+                axis=0,
+            )
+            return (
+                stacked,
+                crop_img.geometry,
+                ref_crop,
+                mid_s,
+                crop_slices is not None,
+                crop_img.geometry.shape,
+            )
+        return (
+            crop_img,
+            crop_img.geometry,
+            ref_crop,
+            mid_s,
+            crop_slices is not None,
+            crop_img.geometry.shape,
+        )
+
+    def _replace_session_analysis(
+        self,
+        *,
+        case_id: str,
+        model_spec: Any,
+        executed_graph: Any,
+        ch_diag: Any,
+    ) -> None:
+        s = self._session
+        self._session = StudioSession(
+            title=s.title,
+            cases=s.cases,
+            cohort=s.cohort,
+            model_spec=model_spec,
+            executed_graph=executed_graph,
+            channel_diagnostics=ch_diag,
+            channel_ablation=s.channel_ablation,
+            checkpoint_comparison=s.checkpoint_comparison,
+            manifests=s.manifests,
+            calibration=s.calibration,
+            risk_coverage=s.risk_coverage,
+            dvh_curves=s.dvh_curves,
+            dose_evaluation=s.dose_evaluation,
+            classification=s.classification,
+            survival=s.survival,
+            external_validation=s.external_validation,
+            occlusion_result=s.occlusion_result,
+            attribution_result=s.attribution_result,
+            modality_ablation=s.modality_ablation,
+            failure_discovery=s.failure_discovery,
+            representation_points=s.representation_points,
+            extraction_audit=s.extraction_audit,
+            case_manifests=s.case_manifests,
+        )
+
+    def run_model_on_case(self, model_key: str, *, case_id: str | None = None) -> dict[str, Any]:
+        """Select ``model_key``, execute inference & introspection, and return overview."""
+        with self._lock:
+            if model_key not in self._adapters:
+                raise InputError(f"Unknown model key {model_key!r}.")
+            self._active_model_key = model_key
+            cid = case_id or sorted(self._session.cases)[0]
+            return self.explorer_overview(case_id=cid)
+
+    def explorer_overview(self, *, case_id: str | None = None) -> dict[str, Any]:
+        """Inspect active model architecture streams, executed graph, and slice baseline."""
+        with self._lock:
+            cid = case_id or sorted(self._session.cases)[0]
+            if cid not in self._session.cases:
+                raise InputError(f"Unknown case_id {cid!r}.")
+            bundle = self._session.cases[cid]
+            adapter = self.active_adapter
+            model_in, _geom, _ref, mid_s, was_cropped, crop_shape = self._model_input_for_case(
+                bundle, adapter
+            )
+            pred = adapter.predict(model_in)
+            arr_raw = pred.probabilities.get("seg") if pred.probabilities else pred.masks.get("seg")
+            assert arr_raw is not None
+            arr_np = np.asarray(arr_raw, dtype=np.float32)
+            prob_vol = (
+                arr_np[0, 1] if (arr_np.ndim == 5 and arr_np.shape[1] >= 2) else np.squeeze(arr_np)
+            )
+            img_arr = np.asarray(
+                model_in[0] if isinstance(model_in, np.ndarray) else model_in.array,
+                dtype=np.float32,
+            )
+
+            layers_meta: list[dict[str, Any]] = []
+            graph_dict: dict[str, Any] | None = None
+            cls_probs: list[float] | None = None
+            branch_norms: dict[str, float] | None = None
+            if ModelCapability.ACTIVATIONS in adapter.capabilities():
+                ex = trace_executed_graph(adapter, model_in)
+                graph_dict = ex.to_dict()
+                graph_dict["mermaid"] = ex.to_mermaid()
+                for n in ex.nodes:
+                    out_shape = list(n.output_shapes[0]) if n.output_shapes else []
+                    layers_meta.append(
+                        {
+                            "node_id": n.node_id,
+                            "layer_name": n.module_name,
+                            "module_type": n.module_type,
+                            "call_index": n.call_index,
+                            "param_count": n.param_count,
+                            "output_shape": out_shape,
+                            "n_channels": out_shape[1] if len(out_shape) >= 2 else 0,
+                        }
+                    )
+                diag = diagnose_layer_channels(
+                    adapter,
+                    model_in,
+                    layers=tuple(
+                        dict.fromkeys(
+                            n.module_name
+                            for n in ex.nodes
+                            if n.output_shapes and len(n.output_shapes[0]) >= 5
+                        )
+                    )[:4]
+                    or ("head",),
+                )
+                self._replace_session_analysis(
+                    case_id=cid,
+                    model_spec=adapter.spec,
+                    executed_graph=ex,
+                    ch_diag=diag,
+                )
+                mod = getattr(adapter, "module", None)
+                if mod is not None and hasattr(mod, "latest_cls_probs"):
+                    cls_probs = list(mod.latest_cls_probs)
+                    branch_norms = dict(mod.latest_branch_norms)
+            else:
+                self._replace_session_analysis(
+                    case_id=cid,
+                    model_spec=adapter.spec,
+                    executed_graph=None,
+                    ch_diag=None,
+                )
+
+            mod_obj = getattr(adapter, "module", None)
+            active_branches = (
+                dict(mod_obj.active_branches)
+                if mod_obj is not None and hasattr(mod_obj, "active_branches")
+                else None
+            )
+            return {
+                "case_id": cid,
+                "model_key": self._active_model_key,
+                "model_spec": adapter.spec.to_dict(),
+                "is_multimodal": self._active_model_key == "multimodal_fusion",
+                "modalities_present": dict(sorted(bundle.modalities_present.items())),
+                "active_branches": active_branches,
+                "branch_norms": branch_norms,
+                "cls_probs": cls_probs,
+                "crop_shape": list(crop_shape),
+                "was_cropped": was_cropped,
+                "slice_index": mid_s,
+                "max_slice_index": crop_shape[0] - 1,
+                "input_slice": _downsample_map_2d(img_arr[mid_s]),
+                "baseline_prob_slice": _downsample_map_2d(prob_vol[mid_s]),
+                "baseline_mean_prob": float(np.mean(prob_vol)),
+                "executed_graph": graph_dict,
+                "layers": layers_meta,
+            }
+
+    def explorer_layer_maps(
+        self,
+        case_id: str,
+        layer_name: str,
+        *,
+        slice_index: int | None = None,
+        max_channels: int = 16,
+    ) -> dict[str, Any]:
+        """Extract actual per-channel 2D activation maps from ``layer_name`` at ``slice_index``."""
+        with self._lock:
+            if case_id not in self._session.cases:
+                raise InputError(f"Unknown case_id {case_id!r}.")
+            adapter = self.active_adapter
+            if ModelCapability.ACTIVATIONS not in adapter.capabilities():
+                raise CapabilityError(
+                    "activations",
+                    adapter.spec.name,
+                    f"Model {adapter.spec.name!r} does not support layer activation inspection.",
+                )
+            bundle = self._session.cases[case_id]
+            model_in, _geom, _ref, mid_s, _, crop_shape = self._model_input_for_case(
+                bundle, adapter
+            )
+            insp = adapter.inspect(model_in, layers=[layer_name], retain_arrays=True)
+            if not insp.activations or insp.activations[0].array is None:
+                raise InputError(f"Layer {layer_name!r} yielded no retained activation tensor.")
+            act_arr = np.asarray(insp.activations[0].array, dtype=np.float32)
+            diag_report = diagnose_layer_channels(adapter, model_in, layers=[layer_name])
+            ch_diags = diag_report.layers[0].channels if diag_report.layers else ()
+
+            k = mid_s if slice_index is None else slice_index
+            if not (0 <= k < crop_shape[0]):
+                raise InputError(f"slice_index {k} out of bounds [0, {crop_shape[0]}).")
+
+            n_ch = min(int(act_arr.shape[1]), max_channels) if act_arr.ndim >= 2 else 0
+            maps: list[dict[str, Any]] = []
+            for c_idx in range(n_ch):
+                cd = ch_diags[c_idx] if c_idx < len(ch_diags) else None
+                if act_arr.ndim == 5:
+                    sl2d = _downsample_map_2d(act_arr[0, c_idx, min(k, act_arr.shape[2] - 1)])
+                elif act_arr.ndim == 2:
+                    sl2d = [[float(act_arr[0, c_idx])]]
+                else:
+                    sl_1ch: NDArray[np.float64] = np.asarray(act_arr[0, c_idx], dtype=np.float64)
+                    sl2d = [[float(np.mean(sl_1ch))]]
+                sl_mean = float(np.mean(np.asarray(sl2d, dtype=np.float64)))
+                maps.append(
+                    {
+                        "channel_index": c_idx,
+                        "mean": cd.mean if cd else sl_mean,
+                        "std": cd.std if cd else 0.0,
+                        "zero_fraction": cd.zero_fraction if cd else 0.0,
+                        "is_dead": cd.is_dead if cd else False,
+                        "is_saturated": cd.is_saturated if cd else False,
+                        "slice_map": sl2d,
+                    }
+                )
+            return {
+                "case_id": case_id,
+                "layer_name": layer_name,
+                "slice_index": k,
+                "shape": list(act_arr.shape),
+                "global_min": float(np.min(act_arr)),
+                "global_max": float(np.max(act_arr)),
+                "channels": maps,
+            }
+
+    def explorer_ablate_channels(
+        self,
+        case_id: str,
+        *,
+        layer_name: str,
+        channels: Sequence[int],
+        mode: ChannelAblationMode = "zero",
+        slice_index: int | None = None,
+    ) -> dict[str, Any]:
+        """Run live channel ablation via PyTorch forward hook and return prediction delta maps."""
+        with self._lock:
+            if case_id not in self._session.cases:
+                raise InputError(f"Unknown case_id {case_id!r}.")
+            adapter = self.active_adapter
+            if ModelCapability.ACTIVATIONS not in adapter.capabilities():
+                raise CapabilityError(
+                    "activations",
+                    adapter.spec.name,
+                    f"Model {adapter.spec.name!r} does not support channel ablation.",
+                )
+            if not channels:
+                raise InputError("Select at least one channel to ablate.")
+            bundle = self._session.cases[case_id]
+            model_in, _geom, _ref, mid_s, _, crop_shape = self._model_input_for_case(
+                bundle, adapter
+            )
+            k = mid_s if slice_index is None else slice_index
+            if not (0 <= k < crop_shape[0]):
+                raise InputError(f"slice_index {k} out of bounds [0, {crop_shape[0]}).")
+
+            base_bundle = adapter.predict(model_in)
+            base_prob = np.asarray(base_bundle.probabilities["seg"], dtype=np.float32)[0, 1]
+
+            target = TargetSpec(
+                output_name="seg",
+                source="probabilities",
+                class_index=1,
+                reduction="mean",
+            )
+            ch_group = tuple(sorted({int(c) for c in channels}))
+            abl_res = run_channel_ablation(
+                adapter,
+                model_in,
+                layer_name,
+                target,
+                channels=(ch_group,),
+                mode=mode,
+                matched_random_controls=2,
+                seed=42,
+            )
+
+            # Capture the ablated 2D prediction slice using a temporary non-mutating hook.
+            torch = importlib.import_module("torch")
+            submod = dict(cast(Any, adapter).module.named_modules())[layer_name]
+
+            def _hook(_mod: Any, _inp: tuple[Any, ...], out: Any) -> Any:
+                if isinstance(out, torch.Tensor) and out.ndim >= 2:
+                    cloned = out.clone()
+                    if mode == "zero":
+                        cloned[:, list(ch_group)] = 0.0
+                    else:
+                        dims = (0, *range(2, cloned.ndim))
+                        cloned[:, list(ch_group)] = cloned[:, list(ch_group)].mean(
+                            dim=dims, keepdim=True
+                        )
+                    return cloned
+                return out
+
+            handle = submod.register_forward_hook(_hook)
+            try:
+                abl_bundle = adapter.predict(model_in)
+            finally:
+                handle.remove()
+
+            abl_prob = np.asarray(abl_bundle.probabilities["seg"], dtype=np.float32)[0, 1]
+            diff_2d = abl_prob[k] - base_prob[k]
+            entry = abl_res.entries[0]
+            return {
+                "case_id": case_id,
+                "layer_name": layer_name,
+                "channels": list(ch_group),
+                "mode": mode,
+                "slice_index": k,
+                "baseline_scalar": entry.ablated_scalar - entry.target_delta,
+                "intervened_scalar": entry.ablated_scalar,
+                "target_delta": entry.target_delta,
+                "control_delta_mean": entry.control_delta_mean,
+                "delta_vs_control": entry.delta_vs_control,
+                "baseline_prob_slice": _downsample_map_2d(base_prob[k]),
+                "intervened_prob_slice": _downsample_map_2d(abl_prob[k]),
+                "diff_slice": _downsample_map_2d(diff_2d),
+            }
+
+    def explorer_occlude_region(
+        self,
+        case_id: str,
+        *,
+        s: int,
+        r: int,
+        c: int,
+        radius: int = 3,
+        fill_value: float = -1000.0,
+    ) -> dict[str, Any]:
+        """Run a localized 3D spherical input occlusion intervention and return slice deltas."""
+        with self._lock:
+            if case_id not in self._session.cases:
+                raise InputError(f"Unknown case_id {case_id!r}.")
+            if radius < 1 or radius > 24:
+                raise ContractViolationError(f"Occlusion radius must be in [1, 24], got {radius}.")
+            bundle = self._session.cases[case_id]
+            adapter = self.active_adapter
+            model_in, geom, _ref, _, was_cropped, crop_shape = self._model_input_for_case(
+                bundle, adapter
+            )
+            ks = min(crop_shape[0] - 1, max(0, s))
+            kr = min(crop_shape[1] - 1, max(0, r))
+            kc = min(crop_shape[2] - 1, max(0, c))
+            if was_cropped:
+                ks, kr, kc = crop_shape[0] // 2, crop_shape[1] // 2, crop_shape[2] // 2
+
+            zz, yy, xx = np.meshgrid(
+                np.arange(crop_shape[0], dtype=np.float32),
+                np.arange(crop_shape[1], dtype=np.float32),
+                np.arange(crop_shape[2], dtype=np.float32),
+                indexing="ij",
+            )
+            mask = ((zz - ks) ** 2 + (yy - kr) ** 2 + (xx - kc) ** 2) <= float(radius) ** 2
+
+            base_bundle = adapter.predict(model_in)
+            base_arr = np.asarray(
+                base_bundle.probabilities.get("seg")
+                if base_bundle.probabilities
+                else base_bundle.masks.get("seg"),
+                dtype=np.float32,
+            )
+            base_prob = (
+                base_arr[0, 1]
+                if (base_arr.ndim == 5 and base_arr.shape[1] >= 2)
+                else np.squeeze(base_arr)
+            )
+
+            occ_in: SpatialImage | NDArray[np.float32]
+            if isinstance(model_in, np.ndarray):
+                occ_arr_np = np.array(model_in, dtype=np.float32, copy=True)
+                occ_arr_np[:, mask] = float(fill_value)
+                occ_in = occ_arr_np
+                occ_slice_arr = occ_arr_np[0, ks]
+            else:
+                occ_arr = np.asarray(model_in.array, dtype=np.float32).copy()
+                occ_arr[mask] = float(fill_value)
+                occ_in = SpatialImage(
+                    array=occ_arr,
+                    geometry=geom,
+                    intensity_unit=model_in.intensity_unit,
+                )
+                occ_slice_arr = occ_arr[ks]
+
+            occ_bundle = adapter.predict(occ_in)
+            occ_arr_out = np.asarray(
+                occ_bundle.probabilities.get("seg")
+                if occ_bundle.probabilities
+                else occ_bundle.masks.get("seg"),
+                dtype=np.float32,
+            )
+            occ_prob = (
+                occ_arr_out[0, 1]
+                if (occ_arr_out.ndim == 5 and occ_arr_out.shape[1] >= 2)
+                else np.squeeze(occ_arr_out)
+            )
+
+            b_scalar = float(np.mean(base_prob))
+            o_scalar = float(np.mean(occ_prob))
+            return {
+                "case_id": case_id,
+                "center": [ks, kr, kc],
+                "radius": radius,
+                "fill_value": fill_value,
+                "baseline_scalar": b_scalar,
+                "intervened_scalar": o_scalar,
+                "target_delta": o_scalar - b_scalar,
+                "occluded_input_slice": _downsample_map_2d(occ_slice_arr),
+                "baseline_prob_slice": _downsample_map_2d(base_prob[ks]),
+                "intervened_prob_slice": _downsample_map_2d(occ_prob[ks]),
+                "diff_slice": _downsample_map_2d(occ_prob[ks] - base_prob[ks]),
+            }
+
+    def explorer_multimodal_probe(
+        self,
+        case_id: str,
+        *,
+        active_modalities: Mapping[str, bool],
+    ) -> dict[str, Any]:
+        """Toggle multimodal encoder branches live to probe fusion & dual-head response."""
+        with self._lock:
+            if case_id not in self._session.cases:
+                raise InputError(f"Unknown case_id {case_id!r}.")
+            adapter = self.active_adapter
+            if ModelCapability.ACTIVATIONS not in adapter.capabilities() or not hasattr(
+                getattr(adapter, "module", None), "active_branches"
+            ):
+                raise CapabilityError(
+                    "multimodal_branches",
+                    adapter.spec.name,
+                    "Switch to `multimodal_fusion` model in Tab 1 to probe multimodal branches.",
+                )
+            bundle = self._session.cases[case_id]
+            all_on = {
+                k: True for k in ("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history")
+            }
+            full_in, _g, _r, mid_s, _, _ = self._model_input_for_case(
+                bundle, adapter, active_modalities=all_on
+            )
+            full_pred = adapter.predict(full_in)
+            mod = cast(Any, adapter).module
+            full_vec = np.asarray(mod.latest_fusion_vec, dtype=np.float64)
+            full_cls = [float(v) for v in mod.latest_cls_probs]
+            full_prob: NDArray[np.float64] = np.asarray(
+                full_pred.probabilities["seg"], dtype=np.float64
+            )[0, 1]
+
+            sub_in, _, _, _, _, _ = self._model_input_for_case(
+                bundle, adapter, active_modalities=active_modalities
+            )
+            sub_pred = adapter.predict(sub_in)
+            sub_vec = np.asarray(mod.latest_fusion_vec, dtype=np.float64)
+            sub_cls = [float(v) for v in mod.latest_cls_probs]
+            sub_norms = {str(k): float(v) for k, v in mod.latest_branch_norms.items()}
+            sub_prob: NDArray[np.float64] = np.asarray(
+                sub_pred.probabilities["seg"], dtype=np.float64
+            )[0, 1]
+            diff_vol: NDArray[np.float64] = sub_prob - full_prob
+
+            return {
+                "case_id": case_id,
+                "active_branches": dict(mod.active_branches),
+                "branch_norms": sub_norms,
+                "fusion_l2_shift": float(np.linalg.norm(sub_vec - full_vec)),
+                "baseline_recurrence_prob": float(full_cls[1]),
+                "intervened_recurrence_prob": float(sub_cls[1]),
+                "recurrence_prob_delta": float(sub_cls[1] - full_cls[1]),
+                "baseline_mean_seg_prob": float(np.mean(full_prob)),
+                "intervened_mean_seg_prob": float(np.mean(sub_prob)),
+                "seg_prob_delta": float(np.mean(diff_vol)),
+                "slice_index": mid_s,
+                "baseline_prob_slice": _downsample_map_2d(full_prob[mid_s]),
+                "intervened_prob_slice": _downsample_map_2d(sub_prob[mid_s]),
+                "diff_slice": _downsample_map_2d(sub_prob[mid_s] - full_prob[mid_s]),
+            }

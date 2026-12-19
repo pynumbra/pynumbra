@@ -7,6 +7,7 @@ import importlib.util
 import json
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -14,13 +15,37 @@ from typing import Any
 import numpy as np
 import pytest
 
-from pynumbra import StudioSession, build_demo_session, create_studio_server
-from pynumbra.cli.main import main
+from pynumbra import (
+    StudioSession,
+    StudioWorkspace,
+    build_brain_multimodal_session,
+    build_demo_session,
+    create_studio_server,
+)
+from pynumbra.cli.main import _load_dicom_for_studio, _scan_dicom_for_studio, main
 
 
 def _http_get(url: str) -> tuple[int, str, bytes]:
     try:
         with urllib.request.urlopen(url, timeout=5) as resp:
+            return int(resp.status), str(resp.headers.get("Content-Type", "")), resp.read()
+    except urllib.error.HTTPError as err:
+        try:
+            return int(err.code), str(err.headers.get("Content-Type", "")), err.read()
+        finally:
+            err.close()
+
+
+def _http_post(url: str, payload: dict[str, Any]) -> tuple[int, str, bytes]:
+    return _http_post_raw(url, json.dumps(payload).encode("utf-8"))
+
+
+def _http_post_raw(url: str, data: bytes) -> tuple[int, str, bytes]:
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return int(resp.status), str(resp.headers.get("Content-Type", "")), resp.read()
     except urllib.error.HTTPError as err:
         try:
@@ -77,6 +102,14 @@ def test_studio_demo_session_save_and_load_roundtrip(tmp_path: Path) -> None:
     assert vox["voxel_index"] == [4, 10, 10]
     assert vox["coordinate_system"] == "LPS"
     assert set(vox["overlays"]) == {"attribution", "dose", "uncertainty"}
+
+    # overlay_key="none" skips overlay extraction & repeated calls hit _bounds_cache
+    no_ov_1 = reloaded.slice_payload("DEMO_01", plane="axial", index=4, overlay_key="none")
+    no_ov_2 = reloaded.slice_payload("DEMO_01", plane="axial", index=5, overlay_key="none")
+    assert no_ov_1["overlay_key"] is None
+    assert no_ov_1["overlay_map"] is None
+    assert no_ov_1["volume_min"] == no_ov_2["volume_min"]
+    assert no_ov_1["volume_max"] == no_ov_2["volume_max"]
 
 
 def test_studio_http_server_routes_and_error_handling() -> None:
@@ -240,3 +273,468 @@ def test_studio_anisotropic_mpr_aspect_and_ui_schema_parity() -> None:
     html = resources.files("pynumbra.studio").joinpath("_static/index.html").read_text("utf-8")
     for bad_key in ("dvh_error_score_gy", "mean_error_score", "score_delta"):
         assert bad_key not in html
+    for expected_ui_marker in (
+        "1. Workspace & Load",
+        "3. Neural Explorer (Live)",
+        'hCol = "#10b981"',
+        'hCol = "#f43f5e"',
+        "/api/workspace/scan-dicom",
+        "/api/workspace/browse",
+        "btn-browse-dicom",
+        "btn-browse-session",
+        "dir-browser-modal",
+        "viewer-source-banner",
+        "planeInFlight",
+        "sliceCache",
+        "wheelAccum",
+        "scheduleVoxelReadout",
+        "btn-reset-mpr-zoom",
+        "mpr-zoom-in",
+        "mpr-zoom-out",
+        "setPlaneZoom",
+    ):
+        assert expected_ui_marker in html
+    assert demo.cases["DEMO_01"].image.geometry.shape == (20, 64, 64)
+
+
+def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Path) -> None:
+    """StudioWorkspace supports zero-flag DICOM scan/load, presets, 422 errors, and Explorer."""
+    from pynumbra.imaging import SyntheticCTSpec, write_synthetic_ct_series
+
+    ct_dir = tmp_path / "ct_study"
+    write_synthetic_ct_series(ct_dir, spec=SyntheticCTSpec(shape=(6, 16, 16)))
+
+    brain = build_brain_multimodal_session()
+    assert "BRAIN_01" in brain.cases
+    assert brain.cases["BRAIN_01"].image.geometry.shape == (20, 64, 64)
+
+    browse_root = tmp_path / "browse_root"
+    sub_session = browse_root / "saved_sub"
+    sub_session.mkdir(parents=True)
+    (sub_session / "session.json").write_text("{}", encoding="utf-8")
+    (browse_root / "note.txt").write_text("x", encoding="utf-8")
+    (browse_root / ".hidden").mkdir()
+
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+    )
+    server = create_studio_server(ws, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        code, _, raw = _http_get(f"{base}/api/workspace/status")
+        assert code == 200
+        status = json.loads(raw.decode("utf-8"))
+        assert status["preset_key"] == "rt_demo"
+        assert status["can_scan_dicom"] is True
+        has_torch = bool(status["has_torch"])
+
+        # Local directory browser route (default cwd, folder with session.json, file->parent, 400)
+        code, _, raw = _http_get(f"{base}/api/workspace/browse")
+        assert code == 200
+        b_cwd = json.loads(raw.decode("utf-8"))
+        assert Path(b_cwd["current_path"]).is_dir()
+        assert len(b_cwd["bookmarks"]) >= 1
+
+        code, _, raw = _http_get(
+            f"{base}/api/workspace/browse?path={urllib.parse.quote(str(browse_root))}"
+        )
+        assert code == 200
+        b_sub = json.loads(raw.decode("utf-8"))
+        assert b_sub["n_files_here"] == 1
+        assert [e["name"] for e in b_sub["entries"]] == ["saved_sub"]
+        assert b_sub["entries"][0]["has_session_json"] is True
+
+        code, _, raw = _http_get(
+            f"{base}/api/workspace/browse?path={urllib.parse.quote(str(browse_root / 'note.txt'))}"
+        )
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["current_path"] == str(browse_root.resolve())
+
+        code, _, _ = _http_get(
+            f"{base}/api/workspace/browse?path={urllib.parse.quote(str(browse_root / 'missing'))}"
+        )
+        assert code == 400
+
+        # Switch to Brain SRS Recurrence vs. Necrosis preset
+        code, _, raw = _http_post(f"{base}/api/workspace/preset", {"preset": "brain_rn_multimodal"})
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["preset_key"] == "brain_rn_multimodal"
+
+        code, _, raw = _http_get(f"{base}/api/overview")
+        assert code == 200
+        ov_cases = [c["case_id"] for c in json.loads(raw.decode("utf-8"))["cases"]]
+        assert "BRAIN_01" in ov_cases
+
+        # Black-box adapter -> occlusion succeeds (200), layer hooks reject (422)
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/run-model",
+            {"model_key": "hu_threshold_blackbox", "case_id": "BRAIN_01"},
+        )
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["model_key"] == "hu_threshold_blackbox"
+
+        code, _, raw = _http_post(
+            f"{base}/api/explorer/occlude",
+            {"case_id": "BRAIN_01", "s": 3, "r": 16, "c": 16, "radius": 3, "fill_value": -1000.0},
+        )
+        assert code == 200
+        occ_payload = json.loads(raw.decode("utf-8"))
+        assert "diff_slice" in occ_payload
+        assert "baseline_prob_slice" in occ_payload
+
+        code, _, raw = _http_get(f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=enc1&slice=3")
+        assert code == 422
+        assert "does not support" in json.loads(raw.decode("utf-8"))["error"].lower()
+
+        # Scan & load a local CT folder through Tab 1 HTTP endpoints (no CLI flags)
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/scan-dicom",
+            {"path": str(ct_dir), "recursive": False},
+        )
+        assert code == 200
+        scan = json.loads(raw.decode("utf-8"))
+        ct_keys = [s["series_key"] for s in scan["series"] if s["modality"] == "CT"]
+        assert len(ct_keys) == 1
+
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(ct_dir),
+                "ct_series": ct_keys[0],
+                "case_id": "UI_CT_01",
+                "recursive": False,
+            },
+        )
+        assert code == 200
+        loaded_ov = json.loads(raw.decode("utf-8"))
+        assert [c["case_id"] for c in loaded_ov["cases"]] == ["UI_CT_01"]
+
+        # Save & reload Studio session via HTTP POST
+        saved_dir = tmp_path / "ui_saved_session"
+        code, _, raw = _http_post(f"{base}/api/workspace/save-session", {"path": str(saved_dir)})
+        assert code == 200
+        assert (saved_dir / "session.json").is_file()
+
+        code, _, raw = _http_post(f"{base}/api/workspace/load-session", {"path": str(saved_dir)})
+        assert code == 200
+        reloaded_ov = json.loads(raw.decode("utf-8"))
+        assert [c["case_id"] for c in reloaded_ov["cases"]] == ["UI_CT_01"]
+
+        # Error checks: unknown preset (400) and unknown POST route (404)
+        code, _, _ = _http_post(f"{base}/api/workspace/preset", {"preset": "nonexistent"})
+        assert code == 400
+        code, _, _ = _http_post(f"{base}/api/workspace/does-not-exist", {})
+        assert code == 404
+
+        if has_torch:
+            code, _, _ = _http_post(
+                f"{base}/api/workspace/preset", {"preset": "brain_rn_multimodal"}
+            )
+            assert code == 200
+
+            code, _, raw = _http_get(f"{base}/api/explorer/overview?case_id=BRAIN_01")
+            assert code == 200
+            ex_ov = json.loads(raw.decode("utf-8"))
+            assert len(ex_ov["layers"]) >= 3
+
+            code, _, raw = _http_get(
+                f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=fusion_conv&slice=6"
+            )
+            assert code == 200
+            layer_data = json.loads(raw.decode("utf-8"))
+            assert len(layer_data["channels"]) > 0
+
+            code, _, raw = _http_post(
+                f"{base}/api/explorer/ablate-channels",
+                {
+                    "case_id": "BRAIN_01",
+                    "layer_name": "fusion_conv",
+                    "channels": [0],
+                    "mode": "zero",
+                    "slice": 6,
+                },
+            )
+            assert code == 200
+            abl_data = json.loads(raw.decode("utf-8"))
+            assert "delta_vs_control" in abl_data
+            assert "diff_slice" in abl_data
+
+            code, _, raw = _http_post(
+                f"{base}/api/explorer/multimodal-probe",
+                {
+                    "case_id": "BRAIN_01",
+                    "active_modalities": {
+                        "t1c_mri": True,
+                        "flair_mri": True,
+                        "rcbv_perfusion": False,
+                        "clinical_history": True,
+                    },
+                },
+            )
+            assert code == 200
+            mm_data = json.loads(raw.decode("utf-8"))
+            assert mm_data["branch_norms"]["rcbv_perfusion"] == pytest.approx(0.0)
+            assert mm_data["fusion_l2_shift"] > 0.0
+
+            # Occlude multimodal numpy stack, inspect 2D cls_fc layer, then switch back to rt_demo
+            code, _, raw = _http_post(
+                f"{base}/api/explorer/occlude",
+                {
+                    "case_id": "BRAIN_01",
+                    "s": 6,
+                    "r": 16,
+                    "c": 16,
+                    "radius": 2,
+                    "fill_value": 0.0,
+                },
+            )
+            assert code == 200
+            assert "diff_slice" in json.loads(raw.decode("utf-8"))
+
+            code, _, raw = _http_get(
+                f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=t1c_enc&slice=6"
+            )
+            assert code == 200
+            assert len(json.loads(raw.decode("utf-8"))["channels"]) > 0
+            code, _, _ = _http_get(
+                f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=t1c_enc&slice=999"
+            )
+            assert code == 400
+
+            code, _, raw = _http_post(f"{base}/api/workspace/preset", {"preset": "rt_demo"})
+            assert code == 200
+            assert json.loads(raw.decode("utf-8"))["active_model_key"] == "pytorch_3d_cnn"
+
+            code, _, raw = _http_post(
+                f"{base}/api/explorer/ablate-channels",
+                {
+                    "case_id": "DEMO_01",
+                    "layer_name": "stem",
+                    "channels": [0],
+                    "mode": "mean",
+                    "slice": 4,
+                },
+            )
+            assert code == 200
+            assert json.loads(raw.decode("utf-8"))["mode"] == "mean"
+
+            # Single-modality model rejects multimodal branch probing with 422
+            code, _, _ = _http_post(
+                f"{base}/api/explorer/multimodal-probe",
+                {"case_id": "DEMO_01", "active_modalities": {"t1c_mri": True}},
+            )
+            assert code == 422
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_studio_workspace_error_paths_and_crop_handling() -> None:
+    """Validate malformed HTTP bodies, missing DICOM callbacks (422), bounds errors, and crop."""
+    from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
+
+    big_geom = SpatialGeometry(
+        shape=(28, 128, 128),
+        affine=np.diag([2.0, 1.0, 1.0, 1.0]),
+        coordinate_system="LPS",
+    )
+    big_vol = SpatialImage(
+        array=np.zeros((28, 128, 128), dtype=np.float32),
+        geometry=big_geom,
+        intensity_unit="HU",
+    )
+    big_ref = SpatialImage(
+        array=np.ones((28, 128, 128), dtype=np.bool_),
+        geometry=big_geom,
+        intensity_unit="mask",
+    )
+    sess = StudioSession(
+        title="Large CT Crop Session",
+        cases={
+            "BIG_01": StudioCaseBundle(
+                case_id="BIG_01",
+                image=big_vol,
+                reference_mask=big_ref,
+            )
+        },
+    )
+    ws = StudioWorkspace(sess, preset_key="custom")
+    server = create_studio_server(ws, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        # No injected DICOM scanner/loader -> 422 CapabilityError
+        code, _, _ = _http_post(f"{base}/api/workspace/scan-dicom", {"path": "."})
+        assert code == 422
+        code, _, _ = _http_post(f"{base}/api/workspace/load-dicom", {"path": "."})
+        assert code == 422
+
+        # Malformed / non-object JSON bodies -> 400 Bad Request
+        code, _, _ = _http_post_raw(f"{base}/api/workspace/preset", b"{not json")
+        assert code == 400
+        code, _, _ = _http_post_raw(f"{base}/api/workspace/preset", b"[1, 2, 3]")
+        assert code == 400
+
+        # Invalid model key, unknown case, bad occlusion radius -> 400 Bad Request
+        code, _, _ = _http_post(f"{base}/api/workspace/run-model", {"model_key": "nope"})
+        assert code == 400
+        code, _, _ = _http_get(f"{base}/api/explorer/overview?case_id=MISSING")
+        assert code == 400
+        code, _, _ = _http_post(
+            f"{base}/api/explorer/occlude",
+            {"case_id": "BIG_01", "s": 5, "r": 5, "c": 5, "radius": 99},
+        )
+        assert code == 400
+
+        # Auto-crop on > _MAX_LIVE_VOXELS triggers was_cropped=True cleanly
+        code, _, raw = _http_get(f"{base}/api/explorer/overview?case_id=BIG_01")
+        assert code == 200
+        ov = json.loads(raw.decode("utf-8"))
+        assert ov["was_cropped"] is True
+        assert ov["crop_shape"] == [16, 64, 64]
+
+        code, _, raw = _http_post(
+            f"{base}/api/explorer/occlude",
+            {"case_id": "BIG_01", "s": 5, "r": 5, "c": 5, "radius": 3, "fill_value": -1000.0},
+        )
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["center"] == [8, 32, 32]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_studio_loads_mr_study_and_omits_mismatched_for_rtdose(tmp_path: Path) -> None:
+    """Studio loads MR/RTSTRUCT studies cleanly and warns rather than misaligning mismatched FoR."""
+    import pydicom
+    from pydicom.dataset import FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import UID, ImplicitVRLittleEndian, generate_uid
+
+    from pynumbra.cli.main import _assemble_dicom_studio_session
+    from pynumbra.errors import UnsupportedInputError
+    from pynumbra.imaging import SyntheticCTSpec, write_synthetic_ct_series
+
+    ct_tmp = tmp_path / "ct_seed"
+    write_synthetic_ct_series(ct_tmp, spec=SyntheticCTSpec(shape=(4, 16, 16)))
+
+    mr_dir = tmp_path / "mr_rt_study"
+    mr_dir.mkdir()
+    mr_series_uid = generate_uid(None)
+    for_mr = generate_uid(None)
+    sop_uids: list[str] = []
+    slice_z: list[float] = []
+    for idx, src_path in enumerate(sorted(ct_tmp.glob("*.dcm"))):
+        ds = pydicom.dcmread(src_path)
+        ds.Modality = "MR"
+        ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.4"
+        ds.SeriesInstanceUID = mr_series_uid
+        ds.FrameOfReferenceUID = for_mr
+        ds.SOPInstanceUID = generate_uid(None)
+        ds.file_meta.MediaStorageSOPClassUID = UID("1.2.840.10008.5.1.4.1.1.4")
+        ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+        if "RescaleSlope" in ds:
+            del ds.RescaleSlope
+        if "RescaleIntercept" in ds:
+            del ds.RescaleIntercept
+        ds.EchoTime = "12.0"
+        ds.RepetitionTime = "450.0"
+        sop_uids.append(str(ds.SOPInstanceUID))
+        slice_z.append(float(ds.ImagePositionPatient[2]))
+        ds.save_as(mr_dir / f"mr_{idx:02d}.dcm", enforce_file_format=True)
+
+    # Matching-FoR RTSTRUCT with *Skull first and TV second (ROI heuristic prefers TV)
+    rt_ds = pydicom.Dataset()
+    rt_ds.file_meta = FileMetaDataset()
+    rt_ds.file_meta.MediaStorageSOPClassUID = UID("1.2.840.10008.5.1.4.1.1.481.3")
+    rt_ds.file_meta.MediaStorageSOPInstanceUID = generate_uid(None)
+    rt_ds.file_meta.TransferSyntaxUID = ImplicitVRLittleEndian
+    rt_ds.SOPClassUID = rt_ds.file_meta.MediaStorageSOPClassUID
+    rt_ds.SOPInstanceUID = rt_ds.file_meta.MediaStorageSOPInstanceUID
+    rt_ds.Modality = "RTSTRUCT"
+    rt_ds.SeriesInstanceUID = generate_uid(None)
+    rt_ds.StudyInstanceUID = pydicom.dcmread(mr_dir / "mr_00.dcm").StudyInstanceUID
+    rt_ds.ReferencedFrameOfReferenceSequence = Sequence()
+    fref = pydicom.Dataset()
+    fref.FrameOfReferenceUID = for_mr
+    rt_ds.ReferencedFrameOfReferenceSequence.append(fref)
+
+    roi_seq = Sequence()
+    rc_seq = Sequence()
+    for roi_num, name in ((1, "*Skull"), (2, "TV")):
+        r_item = pydicom.Dataset()
+        r_item.ROINumber = roi_num
+        r_item.ROIName = name
+        r_item.ReferencedFrameOfReferenceUID = for_mr
+        roi_seq.append(r_item)
+
+        rc_item = pydicom.Dataset()
+        rc_item.ReferencedROINumber = roi_num
+        c_seq = Sequence()
+        z0 = slice_z[1]
+        contour = pydicom.Dataset()
+        contour.ContourGeometricType = "CLOSED_PLANAR"
+        contour.NumberOfContourPoints = 4
+        contour.ContourData = [4.0, 4.0, z0, 10.0, 4.0, z0, 10.0, 10.0, z0, 4.0, 10.0, z0]
+        c_seq.append(contour)
+        rc_item.ContourSequence = c_seq
+        rc_seq.append(rc_item)
+    rt_ds.StructureSetROISequence = roi_seq
+    rt_ds.ROIContourSequence = rc_seq
+    rt_ds.save_as(mr_dir / "rtstruct.dcm", enforce_file_format=True)
+
+    # Mismatched-FoR RTDOSE -> must be omitted with warning instead of silently misaligning
+    dose_ds = pydicom.Dataset()
+    dose_ds.file_meta = FileMetaDataset()
+    dose_ds.file_meta.MediaStorageSOPClassUID = UID("1.2.840.10008.5.1.4.1.1.481.2")
+    dose_ds.file_meta.MediaStorageSOPInstanceUID = generate_uid(None)
+    dose_ds.file_meta.TransferSyntaxUID = ImplicitVRLittleEndian
+    dose_ds.SOPClassUID = dose_ds.file_meta.MediaStorageSOPClassUID
+    dose_ds.SOPInstanceUID = dose_ds.file_meta.MediaStorageSOPInstanceUID
+    dose_ds.Modality = "RTDOSE"
+    dose_ds.SeriesInstanceUID = generate_uid(None)
+    dose_ds.StudyInstanceUID = rt_ds.StudyInstanceUID
+    dose_ds.FrameOfReferenceUID = generate_uid(None)
+    dose_ds.Rows = 8
+    dose_ds.Columns = 8
+    dose_ds.NumberOfFrames = 2
+    dose_ds.PixelSpacing = [2.0, 2.0]
+    dose_ds.ImagePositionPatient = [0.0, 0.0, 0.0]
+    dose_ds.ImageOrientationPatient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    dose_ds.GridFrameOffsetVector = [0.0, 2.0]
+    dose_ds.BitsAllocated = 16
+    dose_ds.BitsStored = 16
+    dose_ds.HighBit = 15
+    dose_ds.PixelRepresentation = 0
+    dose_ds.SamplesPerPixel = 1
+    dose_ds.PhotometricInterpretation = "MONOCHROME2"
+    dose_ds.DoseUnits = "GY"
+    dose_ds.DoseType = "PHYSICAL"
+    dose_ds.DoseSummationType = "PLAN"
+    dose_ds.DoseGridScaling = 0.01
+    dose_ds.PixelData = np.ones((2, 8, 8), dtype=np.uint16).tobytes()
+    dose_ds.save_as(mr_dir / "rtdose.dcm", enforce_file_format=True)
+
+    sess = _assemble_dicom_studio_session(mr_dir, case_id="VESTIB_MR_01")
+    assert sess.cases["VESTIB_MR_01"].image.intensity_unit == "MR_signal"
+    assert sess.cases["VESTIB_MR_01"].modalities_present["mr"] is True
+    assert sess.cases["VESTIB_MR_01"].modalities_present["rtdose"] is False
+    assert "Omitted RTDOSE" in sess.cases["VESTIB_MR_01"].notes
+    assert any(f.code == "rtdose_frame_of_reference_mismatch" for f in sess.manifests[0].findings)
+
+    # RTSTRUCT-only directory raises UnsupportedInputError cleanly
+    rt_only = tmp_path / "rt_only"
+    rt_only.mkdir()
+    rt_ds.save_as(rt_only / "rtstruct.dcm", enforce_file_format=True)
+    with pytest.raises(UnsupportedInputError, match="CT, MR, or PT"):
+        _assemble_dicom_studio_session(rt_only)

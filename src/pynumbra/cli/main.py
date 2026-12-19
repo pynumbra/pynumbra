@@ -22,13 +22,20 @@ from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.manifest import write_manifest
 from pynumbra.artifacts.run_manifest import build_run_manifest
 from pynumbra.core.dvh import compute_dvh
+from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import GeometryTolerance
 from pynumbra.core.identity import CaseRef
-from pynumbra.errors import InputError, PyNumbraError
+from pynumbra.errors import (
+    InputError,
+    PyNumbraError,
+    SeriesSelectionError,
+    UnsupportedInputError,
+)
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
+from pynumbra.imaging.dicom_series import load_mr_series, load_pet_series
 from pynumbra.imaging.nifti import save_nifti
-from pynumbra.imaging.pipeline import align_rt_case
+from pynumbra.imaging.pipeline import align_rt_volume
 from pynumbra.imaging.rt import load_rtdose, load_rtplan, load_rtstruct
 from pynumbra.imaging.synthetic import SyntheticCTSpec, write_synthetic_ct_series
 from pynumbra.imaging.tcia import (
@@ -40,6 +47,7 @@ from pynumbra.studio import (
     StudioCaseBundle,
     StudioOverlay,
     StudioSession,
+    StudioWorkspace,
     build_demo_session,
     serve_studio,
 )
@@ -614,72 +622,207 @@ def _handle_rt_command(args: argparse.Namespace) -> int:
     return 2
 
 
-def _build_dicom_studio_session(args: argparse.Namespace) -> StudioSession:
-    dicom_dir: Path = args.dicom_dir
-    recursive = bool(args.recursive)
+def _scan_dicom_for_studio(path_str: str, recursive: bool) -> dict[str, Any]:
+    target = Path(path_str).expanduser()
+    discovery = discover_dicom_series(target, recursive=recursive)
+    skipped = dict(Counter(reason for _, reason in discovery.skipped))
+    return {
+        "directory": str(target.resolve()),
+        "series": [
+            {
+                "series_key": s.series_key,
+                "modality": s.modality,
+                "n_instances": s.n_instances,
+                "rows": s.rows,
+                "columns": s.columns,
+                "sop_class_name": s.sop_class_name,
+            }
+            for s in discovery.series
+        ],
+        "skipped": skipped,
+    }
+
+
+def _select_primary_roi_name(roi_names: Sequence[str]) -> str | None:
+    if not roi_names:
+        return None
+    priority_tokens = ("tv", "gtv", "ctv", "ptv", "tumor", "lesion", "target")
+    for token in priority_tokens:
+        for name in roi_names:
+            low = name.strip().lower()
+            if low == token or low.startswith(f"{token}_") or low.endswith(f"_{token}"):
+                return name
+    ignored_prefixes = ("*", "external", "body", "skin", "skull", "couch")
+    for name in roi_names:
+        low = name.strip().lower()
+        if not low.startswith(ignored_prefixes):
+            return name
+    return roi_names[0]
+
+
+def _assemble_dicom_studio_session(
+    dicom_dir: Path,
+    *,
+    ct_series: str | None = None,
+    rtstruct_series: str | None = None,
+    rtdose_series: str | None = None,
+    case_id: str = "DICOM_CASE_01",
+    recursive: bool = False,
+) -> StudioSession:
     discovery = discover_dicom_series(dicom_dir, recursive=recursive)
-    ct = load_ct_series(dicom_dir, series=args.series, recursive=recursive)
+    supported_modalities = ("CT", "MR", "PT")
+    if ct_series is not None:
+        selected = discovery.find(ct_series)
+        primary_mod = selected.modality
+    else:
+        primary_mod = next(
+            (
+                mod
+                for mod in supported_modalities
+                if any(s.modality == mod for s in discovery.series)
+            ),
+            "",
+        )
+        if not primary_mod:
+            found_mods = sorted({s.modality for s in discovery.series})
+            raise UnsupportedInputError(
+                "No conventional CT, MR, or PT Image Storage series found in directory "
+                f"(discovered modalities: {found_mods})."
+            )
+        matching = [s for s in discovery.series if s.modality == primary_mod]
+        if len(matching) > 1:
+            keys = ", ".join(s.series_key for s in matching)
+            raise SeriesSelectionError(
+                f"Multiple {primary_mod} series found ({len(matching)}); select one of: {keys}."
+            )
+        selected = matching[0]
+
+    if primary_mod == "CT":
+        primary_vol = load_ct_series(dicom_dir, series=selected.series_key, recursive=recursive)
+    elif primary_mod == "MR":
+        primary_vol = load_mr_series(dicom_dir, series=selected.series_key, recursive=recursive)
+    elif primary_mod == "PT":
+        primary_vol = load_pet_series(dicom_dir, series=selected.series_key, recursive=recursive)
+    else:
+        raise UnsupportedInputError(
+            f"Unsupported primary imaging modality {primary_mod!r}; choose CT, MR, or PT."
+        )
 
     rtstruct = None
     rtdose = None
     for s in discovery.series:
-        if rtstruct is None and s.modality == "RTSTRUCT" and s.files:
-            rtstruct = load_rtstruct(s.files[0])
-        elif rtdose is None and s.modality == "RTDOSE" and s.files:
-            rtdose = load_rtdose(s.files[0])
+        if s.modality == "RTSTRUCT" and s.files:
+            if rtstruct_series is not None:
+                if s.series_key == rtstruct_series:
+                    rtstruct = load_rtstruct(s.files[0])
+            elif rtstruct is None:
+                rtstruct = load_rtstruct(s.files[0])
+        elif s.modality == "RTDOSE" and s.files:
+            if rtdose_series is not None:
+                if s.series_key == rtdose_series:
+                    rtdose = load_rtdose(s.files[0])
+            elif rtdose is None:
+                rtdose = load_rtdose(s.files[0])
 
-    case_ref = CaseRef(case_id=args.case_id, timepoint="tp0")
+    extra_findings: list[Finding] = []
+    ref_for = primary_vol.image.geometry.frame_of_reference_uid
+    if (
+        rtstruct is not None
+        and ref_for is not None
+        and rtstruct.frame_of_reference_uid is not None
+        and rtstruct.frame_of_reference_uid != ref_for
+    ):
+        extra_findings.append(
+            Finding(
+                code="rtstruct_frame_of_reference_mismatch",
+                severity="warning",
+                message=(
+                    "Omitted RTSTRUCT because its FrameOfReferenceUID differs from the "
+                    f"{primary_mod} volume (registration required)."
+                ),
+            )
+        )
+        rtstruct = None
+
+    if (
+        rtdose is not None
+        and ref_for is not None
+        and rtdose.image.geometry.frame_of_reference_uid is not None
+        and rtdose.image.geometry.frame_of_reference_uid != ref_for
+    ):
+        extra_findings.append(
+            Finding(
+                code="rtdose_frame_of_reference_mismatch",
+                severity="warning",
+                message=(
+                    "Omitted RTDOSE because its FrameOfReferenceUID differs from the "
+                    f"{primary_mod} volume (registration required)."
+                ),
+            )
+        )
+        rtdose = None
+
+    case_ref = CaseRef(case_id=case_id, timepoint="tp0")
     overlays: dict[str, StudioOverlay] = {}
     dvh_curves: dict[str, Any] = {}
     ref_mask = None
-    manifest = build_case_manifest(ct, case=case_ref)
-
+    aligned = align_rt_volume(primary_vol, modality=primary_mod, rtstruct=rtstruct, rtdose=rtdose)
     if rtstruct is not None or rtdose is not None:
-        aligned = align_rt_case(ct, rtstruct=rtstruct, rtdose=rtdose)
         dvh_curves = dict(aligned.dvhs)
-        if aligned.masks:
-            first_roi = sorted(aligned.masks)[0]
-            ref_mask = aligned.masks[first_roi]
+        primary_roi = _select_primary_roi_name(sorted(aligned.masks))
+        if primary_roi is not None:
+            ref_mask = aligned.masks[primary_roi]
         if aligned.dose is not None:
             overlays["dose"] = StudioOverlay(
                 label="Aligned RTDOSE (Gy)",
                 image=aligned.dose,
                 kind="dose",
                 colormap="turbo",
-                baseline_description="Resampled RTDOSE aligned to planning CT grid",
+                baseline_description=f"Resampled RTDOSE aligned to planning {primary_mod} grid",
             )
-        manifest = aligned.build_manifest(case=case_ref)
+    manifest = (
+        build_case_manifest(primary_vol, case=case_ref)
+        if isinstance(primary_vol, CTSeries) and rtstruct is None and rtdose is None
+        else aligned.build_manifest(case=case_ref)
+    )
 
-    geom = ct.image.geometry
+    geom = primary_vol.image.geometry
+    note_parts = [f"{primary_mod} {geom.orientation_codes} ({geom.coordinate_system})"]
+    if aligned.masks:
+        note_parts.append(f"ROIs: {', '.join(sorted(aligned.masks))}")
+    for fnd in extra_findings:
+        note_parts.append(fnd.message)
+
     bundle = StudioCaseBundle(
         case_id=case_ref.case_id,
-        image=ct.image,
+        image=primary_vol.image,
         reference_mask=ref_mask,
         overlay_map=overlays["dose"].image if "dose" in overlays else None,
         overlay_label=overlays["dose"].label if "dose" in overlays else "",
         subgroup="dicom_import",
         metrics={
             "n_slices": float(geom.shape[0]),
-            "n_rois": float(len(dvh_curves)),
+            "n_rois": float(len(aligned.masks)),
         },
         overlays=overlays,
         modalities_present={
-            "ct": True,
+            primary_mod.lower(): True,
             "rtstruct": rtstruct is not None,
             "rtdose": rtdose is not None,
         },
         timepoint="tp0",
-        notes=f"Orientation {geom.orientation_codes} ({geom.coordinate_system})",
+        notes=" | ".join(note_parts),
     )
     run_m = build_run_manifest(
         run_id=f"studio_{case_ref.case_id}",
         workflow="studio.dicom_inspect",
         status="completed",
-        input_digests={"ct_source_files_sha256": ct.source_files_sha256},
-        outputs={"shape": list(geom.shape), "n_dvhs": len(dvh_curves)},
+        input_digests={"source_files_sha256": primary_vol.source_files_sha256},
+        outputs={"modality": primary_mod, "shape": list(geom.shape), "n_dvhs": len(dvh_curves)},
+        findings=tuple(extra_findings),
     )
     return StudioSession(
-        title=f"PyNumbra Studio — {case_ref.case_id}",
+        title=f"PyNumbra Studio — {case_ref.case_id} ({primary_mod})",
         cases={case_ref.case_id: bundle},
         dvh_curves=dvh_curves,
         manifests=(run_m,),
@@ -687,19 +830,55 @@ def _build_dicom_studio_session(args: argparse.Namespace) -> StudioSession:
     )
 
 
+def _load_dicom_for_studio(
+    path_str: str,
+    ct_series: str | None,
+    rtstruct_series: str | None,
+    rtdose_series: str | None,
+    case_id: str,
+    recursive: bool,
+) -> StudioSession:
+    return _assemble_dicom_studio_session(
+        Path(path_str).expanduser(),
+        ct_series=ct_series,
+        rtstruct_series=rtstruct_series,
+        rtdose_series=rtdose_series,
+        case_id=case_id,
+        recursive=recursive,
+    )
+
+
+def _build_dicom_studio_session(args: argparse.Namespace) -> StudioSession:
+    return _assemble_dicom_studio_session(
+        args.dicom_dir,
+        ct_series=args.series,
+        case_id=args.case_id,
+        recursive=bool(args.recursive),
+    )
+
+
 def _handle_studio(args: argparse.Namespace) -> int:
     if args.dicom_dir is not None:
         session = _build_dicom_studio_session(args)
+        preset_key = "dicom_study"
     elif args.session is not None:
         session = StudioSession.load(args.session)
+        preset_key = "saved_session"
     else:
         session = build_demo_session()
+        preset_key = "rt_demo"
     if args.export_demo is not None:
         out_dir = session.save(args.export_demo)
         print(f"Exported PyNumbra Studio session to {out_dir}")
         return 0
-    serve_studio(
+    workspace = StudioWorkspace(
         session,
+        preset_key=preset_key,
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+    )
+    serve_studio(
+        workspace,
         host=args.host,
         port=args.port,
         open_browser=bool(args.open_browser),

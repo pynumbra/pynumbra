@@ -56,9 +56,24 @@ from pynumbra.core.longitudinal import (
     compute_displacement_jacobian,
     evaluate_registration_qc,
 )
-from pynumbra.core.resampling import resample_image
+from pynumbra.core.nomenclature import (
+    TG263AuditEntry,
+    TG263AuditResult,
+    audit_tg263_names,
+    map_roi_names,
+)
+from pynumbra.core.radiobiology import (
+    ConstraintEvaluation,
+    DoseConstraint,
+    accumulate_eqd2_doses,
+    compute_bed,
+    compute_eqd2,
+    evaluate_dose_constraints,
+)
+from pynumbra.core.radiomics import RadiomicsResult, extract_radiomics_features
+from pynumbra.core.resampling import resample_image, warp_image_dvf
 from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
-from pynumbra.core.tabular import FeatureTable, MultimodalCase
+from pynumbra.core.tabular import CombatParameters, FeatureTable, MultimodalCase
 from pynumbra.core.text import (
     ClaimValue,
     ClinicalDocument,
@@ -71,10 +86,14 @@ from pynumbra.evaluation import (
     CaseMetricRecord,
     ClassificationMetrics,
     CohortResult,
+    CompetingRisksResult,
+    DecisionCurveResult,
     DoseEvaluationResult,
     ExternalValidationReport,
     ExtractionAuditResult,
     FieldAuditMetrics,
+    GammaResult,
+    InterRaterResult,
     LongitudinalChangeReport,
     MetricSummary,
     ROIChangeSummary,
@@ -85,7 +104,11 @@ from pynumbra.evaluation import (
     aggregate_cohort_metrics,
     build_dose_difference_map,
     build_error_map,
+    compute_gamma_index,
+    compute_inter_rater_agreement,
+    decision_curve_analysis,
     evaluate_classification,
+    evaluate_competing_risks,
     evaluate_dose_prediction,
     evaluate_external_validation,
     evaluate_longitudinal_change,
@@ -94,9 +117,27 @@ from pynumbra.evaluation import (
     evaluate_survival,
 )
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
+from pynumbra.imaging.datasets import (
+    CBioportalCohort,
+    OpenKBPCase,
+    load_cbioportal_study_json,
+    load_openkbp_case_csv,
+)
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
+from pynumbra.imaging.dicom_series import (
+    DicomVolumeSeries,
+    load_cbct_series,
+    load_mr_series,
+    load_pet_series,
+)
 from pynumbra.imaging.nifti import load_nifti, save_nifti
-from pynumbra.imaging.pipeline import AlignedRTCase, align_rt_case, export_for_slicer
+from pynumbra.imaging.pipeline import (
+    AlignedRTCase,
+    AlignedRTVolume,
+    align_rt_case,
+    align_rt_volume,
+    export_for_slicer,
+)
 from pynumbra.imaging.rt import (
     RTDose,
     RTPlan,
@@ -105,6 +146,7 @@ from pynumbra.imaging.rt import (
     load_rtplan,
     load_rtstruct,
 )
+from pynumbra.imaging.seg import DicomSegment, DicomSegmentation, load_dicom_seg
 from pynumbra.imaging.tcia import TciaDownloadResult, download_tcia_manifest
 from pynumbra.models import (
     ActivationSummary,
@@ -129,10 +171,13 @@ from pynumbra.studio import (
     StudioCaseBundle,
     StudioOverlay,
     StudioSession,
+    StudioWorkspace,
+    build_brain_multimodal_session,
     build_demo_session,
     create_studio_server,
     serve_studio,
 )
+from pynumbra.viz import plot_decision_curve, plot_dvh_curves, plot_orthogonal_slices
 
 __version__ = package_version("pynumbra")
 
@@ -140,9 +185,11 @@ __all__ = [
     "ActivationSummary",
     "AffineTransform",
     "AlignedRTCase",
+    "AlignedRTVolume",
     "AnalysisPlugin",
     "AnalysisRequest",
     "AnalysisResult",
+    "CBioportalCohort",
     "CKAResult",
     "CTSeries",
     "CalibrationResult",
@@ -159,7 +206,15 @@ __all__ = [
     "ClassificationMetrics",
     "ClinicalDocument",
     "CohortResult",
+    "CombatParameters",
+    "CompetingRisksResult",
+    "ConstraintEvaluation",
     "DVHResult",
+    "DecisionCurveResult",
+    "DicomSegment",
+    "DicomSegmentation",
+    "DicomVolumeSeries",
+    "DoseConstraint",
     "DoseEvaluationResult",
     "EnsembleUncertainty",
     "EvidenceSpan",
@@ -173,12 +228,14 @@ __all__ = [
     "FailureDiscoveryResult",
     "FeatureTable",
     "FieldAuditMetrics",
+    "GammaResult",
     "GeometryTolerance",
     "GradientResult",
     "GraphEdge",
     "GraphNode",
     "InspectionResult",
     "IntegratedGradientsPlugin",
+    "InterRaterResult",
     "LayerChannelDiagnostics",
     "LongitudinalChangeReport",
     "LongitudinalSeries",
@@ -192,6 +249,7 @@ __all__ = [
     "MonaiSlidingWindowAdapter",
     "MultimodalCase",
     "OcclusionInterventionPlugin",
+    "OpenKBPCase",
     "PredictionBundle",
     "PyTorchModelAdapter",
     "ROIChangeSummary",
@@ -199,6 +257,7 @@ __all__ = [
     "RTDose",
     "RTPlan",
     "RTStruct",
+    "RadiomicsResult",
     "ReferencePCA",
     "RegistrationQCResult",
     "RiskCoverageResult",
@@ -212,14 +271,21 @@ __all__ = [
     "StudioCaseBundle",
     "StudioOverlay",
     "StudioSession",
+    "StudioWorkspace",
     "SurvivalMetrics",
+    "TG263AuditEntry",
+    "TG263AuditResult",
     "TargetSpec",
     "TciaDownloadResult",
     "TimepointRecord",
     "__version__",
+    "accumulate_eqd2_doses",
     "adjusted_rand_index",
     "aggregate_cohort_metrics",
     "align_rt_case",
+    "align_rt_volume",
+    "audit_tg263_names",
+    "build_brain_multimodal_session",
     "build_case_manifest",
     "build_demo_session",
     "build_dose_difference_map",
@@ -227,9 +293,14 @@ __all__ = [
     "build_run_manifest",
     "calibration_metrics",
     "compare_model_adapters",
+    "compute_bed",
     "compute_displacement_jacobian",
     "compute_dvh",
+    "compute_eqd2",
+    "compute_gamma_index",
+    "compute_inter_rater_agreement",
     "create_studio_server",
+    "decision_curve_analysis",
     "diagnose_layer_channels",
     "discover_dicom_series",
     "discover_failure_modes",
@@ -237,6 +308,8 @@ __all__ = [
     "ensemble_uncertainty",
     "errors",
     "evaluate_classification",
+    "evaluate_competing_risks",
+    "evaluate_dose_constraints",
     "evaluate_dose_prediction",
     "evaluate_external_validation",
     "evaluate_longitudinal_change",
@@ -245,15 +318,26 @@ __all__ = [
     "evaluate_structured_extraction",
     "evaluate_survival",
     "export_for_slicer",
+    "extract_radiomics_features",
     "fit_reference_pca",
     "group_split_cases",
     "integrated_gradients",
     "linear_cka",
+    "load_cbct_series",
+    "load_cbioportal_study_json",
     "load_ct_series",
+    "load_dicom_seg",
+    "load_mr_series",
     "load_nifti",
+    "load_openkbp_case_csv",
+    "load_pet_series",
     "load_rtdose",
     "load_rtplan",
     "load_rtstruct",
+    "map_roi_names",
+    "plot_decision_curve",
+    "plot_dvh_curves",
+    "plot_orthogonal_slices",
     "predictive_entropy",
     "rbf_cka",
     "resample_image",
@@ -264,6 +348,7 @@ __all__ = [
     "save_nifti",
     "serve_studio",
     "trace_executed_graph",
+    "warp_image_dvf",
     "write_manifest",
     "write_run_manifest",
 ]

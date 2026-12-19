@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Lightweight stdlib HTTP server exposing read-only PyNumbra Studio JSON and UI routes."""
+"""Lightweight stdlib HTTP server exposing PyNumbra Studio workspace and explorer routes."""
 
 from __future__ import annotations
 
@@ -11,14 +11,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any, cast
 
+from pynumbra.analysis.channels import ChannelAblationMode
 from pynumbra.artifacts.environment import package_version
-from pynumbra.errors import PyNumbraError
+from pynumbra.errors import CapabilityError, InputError, PyNumbraError
 from pynumbra.studio.session import PlaneName, StudioSession
+from pynumbra.studio.workspace import StudioWorkspace
 
 __all__ = [
     "create_studio_server",
     "serve_studio",
 ]
+
+_MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
 def _load_static_html() -> bytes:
@@ -27,20 +31,28 @@ def _load_static_html() -> bytes:
 
 
 def create_studio_server(
-    session: StudioSession,
+    target: StudioSession | StudioWorkspace,
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
 ) -> ThreadingHTTPServer:
-    """Create a read-only ``ThreadingHTTPServer`` bound to ``host:port`` for ``session``."""
+    """Create a ``ThreadingHTTPServer`` bound to ``host:port`` for ``target``."""
+    workspace = target if isinstance(target, StudioWorkspace) else StudioWorkspace(target)
     html_bytes = _load_static_html()
 
     class _StudioHandler(BaseHTTPRequestHandler):
+        disable_nagle_algorithm = True
+
         def log_message(self, format: str, *args: object) -> None:
             return
 
         def _send_json(self, status: int, payload: Any, *, filename: str | None = None) -> None:
-            body = json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")
+            body = json.dumps(
+                payload,
+                sort_keys=True,
+                ensure_ascii=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             if filename is not None:
@@ -57,10 +69,30 @@ def create_studio_server(
             self.end_headers()
             self.wfile.write(body)
 
+        def _read_json_body(self) -> dict[str, Any]:
+            raw_len = self.headers.get("Content-Length", "0")
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise InputError(f"Invalid Content-Length header {raw_len!r}.") from exc
+            if length < 0 or length > _MAX_BODY_BYTES:
+                raise InputError(f"Request payload length {length} exceeds limit.")
+            if length == 0:
+                return {}
+            raw = self.rfile.read(length)
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise InputError(f"Malformed JSON request body: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise InputError("JSON request body must be an object.")
+            return cast(dict[str, Any], parsed)
+
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             qs = urllib.parse.parse_qs(parsed.query)
+            session = workspace.session
 
             if path in {"/", "/index.html"}:
                 self._send_html(html_bytes)
@@ -74,6 +106,19 @@ def create_studio_server(
                         "n_cases": len(session.cases),
                     },
                 )
+                return
+            if path == "/api/workspace/status":
+                self._send_json(HTTPStatus.OK, workspace.status_dict())
+                return
+            if path == "/api/workspace/browse":
+                try:
+                    browse_path = qs.get("path", [None])[0]
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.browse_local_directory(browse_path),
+                    )
+                except (PyNumbraError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             if path == "/api/overview":
                 self._send_json(HTTPStatus.OK, session.overview_dict())
@@ -111,6 +156,30 @@ def create_studio_server(
                     session.full_export_dict(),
                     filename="pynumbra-studio-session.json",
                 )
+                return
+            if path == "/api/explorer/overview":
+                try:
+                    cid = qs.get("case_id", [None])[0]
+                    self._send_json(HTTPStatus.OK, workspace.explorer_overview(case_id=cid))
+                except CapabilityError as exc:
+                    self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
+                except PyNumbraError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            if path == "/api/explorer/layer":
+                try:
+                    cid = qs.get("case_id", [sorted(session.cases)[0]])[0]
+                    layer = qs.get("layer", [""])[0]
+                    sl_raw = qs.get("slice", [None])[0]
+                    sl_idx = int(sl_raw) if sl_raw is not None else None
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.explorer_layer_maps(cid, layer, slice_index=sl_idx),
+                    )
+                except CapabilityError as exc:
+                    self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
+                except (ValueError, PyNumbraError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
             parts = [urllib.parse.unquote(seg) for seg in path.strip("/").split("/") if seg]
@@ -171,18 +240,119 @@ def create_studio_server(
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
+        def do_POST(self) -> None:
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                body = self._read_json_body()
+                if path == "/api/workspace/preset":
+                    preset = str(body.get("preset", ""))
+                    self._send_json(HTTPStatus.OK, workspace.switch_preset(preset))
+                    return
+                if path == "/api/workspace/scan-dicom":
+                    folder = str(body.get("path", ""))
+                    rec = bool(body.get("recursive", True))
+                    self._send_json(
+                        HTTPStatus.OK, workspace.scan_dicom_directory(folder, recursive=rec)
+                    )
+                    return
+                if path == "/api/workspace/load-dicom":
+                    folder = str(body.get("path", ""))
+                    ct_s = cast(str | None, body.get("ct_series"))
+                    rt_s = cast(str | None, body.get("rtstruct_series"))
+                    dose_s = cast(str | None, body.get("rtdose_series"))
+                    cid = str(body.get("case_id", "DICOM_CASE_01"))
+                    rec = bool(body.get("recursive", True))
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.load_dicom_directory(
+                            folder,
+                            ct_series=ct_s,
+                            rtstruct_series=rt_s,
+                            rtdose_series=dose_s,
+                            case_id=cid,
+                            recursive=rec,
+                        ),
+                    )
+                    return
+                if path == "/api/workspace/load-session":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.load_session_directory(str(body.get("path", ""))),
+                    )
+                    return
+                if path == "/api/workspace/save-session":
+                    saved = workspace.save_session_directory(str(body.get("path", "")))
+                    self._send_json(HTTPStatus.OK, {"saved_path": saved})
+                    return
+                if path == "/api/workspace/run-model":
+                    model_key = str(body.get("model_key", ""))
+                    cid = cast(str | None, body.get("case_id"))
+                    self._send_json(
+                        HTTPStatus.OK, workspace.run_model_on_case(model_key, case_id=cid)
+                    )
+                    return
+                if path == "/api/explorer/ablate-channels":
+                    cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
+                    layer = str(body.get("layer_name", ""))
+                    ch_raw = body.get("channels", [])
+                    channels = [int(x) for x in cast(list[Any], ch_raw)]
+                    mode = cast(ChannelAblationMode, str(body.get("mode", "zero")))
+                    sl_raw = body.get("slice")
+                    sl_idx = int(sl_raw) if sl_raw is not None else None
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.explorer_ablate_channels(
+                            cid,
+                            layer_name=layer,
+                            channels=channels,
+                            mode=mode,
+                            slice_index=sl_idx,
+                        ),
+                    )
+                    return
+                if path == "/api/explorer/occlude":
+                    cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.explorer_occlude_region(
+                            cid,
+                            s=int(body.get("s", 0)),
+                            r=int(body.get("r", 0)),
+                            c=int(body.get("c", 0)),
+                            radius=int(body.get("radius", 3)),
+                            fill_value=float(body.get("fill_value", -1000.0)),
+                        ),
+                    )
+                    return
+                if path == "/api/explorer/multimodal-probe":
+                    cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
+                    mods = cast(dict[str, Any], body.get("active_modalities", {}))
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.explorer_multimodal_probe(
+                            cid,
+                            active_modalities={str(k): bool(v) for k, v in mods.items()},
+                        ),
+                    )
+                    return
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown POST route: {path}"})
+            except CapabilityError as exc:
+                self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
+            except (ValueError, TypeError, KeyError, FileNotFoundError, PyNumbraError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
     return ThreadingHTTPServer((host, port), _StudioHandler)
 
 
 def serve_studio(
-    session: StudioSession,
+    target: StudioSession | StudioWorkspace,
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
     open_browser: bool = False,
 ) -> None:
-    """Serve ``session`` interactively until interrupted."""
-    server = create_studio_server(session, host=host, port=port)
+    """Serve ``target`` interactively until interrupted."""
+    server = create_studio_server(target, host=host, port=port)
     bound_port = int(server.server_address[1])
     url = f"http://{host}:{bound_port}/"
     print(f"PyNumbra Studio running at {url} (research use only; Ctrl+C to stop)")
