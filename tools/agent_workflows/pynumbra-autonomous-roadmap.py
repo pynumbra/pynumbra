@@ -38,6 +38,14 @@ RUBRIC_DIMENSIONS: tuple[str, ...] = (
     "gui_usability_and_responsiveness",
 )
 
+DESIGN_RUBRIC_DIMENSIONS: tuple[str, ...] = (
+    "visual_hierarchy_and_clarity",
+    "layout_and_responsiveness",
+    "interaction_flow_and_affordances",
+    "accessibility_and_contrast",
+    "aesthetic_polish_and_consistency",
+)
+
 
 def _load_engine(workspaces: tuple[str, ...]) -> Any:
     """Load ``_pynumbra_engine.py`` from the primary workspace without sys.path edits."""
@@ -123,9 +131,34 @@ Rules:
    - Tab 7 (Checkpoints & Provenance): check checkpoint comparison and
      manifest JSON readability.
 3. Watch closely for JS console errors, failed network requests (HTTP >= 400),
-   layout clipping/overflow, blank or confusing empty states, misleading labels,
-   and slow/unresponsive controls.
+   layout clipping/overflow, typography/contrast problems, awkward spacing or
+   alignment, weak button/control affordances, blank or confusing empty states,
+   misleading labels, and slow/unresponsive controls.
 4. Capture and report what you actually saw, returning exact JSON via `finish`.
+"""
+
+DESIGN_CRITIC_STANDING_PROMPT = """\
+You are `pynumbra-design-critic`, an independent, read-only Design & Human-Computer
+Interaction (HCI) critic for PyNumbra Studio.
+
+Your job is strictly visual design, layout, usability, and interaction quality
+(the companion `pynumbra-critic` covers scientific correctness and domain utility):
+1. Evaluate PyNumbra Studio across five HCI dimensions (integers 1-5):
+   - `visual_hierarchy_and_clarity` (scannability, typography scale, KPI grouping, noise reduction)
+   - `layout_and_responsiveness` (zero clipping/overflow, balanced grids, 1280px-1440px laptop fit)
+   - `interaction_flow_and_affordances` (clear CTAs, discoverable controls, feedback/loading states)
+   - `accessibility_and_contrast` (dark/light contrast, color-blind-safe coding, focus cues)
+   - `aesthetic_polish_and_consistency` (spacing rhythm, borders, badges, chart styling across tabs)
+2. Remain 100% read-only: NEVER create, edit, format, delete, stage, commit,
+   push, or merge any repository files or Git refs. Never install packages,
+   access external networks, or call `ask_question`.
+3. Ground every finding in actual observed evidence: screenshots opened with
+   `read_file`, browser walkthrough observations, and `src/pynumbra/studio/_static/index.html`.
+   Never fabricate visuals or claim checks you did not run.
+4. Use stable finding IDs (`UI-001`, `UI-002`, ...) across cycles when issues
+   remain open, severities `U0`-`U3`, concrete file/selector surfaces, and
+   exact measurable acceptance criteria.
+5. Conclude by calling `finish` with the exact required JSON schema.
 """
 
 CRITIC_STANDING_PROMPT = """\
@@ -309,6 +342,67 @@ CRITIC_REPORT_SCHEMA: dict[str, Any] = {
         "findings",
         "resolved_critic_finding_ids",
         "top_recommended_milestone_themes",
+        "limitations",
+    ],
+}
+
+DESIGN_CRITIC_REPORT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "stage_label": {"type": "string"},
+        "reviewed_commit_sha": {"type": "string"},
+        "executive_assessment": {"type": "string"},
+        "design_rubric_scores": {
+            "type": "object",
+            "properties": {
+                "visual_hierarchy_and_clarity": {"type": "integer"},
+                "layout_and_responsiveness": {"type": "integer"},
+                "interaction_flow_and_affordances": {"type": "integer"},
+                "accessibility_and_contrast": {"type": "integer"},
+                "aesthetic_polish_and_consistency": {"type": "integer"},
+            },
+            "required": list(DESIGN_RUBRIC_DIMENSIONS),
+        },
+        "design_average_score": {"type": "number"},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "severity": {"type": "string", "enum": ["U0", "U1", "U2", "U3"]},
+                    "dimension": {"type": "string", "enum": list(DESIGN_RUBRIC_DIMENSIONS)},
+                    "title": {"type": "string"},
+                    "surface": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "user_impact": {"type": "string"},
+                    "recommended_improvement": {"type": "string"},
+                    "measurable_acceptance_criterion": {"type": "string"},
+                },
+                "required": [
+                    "id",
+                    "severity",
+                    "dimension",
+                    "title",
+                    "surface",
+                    "evidence",
+                    "user_impact",
+                    "recommended_improvement",
+                    "measurable_acceptance_criterion",
+                ],
+            },
+        },
+        "resolved_design_finding_ids": {"type": "array", "items": {"type": "string"}},
+        "limitations": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "stage_label",
+        "reviewed_commit_sha",
+        "executive_assessment",
+        "design_rubric_scores",
+        "design_average_score",
+        "findings",
+        "resolved_design_finding_ids",
         "limitations",
     ],
 }
@@ -542,8 +636,9 @@ def _summarize_critic_record(
     report: dict[str, Any],
     report_path: Path,
     prev_record: dict[str, Any] | None,
+    design_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a compact ledger entry summarizing a critic report and score delta."""
+    """Build a compact ledger entry summarizing domain and design/HCI critic reports."""
     avg = _compute_average_score(report)
     prev_avg = float(prev_record["overall_average_score"]) if prev_record else None
     delta_avg = round(avg - prev_avg, 3) if prev_avg is not None else None
@@ -554,6 +649,27 @@ def _summarize_critic_record(
         else None
     )
     curr_u01 = counts["U0"] + counts["U1"]
+    design_scores = design_report.get("design_rubric_scores", {}) if design_report else {}
+    design_vals = [float(design_scores[d]) for d in DESIGN_RUBRIC_DIMENSIONS if d in design_scores]
+    design_avg = round(sum(design_vals) / len(design_vals), 3) if design_vals else None
+    design_counts = _count_critic_severities(design_report) if design_report else None
+    design_open = (
+        [
+            {
+                "id": f.get("id"),
+                "severity": f.get("severity"),
+                "dimension": f.get("dimension"),
+                "title": f.get("title"),
+                "surface": f.get("surface"),
+                "recommended_improvement": f.get("recommended_improvement"),
+                "measurable_acceptance_criterion": f.get("measurable_acceptance_criterion"),
+            }
+            for f in design_report.get("findings", [])
+            if f.get("severity") in {"U0", "U1", "U2"}
+        ]
+        if design_report
+        else []
+    )
     return {
         "stage_label": stage_label,
         "reviewed_commit_sha": report.get("reviewed_commit_sha", ""),
@@ -576,6 +692,16 @@ def _summarize_critic_record(
             if f.get("severity") in {"U0", "U1", "U2"}
         ],
         "resolved_critic_finding_ids": report.get("resolved_critic_finding_ids", []),
+        "design_rubric_scores": design_scores,
+        "design_average_score": design_avg,
+        "design_severity_counts": design_counts,
+        "design_open_findings": design_open,
+        "resolved_design_finding_ids": (
+            design_report.get("resolved_design_finding_ids", []) if design_report else []
+        ),
+        "design_executive_assessment": (
+            design_report.get("executive_assessment", "") if design_report else ""
+        ),
         "top_recommended_milestone_themes": report.get("top_recommended_milestone_themes", []),
         "executive_assessment": report.get("executive_assessment", ""),
         "report_file": str(report_path),
@@ -653,6 +779,156 @@ def _build_critic_prompt(
     )
 
 
+def _build_design_critic_prompt(
+    state: dict[str, Any],
+    stage_label: str,
+    head_sha: str,
+    browser_report: dict[str, Any],
+) -> str:
+    """Build the visual design and HCI evaluation prompt for ``design_hci_critic``."""
+    prior_critic = state["critic_reports"][-1] if state.get("critic_reports") else None
+    prior_design = (
+        {
+            "stage_label": prior_critic.get("stage_label"),
+            "design_rubric_scores": prior_critic.get("design_rubric_scores", {}),
+            "design_open_findings": prior_critic.get("design_open_findings", []),
+        }
+        if prior_critic
+        else None
+    )
+    prior_json = json.dumps(prior_design, indent=2) if prior_design else "None (baseline run)."
+    return (
+        f"Stage: {stage_label}\n"
+        f"Repository root: {state['repo_root']}\n"
+        f"Branch: {state['feature_branch']}\n"
+        f"Exact HEAD SHA under review: {head_sha}\n\n"
+        f"Interactive Browser Walkthrough Report:\n{json.dumps(browser_report, indent=2)}\n\n"
+        f"Prior Design/HCI Findings:\n{prior_json}\n\n"
+        "Evaluation instructions:\n"
+        "1. Open any screenshot paths listed in the browser report using `read_file`.\n"
+        "2. Inspect `src/pynumbra/studio/_static/index.html` CSS/HTML layout, responsive "
+        "breakpoints, SVG charts/tables, contrast, focus/hover affordances, loading/empty/"
+        "error states, and cross-tab visual consistency.\n"
+        "3. Score all five HCI rubric dimensions (1-5) honestly, emit findings (`UI-001`, ...) "
+        "with severities `U0`-`U3`, concrete selector/line evidence, and measurable acceptance "
+        "criteria. Do not duplicate pure scientific/backend issues owned by `pynumbra-critic`.\n"
+        "4. Preserve prior `UI-*` IDs when still open and list fixed IDs in "
+        "`resolved_design_finding_ids`.\n"
+        "5. Remain 100% read-only. Never edit/commit/push/merge or call `ask_question`. "
+        "Return the structured JSON via `finish`."
+    )
+
+
+def _build_critic_remediation_task(
+    stage_label: str,
+    critic_summary: dict[str, Any],
+) -> tuple[str, list[str]]:
+    """Consolidate all open U0/U1/U2 domain and design/HCI findings into one dev-audit task."""
+    sev_rank = {"U0": 0, "U1": 1, "U2": 2, "U3": 3}
+    combined: list[dict[str, Any]] = [
+        *critic_summary.get("open_findings", []),
+        *critic_summary.get("design_open_findings", []),
+    ]
+    combined.sort(key=lambda f: (sev_rank.get(str(f.get("severity", "U2")), 2), str(f.get("id"))))
+    lines: list[str] = [
+        f"Address ALL actionable critic findings ({len(combined)} items across domain/utility "
+        f"`UC-*` and design/HCI `UI-*`) identified in critic stage `{stage_label}` in a single "
+        "cohesive dev-audit remediation pass. Fix every listed issue cleanly without speculative "
+        "scope expansion, keep `pynumbra.studio` strictly decoupled from `imaging/` and `pydicom`, "
+        "add targeted regression tests for each behavioral fix, update `CHANGELOG.md` and "
+        "applicable docs, run all required verification gates, and commit locally on the feature "
+        "branch (never push, merge, tag, or release).\n\nFindings to resolve:"
+    ]
+    criteria: list[str] = []
+    for f in combined:
+        fid = str(f.get("id", "UNKNOWN"))
+        sev = str(f.get("severity", "U2"))
+        title = str(f.get("title", "")).strip()
+        surface = str(f.get("surface", "")).strip()
+        rec = str(f.get("recommended_improvement", "")).strip()
+        ac = str(f.get("measurable_acceptance_criterion", "")).strip()
+        lines.append(f"- [{sev}] {fid} ({surface}): {title}. Recommended fix: {rec}")
+        criteria.append(f"[{sev} {fid}] {ac or title}")
+    criteria.append(
+        "All required verification gates pass: uv run ruff check ., uv run ruff format --check ., "
+        "uv run pyright, uv run pytest --cov --cov-report=term-missing, and "
+        "PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference."
+    )
+    return "\n".join(lines), criteria
+
+
+async def _run_critic_remediation_pass(
+    rt: Any,
+    engine: Any,
+    repo_root: Path,
+    state: dict[str, Any],
+    *,
+    stage_label: str,
+    critic_summary: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Run one consolidated Dev-Audit pass targeting all open U0/U1/U2 critic findings."""
+    actionable_count = len(critic_summary.get("open_findings", [])) + len(
+        critic_summary.get("design_open_findings", [])
+    )
+    if actionable_count == 0:
+        return None
+    idx = len(state["milestones"]) + 1
+    mid = engine.slugify(f"m{idx:02d}-{stage_label}-critic-fix", 32)
+    task_text, criteria = _build_critic_remediation_task(stage_label, critic_summary)
+    milestone_run_id = f"{state['roadmap_id']}-m{idx:02d}-{mid[:16]}"
+    rt.phase(
+        f"Milestone {idx} ({mid}): Consolidated Critic Remediation ({actionable_count} findings)"
+    )
+    state["attempted_milestone_ids"].append(mid)
+    _save_roadmap_state(engine, repo_root, state)
+
+    milestone_report = await engine.run_single_task(
+        rt,
+        overrides={
+            "run_id": milestone_run_id,
+            "task": task_text,
+            "acceptance_criteria": criteria,
+            "project_context": (
+                f"Consolidated post-critic remediation for stage `{stage_label}` "
+                f"(domain + design/HCI findings). Source critic report: "
+                f"{critic_summary.get('report_file', '')}. "
+                "Local commits on the feature branch are allowed and encouraged; "
+                "never push, merge, tag, or release."
+            ),
+            "feature_branch": state["feature_branch"],
+            "allow_dirty_paths": state["allow_dirty_paths"],
+            "validate_only": False,
+            "resume_run_id": None,
+        },
+    )
+    post_snap = engine.git_snapshot(repo_root)
+    state["latest_sha"] = post_snap["head_sha"]
+    findings = milestone_report.get("findings_summary", {})
+    state["milestones"].append(
+        {
+            "index": idx,
+            "milestone_id": mid,
+            "title": f"Remediate {actionable_count} critic findings from {stage_label}",
+            "rationale": (
+                "Consolidated post-critic Dev-Audit remediation pass addressing all open "
+                "U0/U1/U2 domain (UC-*) and design/HCI (UI-*) findings in the same loop."
+            ),
+            "run_id": milestone_run_id,
+            "final_status": milestone_report.get("final_status"),
+            "base_sha": milestone_report.get("base_sha"),
+            "final_sha": milestone_report.get("final_sha"),
+            "iterations_count": milestone_report.get("iterations_count"),
+            "open_findings": findings.get("open_ids", []),
+            "resolved_findings": findings.get("resolved_ids", []),
+            "deferred_out_of_scope": findings.get("deferred_out_of_scope_ids", []),
+            "stop_reason": milestone_report.get("stop_reason"),
+            "state_file": milestone_report.get("state_file"),
+        }
+    )
+    _save_roadmap_state(engine, repo_root, state)
+    return milestone_report
+
+
 async def _run_user_critic_stage(
     rt: Any,
     engine: Any,
@@ -661,11 +937,13 @@ async def _run_user_critic_stage(
     *,
     stage_label: str,
     critic_agent: Any,
+    design_critic_agent: Any,
     critic_model: str,
     enable_browser_critic: bool,
-) -> tuple[Any, dict[str, Any] | None, str | None]:
-    """Run live Studio probe + optional browser walkthrough + ``pynumbra-critic``."""
-    rt.phase(f"User Critic ({stage_label}): Live Studio & Multi-Persona Review")
+    enable_design_critic: bool = True,
+) -> tuple[Any, Any, dict[str, Any] | None, str | None]:
+    """Run live Studio probe + browser walkthrough + domain & design/HCI critics."""
+    rt.phase(f"User Critic ({stage_label}): Live Studio, Domain Utility & Design/HCI Review")
     pre_snap = engine.git_snapshot(repo_root)
     head_sha = pre_snap["head_sha"]
     datasets = _discover_local_datasets(repo_root)
@@ -739,11 +1017,30 @@ async def _run_user_critic_stage(
     critic_report: dict[str, Any] = critic_results[0]
     state["critic_conversation_id"] = critic_agent.conversation_id
 
+    design_critic_report: dict[str, Any] | None = None
+    if enable_design_critic:
+        if design_critic_agent is None:
+            design_critic_agent = rt.agent(
+                prompt=DESIGN_CRITIC_STANDING_PROMPT,
+                role="PyNumbra Design & HCI Critic",
+                type_name="pynumbra-critic",
+                workspace="inherit",
+                model=critic_model,
+            )
+        design_prompt = _build_design_critic_prompt(state, stage_label, head_sha, browser_report)
+
+        async def _design_step(_: str, _dc: Any = design_critic_agent) -> dict[str, Any]:
+            return await _dc(design_prompt, DESIGN_CRITIC_REPORT_SCHEMA)
+
+        design_results = await rt.pipeline(["design_hci_critic"], _design_step)
+        design_critic_report = design_results[0]
+        state["design_critic_conversation_id"] = design_critic_agent.conversation_id
+
     post_snap = engine.git_snapshot(repo_root)
     if post_snap["head_sha"] != pre_snap["head_sha"] or (
         post_snap["status_lines"] != pre_snap["status_lines"]
     ):
-        return critic_agent, None, "CRITIC_MUTATED_WORKSPACE"
+        return critic_agent, design_critic_agent, None, "CRITIC_MUTATED_WORKSPACE"
 
     report_path = (
         repo_root
@@ -760,11 +1057,18 @@ async def _run_user_critic_stage(
             "api_probe": api_probe,
             "browser_walkthrough": browser_report,
             "critic_report": critic_report,
+            "design_critic_report": design_critic_report,
         },
     )
 
     prev_rec = state["critic_reports"][-1] if state["critic_reports"] else None
-    summary = _summarize_critic_record(stage_label, critic_report, report_path, prev_rec)
+    summary = _summarize_critic_record(
+        stage_label,
+        critic_report,
+        report_path,
+        prev_rec,
+        design_report=design_critic_report,
+    )
     state["critic_reports"].append(summary)
 
     delta_avg = summary["delta_average_score"]
@@ -777,7 +1081,7 @@ async def _run_user_critic_stage(
         else:
             state["consecutive_critic_plateau_cycles"] = 0
 
-    return critic_agent, summary, None
+    return critic_agent, design_critic_agent, summary, None
 
 
 def _save_roadmap_state(engine: Any, repo_root: Path, state: dict[str, Any]) -> Path:
@@ -1034,6 +1338,7 @@ async def main() -> dict[str, Any]:
         state["status"] = "RUNNING"
         state.setdefault("critic_reports", [])
         state.setdefault("critic_conversation_id", None)
+        state.setdefault("design_critic_conversation_id", None)
         state.setdefault("consecutive_critic_plateau_cycles", 0)
         disallowed = engine.find_disallowed_dirty_paths(snap["status_lines"], allow_dirty)
         if disallowed:
@@ -1077,6 +1382,7 @@ async def main() -> dict[str, Any]:
             "latest_sha": snap["head_sha"],
             "planner_conversation_id": None,
             "critic_conversation_id": None,
+            "design_critic_conversation_id": None,
             "critic_reports": [],
             "consecutive_critic_plateau_cycles": 0,
             "milestones": [],
@@ -1114,11 +1420,14 @@ async def main() -> dict[str, Any]:
     enable_user_critic = bool(rt.args.get("enable_user_critic", True))
     run_baseline_critic = bool(rt.args.get("run_baseline_critic", True))
     enable_browser_critic = bool(rt.args.get("enable_browser_critic", True))
+    enable_design_critic = bool(rt.args.get("enable_design_critic", True))
+    auto_remediate_critic = bool(rt.args.get("auto_remediate_critic", True))
     critic_model = str(rt.args.get("critic_model", "pro"))
     critic_plateau_cycles = max(1, int(rt.args.get("critic_plateau_cycles", 2)))
 
     planner_agent: Any = None
     critic_agent: Any = None
+    design_critic_agent: Any = None
 
     stop_reason = ""
     human_action = ""
@@ -1127,15 +1436,22 @@ async def main() -> dict[str, Any]:
 
     try:
         if enable_user_critic and run_baseline_critic and not state["critic_reports"]:
-            critic_agent, _, critic_halt = await _run_user_critic_stage(
+            (
+                critic_agent,
+                design_critic_agent,
+                base_critic_sum,
+                critic_halt,
+            ) = await _run_user_critic_stage(
                 rt,
                 engine,
                 repo_root,
                 state,
                 stage_label="baseline",
                 critic_agent=critic_agent,
+                design_critic_agent=design_critic_agent,
                 critic_model=critic_model,
                 enable_browser_critic=enable_browser_critic,
+                enable_design_critic=enable_design_critic,
             )
             state_path = _save_roadmap_state(engine, repo_root, state)
             if critic_halt is not None:
@@ -1144,6 +1460,30 @@ async def main() -> dict[str, Any]:
                 human_action = "Inspect git status/HEAD before resuming."
                 state_path = _save_roadmap_state(engine, repo_root, state)
                 should_continue = False
+            elif auto_remediate_critic and base_critic_sum is not None:
+                rem_rep = await _run_critic_remediation_pass(
+                    rt,
+                    engine,
+                    repo_root,
+                    state,
+                    stage_label="baseline",
+                    critic_summary=base_critic_sum,
+                )
+                if (
+                    rem_rep is not None
+                    and rem_rep.get("final_status") != "COMPLETE"
+                    and stop_on_failure
+                ):
+                    state["status"] = str(rem_rep.get("final_status") or "HUMAN_INPUT_REQUIRED")
+                    stop_reason = (
+                        f"Baseline critic remediation stopped: {rem_rep.get('stop_reason', '')}"
+                    )
+                    human_action = str(
+                        rem_rep.get("human_action_required")
+                        or "Inspect milestone state_file and resume roadmap."
+                    )
+                    state_path = _save_roadmap_state(engine, repo_root, state)
+                    should_continue = False
 
         if (
             should_continue
@@ -1186,15 +1526,22 @@ async def main() -> dict[str, Any]:
             m_status = milestone_report.get("final_status")
             if m_status == "COMPLETE" and enable_user_critic:
                 stage_lbl = f"m{last_m['index']:02d}-{last_m['milestone_id']}"
-                critic_agent, _, critic_halt = await _run_user_critic_stage(
+                (
+                    critic_agent,
+                    design_critic_agent,
+                    critic_sum,
+                    critic_halt,
+                ) = await _run_user_critic_stage(
                     rt,
                     engine,
                     repo_root,
                     state,
                     stage_label=stage_lbl,
                     critic_agent=critic_agent,
+                    design_critic_agent=design_critic_agent,
                     critic_model=critic_model,
                     enable_browser_critic=enable_browser_critic,
+                    enable_design_critic=enable_design_critic,
                 )
                 state_path = _save_roadmap_state(engine, repo_root, state)
                 if critic_halt is not None:
@@ -1203,6 +1550,31 @@ async def main() -> dict[str, Any]:
                     human_action = "Inspect git status/HEAD before resuming."
                     state_path = _save_roadmap_state(engine, repo_root, state)
                     should_continue = False
+                elif auto_remediate_critic and critic_sum is not None:
+                    rem_rep = await _run_critic_remediation_pass(
+                        rt,
+                        engine,
+                        repo_root,
+                        state,
+                        stage_label=stage_lbl,
+                        critic_summary=critic_sum,
+                    )
+                    if (
+                        rem_rep is not None
+                        and rem_rep.get("final_status") != "COMPLETE"
+                        and stop_on_failure
+                    ):
+                        state["status"] = str(rem_rep.get("final_status") or "HUMAN_INPUT_REQUIRED")
+                        stop_reason = (
+                            f"Post-critic remediation ({stage_lbl}) stopped: "
+                            f"{rem_rep.get('stop_reason', '')}"
+                        )
+                        human_action = str(
+                            rem_rep.get("human_action_required")
+                            or "Inspect milestone state_file and resume roadmap."
+                        )
+                        state_path = _save_roadmap_state(engine, repo_root, state)
+                        should_continue = False
             elif m_status != "COMPLETE" and stop_on_failure:
                 state["status"] = str(m_status or "HUMAN_INPUT_REQUIRED")
                 stop_reason = (
@@ -1386,15 +1758,22 @@ async def main() -> dict[str, Any]:
             m_status = milestone_report.get("final_status")
             if m_status == "COMPLETE" and enable_user_critic:
                 stage_lbl = f"m{idx:02d}-{mid}"
-                critic_agent, _, critic_halt = await _run_user_critic_stage(
+                (
+                    critic_agent,
+                    design_critic_agent,
+                    critic_sum,
+                    critic_halt,
+                ) = await _run_user_critic_stage(
                     rt,
                     engine,
                     repo_root,
                     state,
                     stage_label=stage_lbl,
                     critic_agent=critic_agent,
+                    design_critic_agent=design_critic_agent,
                     critic_model=critic_model,
                     enable_browser_critic=enable_browser_critic,
+                    enable_design_critic=enable_design_critic,
                 )
                 state_path = _save_roadmap_state(engine, repo_root, state)
                 if critic_halt is not None:
@@ -1403,6 +1782,31 @@ async def main() -> dict[str, Any]:
                     human_action = "Inspect git status/HEAD before resuming."
                     state_path = _save_roadmap_state(engine, repo_root, state)
                     break
+                if auto_remediate_critic and critic_sum is not None:
+                    rem_rep = await _run_critic_remediation_pass(
+                        rt,
+                        engine,
+                        repo_root,
+                        state,
+                        stage_label=stage_lbl,
+                        critic_summary=critic_sum,
+                    )
+                    if (
+                        rem_rep is not None
+                        and rem_rep.get("final_status") != "COMPLETE"
+                        and stop_on_failure
+                    ):
+                        state["status"] = str(rem_rep.get("final_status") or "HUMAN_INPUT_REQUIRED")
+                        stop_reason = (
+                            f"Post-critic remediation ({stage_lbl}) stopped: "
+                            f"{rem_rep.get('stop_reason', '')}"
+                        )
+                        human_action = str(
+                            rem_rep.get("human_action_required")
+                            or "Inspect milestone state_file and resume roadmap."
+                        )
+                        state_path = _save_roadmap_state(engine, repo_root, state)
+                        break
             elif m_status != "COMPLETE" and stop_on_failure:
                 state["status"] = str(m_status or "HUMAN_INPUT_REQUIRED")
                 stop_reason = (
@@ -1426,6 +1830,8 @@ async def main() -> dict[str, Any]:
             del planner_agent
         if critic_agent is not None:
             del critic_agent
+        if design_critic_agent is not None:
+            del design_critic_agent
 
     report = _build_roadmap_report(state, stop_reason, human_action, state_path)
     rt.log(json.dumps(report, indent=2))
