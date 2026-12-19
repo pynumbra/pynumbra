@@ -147,6 +147,9 @@ def create_studio_server(
             if path == "/api/nlp":
                 self._send_json(HTTPStatus.OK, session.nlp_payload())
                 return
+            if path == "/api/tabular":
+                self._send_json(HTTPStatus.OK, session.tabular_payload())
+                return
             if path == "/api/manifests":
                 self._send_json(HTTPStatus.OK, session.manifests_payload())
                 return
@@ -168,6 +171,13 @@ def create_studio_server(
                 return
             if path == "/api/explorer/layer":
                 try:
+                    if not session.cases:
+                        raise CapabilityError(
+                            "imaging_cases",
+                            "studio_workspace",
+                            "Active session contains no spatial imaging volumes "
+                            "(tabular / multi-omic session only).",
+                        )
                     cid = qs.get("case_id", [sorted(session.cases)[0]])[0]
                     layer = qs.get("layer", [""])[0]
                     sl_raw = qs.get("slice", [None])[0]
@@ -294,6 +304,41 @@ def create_studio_server(
                         ),
                     )
                     return
+                if path == "/api/workspace/load-tabular":
+                    raw_path = body.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        raise InputError("Field 'path' must be a non-empty string.")
+                    raw_fmt = body.get("format", "auto")
+                    if not isinstance(raw_fmt, str) or not raw_fmt.strip():
+                        raise InputError("Field 'format' must be a non-empty string.")
+                    raw_unit = body.get("time_unit", "months")
+                    if not isinstance(raw_unit, str) or not raw_unit.strip():
+                        raise InputError("Field 'time_unit' must be a non-empty string.")
+
+                    def _opt_str(field_name: str) -> str | None:
+                        val = body.get(field_name)
+                        if val is None:
+                            return None
+                        if not isinstance(val, str):
+                            raise InputError(f"Field {field_name!r} must be a string or null.")
+                        stripped = val.strip()
+                        return stripped or None
+
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.load_tabular_cohort(
+                            raw_path.strip(),
+                            fmt=raw_fmt.strip(),
+                            time_col=_opt_str("time_col"),
+                            event_col=_opt_str("event_col"),
+                            label_col=_opt_str("label_col"),
+                            score_col=_opt_str("score_col"),
+                            subgroup_col=_opt_str("subgroup_col"),
+                            patient_col=_opt_str("patient_col"),
+                            time_unit=raw_unit.strip(),
+                        ),
+                    )
+                    return
                 if path == "/api/workspace/export-slicer":
                     raw_cid = body.get("case_id")
                     if not isinstance(raw_cid, str) or not raw_cid.strip():
@@ -349,7 +394,17 @@ def create_studio_server(
                     )
                     return
                 if path == "/api/explorer/ablate-channels":
-                    cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
+                    if not workspace.session.cases:
+                        raise CapabilityError(
+                            "imaging_cases",
+                            "studio_workspace",
+                            "Active session contains no spatial imaging volumes "
+                            "(tabular / multi-omic session only).",
+                        )
+                    cid_raw = body.get("case_id")
+                    if cid_raw is not None and not isinstance(cid_raw, str):
+                        raise InputError("Field 'case_id' must be a string or null.")
+                    cid = cid_raw if cid_raw else sorted(workspace.session.cases)[0]
                     layer = str(body.get("layer_name", ""))
                     ch_raw = body.get("channels", [])
                     channels = [int(x) for x in cast(list[Any], ch_raw)]
@@ -368,7 +423,17 @@ def create_studio_server(
                     )
                     return
                 if path == "/api/explorer/occlude":
-                    cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
+                    if not workspace.session.cases:
+                        raise CapabilityError(
+                            "imaging_cases",
+                            "studio_workspace",
+                            "Active session contains no spatial imaging volumes "
+                            "(tabular / multi-omic session only).",
+                        )
+                    cid_raw = body.get("case_id")
+                    if cid_raw is not None and not isinstance(cid_raw, str):
+                        raise InputError("Field 'case_id' must be a string or null.")
+                    cid = cid_raw if cid_raw else sorted(workspace.session.cases)[0]
                     self._send_json(
                         HTTPStatus.OK,
                         workspace.explorer_occlude_region(
@@ -382,7 +447,17 @@ def create_studio_server(
                     )
                     return
                 if path == "/api/explorer/multimodal-probe":
-                    cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
+                    if not workspace.session.cases:
+                        raise CapabilityError(
+                            "imaging_cases",
+                            "studio_workspace",
+                            "Active session contains no spatial imaging volumes "
+                            "(tabular / multi-omic session only).",
+                        )
+                    cid_raw = body.get("case_id")
+                    if cid_raw is not None and not isinstance(cid_raw, str):
+                        raise InputError("Field 'case_id' must be a string or null.")
+                    cid = cid_raw if cid_raw else sorted(workspace.session.cases)[0]
                     raw_mods = body.get("active_modalities", {})
                     if not isinstance(raw_mods, dict):
                         raise InputError("Field 'active_modalities' must be a JSON object.")

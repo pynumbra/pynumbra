@@ -3042,3 +3042,382 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
             " [99.5% CI 0.500\u20130.900]",
             " [0.500\u20130.900]",
         ]
+
+
+def test_studio_session_tabular_only_roundtrip_and_empty_rejection(tmp_path: Path) -> None:
+    from pynumbra.errors import ContractViolationError, InputError
+
+    # Both cases and tabular_cohort empty still fails loudly with InputError
+    with pytest.raises(InputError, match="at least one StudioCaseBundle"):
+        StudioSession(title="Empty", cases={})
+    with pytest.raises(InputError, match="at least one StudioCaseBundle"):
+        StudioSession(title="Empty Tab", cases={}, tabular_cohort={})
+    with pytest.raises(ContractViolationError, match="mapping or None"):
+        StudioSession(title="Bad Tab", cases={}, tabular_cohort="bad")  # type: ignore[arg-type]
+
+    # Tabular-only session persists cleanly with ZERO .npz files
+    tab_payload = {
+        "format": "csv",
+        "cohort_name": "synth_tab",
+        "n_samples": 3,
+        "n_patients": 3,
+        "n_features_total": 2,
+        "has_survival": False,
+        "time_unit": None,
+        "n_events": None,
+        "n_censored": None,
+        "has_labels": False,
+        "has_scores": False,
+        "source_sha256": "a" * 64,
+        "modalities": [
+            {
+                "modality": "tabular",
+                "n_samples": 3,
+                "n_features": 2,
+                "overall_missing_fraction": 0.0,
+                "n_lineage_steps": 1,
+                "lineage": [],
+                "features": [],
+            }
+        ],
+        "subgroup_column": None,
+        "subgroup_counts": {},
+        "subgroup_distributions": {},
+        "rows_truncated": False,
+        "n_rows_shown": 0,
+        "rows": [],
+        "lineage": [],
+    }
+    sess = StudioSession(
+        title="Tabular Only",
+        cases={},
+        tabular_cohort=tab_payload,
+        is_synthetic_demo=False,
+    )
+    out_dir = tmp_path / "tab_session"
+    sess.save(out_dir)
+    assert list(out_dir.rglob("*.npz")) == []
+    assert not (out_dir / "cases").exists()
+
+    reloaded = StudioSession.load(out_dir)
+    assert reloaded.cases == {}
+    assert reloaded.tabular_payload() == tab_payload
+    assert reloaded.overview_dict() == sess.overview_dict()
+    assert reloaded.overview_dict()["has_tabular"] is True
+    assert reloaded.overview_dict()["n_cases"] == 0
+    assert reloaded.overview_dict()["n_tabular_samples"] == 3
+    assert reloaded.full_export_dict()["tabular_cohort"] == tab_payload
+
+    # Legacy session JSON without 'tabular_cohort' loads cleanly with None
+    demo = build_demo_session()
+    legacy_dir = tmp_path / "legacy_sess"
+    demo.save(legacy_dir)
+    raw = json.loads((legacy_dir / "session.json").read_text(encoding="utf-8"))
+    raw.pop("tabular_cohort", None)
+    (legacy_dir / "session.json").write_text(json.dumps(raw), encoding="utf-8")
+    legacy_reloaded = StudioSession.load(legacy_dir)
+    assert legacy_reloaded.tabular_payload() is None
+    assert legacy_reloaded.overview_dict()["has_tabular"] is False
+
+    # _replace_session_analysis preserves tabular_cohort
+    ws = StudioWorkspace(sess)
+    ws._replace_session_analysis(  # pyright: ignore[reportPrivateUsage]
+        case_id="NONE",
+        model_spec=None,
+        executed_graph=None,
+        ch_diag=None,
+    )
+    assert ws.session.tabular_payload() == tab_payload
+
+
+def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path) -> None:
+    from pynumbra.cli.main import _load_tabular_for_studio, main
+    from pynumbra.errors import CapabilityError
+
+    hnsc_path = Path("data/public_validation/cbioportal_hnsc_tcga/hnsc_tcga_sample.json")
+    assert hnsc_path.is_file(), "Expected public hnsc_tcga_sample.json fixture in repo."
+
+    raw_hnsc = json.loads(hnsc_path.read_text(encoding="utf-8"))
+    raw_unique_keys = sorted(
+        {
+            str(r["uniquePatientKey"])
+            for r in raw_hnsc.get("clinical", [])
+            if r.get("uniquePatientKey")
+        }
+    )
+    assert raw_unique_keys, "Expected raw uniquePatientKey entries in source fixture."
+
+    # 1. CLI --cbioportal --export-demo path
+    export_dir = tmp_path / "hnsc_cli_export"
+    rc = main(["studio", "--cbioportal", str(hnsc_path), "--export-demo", str(export_dir)])
+    assert rc == 0
+    assert list(export_dir.rglob("*.npz")) == []
+    cli_sess = StudioSession.load(export_dir)
+    assert cli_sess.cases == {}
+    assert cli_sess.is_synthetic_demo is False
+    ov = cli_sess.overview_dict()
+    assert ov["n_cases"] == 0
+    assert ov["has_tabular"] is True
+    assert ov["n_tabular_samples"] == 120
+
+    # Verify exact clinical/transcriptomic missingness and survival counts
+    tab = cli_sess.tabular_payload()
+    assert tab is not None
+    assert tab["cohort_name"] == "hnsc_tcga"
+    assert tab["n_samples"] == 120
+    assert tab["n_patients"] == 120
+    assert tab["n_events"] == 61
+    assert tab["n_censored"] == 59
+    assert tab["has_labels"] is False
+    assert tab["has_scores"] is False
+
+    mod_by_name = {m["modality"]: m for m in tab["modalities"]}
+    clin_feats = {f["name"]: f for f in mod_by_name["clinical"]["features"]}
+    rna_feats = {f["name"]: f for f in mod_by_name["transcriptomics"]["features"]}
+    assert clin_feats["HPV_STATUS_P16"]["missing_fraction"] == pytest.approx(95 / 120, abs=1e-4)
+    assert clin_feats["SMOKING_PACK_YEARS"]["missing_fraction"] == pytest.approx(53 / 120, abs=1e-4)
+    assert rna_feats["EGFR"]["missing_fraction"] == pytest.approx(34 / 120, abs=1e-4)
+
+    # Real KM curve computed; NO fabricated risk scores / C-index / ROC / DCA
+    an = cli_sess.analytics_payload()
+    assert an["kaplan_meier"] is not None
+    assert an["kaplan_meier"]["n_samples"] == 120
+    assert an["kaplan_meier"]["n_events"] == 61
+    assert an["kaplan_meier"]["time_unit"] == "months"
+    assert an["survival"] is None
+    assert an["classification"] is None
+    assert an["classification_curves"] is None
+    assert an["decision_curve"] is None
+
+    # Privacy checks across every serialized payload
+    host_dir = str(hnsc_path.resolve().parent)
+    for label, payload in (
+        ("overview", ov),
+        ("tabular", tab),
+        ("analytics", an),
+        ("manifests", cli_sess.manifests_payload()),
+        ("full_export", cli_sess.full_export_dict()),
+    ):
+        blob = json.dumps(payload, sort_keys=True)
+        assert "TCGA-" not in blob, f"Raw TCGA barcode leaked in {label}!"
+        assert host_dir not in blob, f"Host directory leaked in {label}!"
+        assert str(hnsc_path.resolve()) not in blob, f"Host file path leaked in {label}!"
+        for ukey in raw_unique_keys[:20]:
+            assert ukey not in blob, f"Raw uniquePatientKey leaked in {label}!"
+
+    # RunManifest records SHA-256 without host paths
+    manifests = cli_sess.manifests_payload()
+    assert len(manifests) == 1
+    assert manifests[0]["workflow"] == "studio.tabular_load"
+    assert len(manifests[0]["input_digests"]["source_file_sha256"]) == 64
+
+    # 2. HTTP workspace without tabular_loader returns HTTP 422
+    ws_no_tab = StudioWorkspace(build_demo_session())
+    with pytest.raises(CapabilityError, match="Tabular/multi-omic cohort loading unavailable"):
+        ws_no_tab.load_tabular_cohort(str(hnsc_path))
+    srv_no_tab = create_studio_server(ws_no_tab, host="127.0.0.1", port=0)
+    port0 = int(srv_no_tab.server_address[1])
+    t0 = threading.Thread(target=srv_no_tab.serve_forever, daemon=True)
+    t0.start()
+    try:
+        st, _ct, raw_b = _http_post(
+            f"http://127.0.0.1:{port0}/api/workspace/load-tabular",
+            {"path": str(hnsc_path)},
+        )
+        assert st == 422
+        assert "Tabular/multi-omic cohort loading unavailable" in json.loads(raw_b)["error"]
+    finally:
+        srv_no_tab.shutdown()
+        srv_no_tab.server_close()
+        t0.join(timeout=2.0)
+
+    # 3. HTTP workspace WITH tabular_loader loads hnsc_tcga & enforces HTTP 422 on imaging routes
+    ws = StudioWorkspace(build_demo_session(), tabular_loader=_load_tabular_for_studio)
+    status_info = ws.status_dict()
+    assert status_info["can_load_tabular"] is True
+    assert any(h.endswith("hnsc_tcga_sample.json") for h in status_info["local_tabular_hints"])
+
+    srv = create_studio_server(ws, host="127.0.0.1", port=0)
+    port = int(srv.server_address[1])
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        # Strict validation rejects bad field types with HTTP 400
+        for bad_payload in (
+            {"path": 123},
+            {"path": ""},
+            {"path": str(hnsc_path), "format": 99},
+            {"path": str(hnsc_path), "time_col": 12},
+            {"path": str(hnsc_path), "time_unit": False},
+        ):
+            st_bad, _ct, _rb = _http_post(f"{base}/api/workspace/load-tabular", bad_payload)
+            assert st_bad == 400
+
+        st_load, _ct, load_rb = _http_post(
+            f"{base}/api/workspace/load-tabular",
+            {"path": str(hnsc_path), "format": "cbioportal"},
+        )
+        load_ov = json.loads(load_rb)
+        assert st_load == 200
+        assert load_ov["n_cases"] == 0
+        assert load_ov["n_tabular_samples"] == 120
+        assert load_ov["is_synthetic_demo"] is False
+
+        st_tab, _ct, tab_rb = _http_get(f"{base}/api/tabular")
+        http_tab = json.loads(tab_rb)
+        assert st_tab == 200
+        assert http_tab["n_samples"] == 120
+        assert http_tab["n_events"] == 61
+        assert "TCGA-" not in json.dumps(http_tab)
+
+        # Imaging-only routes return explicit HTTP 422 (never IndexError / 500)
+        for route in ("/api/explorer/overview", "/api/explorer/layer?layer=relu"):
+            st_exp, _ct, _rb = _http_get(f"{base}{route}")
+            assert st_exp == 422, f"Expected 422 for {route}, got {st_exp}"
+
+        for route, body in (
+            ("/api/explorer/ablate-channels", {"layer_name": "relu", "channels": [0]}),
+            ("/api/explorer/occlude", {"s": 0, "r": 0, "c": 0, "radius": 2}),
+            ("/api/explorer/multimodal-probe", {"active_modalities": {"t1c_mri": True}}),
+            ("/api/workspace/evaluate", {}),
+            ("/api/workspace/export-slicer", {"case_id": "CASE_0000", "output_dir": str(tmp_path)}),
+        ):
+            st_img, _ct, err_rb = _http_post(f"{base}{route}", body)
+            assert st_img == 422, f"Expected 422 for {route}, got {st_img}: {err_rb!r}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_studio_tabular_csv_cli_curves_subgroup_missingness_and_ui_contract(
+    tmp_path: Path,
+) -> None:
+    from pynumbra.cli.main import main
+
+    csv_path = tmp_path / "prognostic_cohort.csv"
+    csv_path.write_text(
+        "\n".join(
+            [
+                "patient_id,age,marker_all_nan,marker_b,os_time,os_event,label,score,cohort_arm",
+                "SECRET_MRN_1,60,,1.0,5.0,1,1,0.90,arm_a",
+                "SECRET_MRN_2,65,NA,2.0,10.0,1,1,0.75,arm_a",
+                "SECRET_MRN_3,70,null,,15.0,0,0,0.40,",
+                "SECRET_MRN_4,55,,4.0,20.0,0,0,0.15,arm_b",
+                "SECRET_MRN_5,62,NA,5.0,8.0,1,1,0.82,arm_b",
+                "SECRET_MRN_6,58,,6.0,25.0,0,0,0.20,arm_a",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    export_dir = tmp_path / "csv_export"
+    rc = main(
+        [
+            "studio",
+            "--cohort-csv",
+            str(csv_path),
+            "--time-col",
+            "os_time",
+            "--event-col",
+            "os_event",
+            "--label-col",
+            "label",
+            "--score-col",
+            "score",
+            "--subgroup-col",
+            "cohort_arm",
+            "--patient-col",
+            "patient_id",
+            "--time-unit",
+            "days",
+            "--export-demo",
+            str(export_dir),
+        ]
+    )
+    assert rc == 0
+    sess = StudioSession.load(export_dir)
+    assert sess.is_synthetic_demo is False
+    tab = sess.tabular_payload()
+    assert tab is not None
+    assert tab["subgroup_counts"] == {"MISSING": 1, "arm_a": 3, "arm_b": 2}
+    feats = {f["name"]: f for f in tab["modalities"][0]["features"]}
+    # All-NaN feature emits None stats for strict RFC 8259 JSON
+    assert feats["marker_all_nan"]["missing_fraction"] == pytest.approx(1.0)
+    assert feats["marker_all_nan"]["mean"] is None
+    assert feats["marker_b"]["missing_fraction"] == pytest.approx(1 / 6, abs=1e-4)
+    assert feats["marker_b"]["mean"] == pytest.approx(3.6, abs=1e-4)
+
+    an = sess.analytics_payload()
+    assert an["kaplan_meier"]["time_unit"] == "days"
+    assert an["survival"]["c_index"] == pytest.approx(1.0)
+    assert an["classification"]["auroc"] == pytest.approx(1.0)
+    assert an["classification_curves"] is not None
+    assert an["decision_curve"] is not None
+
+    # Zero raw MRN or host path leakage
+    blob = json.dumps(sess.full_export_dict(), sort_keys=True)
+    assert "SECRET_MRN_" not in blob
+    assert str(tmp_path) not in blob
+
+    # UI HTML contract checks for Tab 1..5 & zero-4xx/5xx skipping when n_cases === 0
+    from importlib import resources
+
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
+    for marker in (
+        "Load Tabular / Multi-Omic Cohort (cBioPortal JSON / CSV)",
+        "local-tabular-hints",
+        "tabular-format-select",
+        "tab-time-col",
+        "tab-event-col",
+        "tabular-missingness-preview",
+        "Tabular / Multi-Omic Session — No spatial imaging volumes loaded",
+        "tabular-cohort-card",
+        'await fetchJson("/api/tabular")',
+        "const hasImaging = Number(state.overview.n_cases || 0) > 0;",
+        "if (hasImaging)",
+        "/api/workspace/load-tabular",
+    ):
+        assert marker in html, f"Missing expected UC-003 UI marker: {marker!r}"
+
+    # Verify out-of-[0, 1] raw risk scores still compute Harrell C & AUROC without DCA crash
+    raw_csv = tmp_path / "raw_scores.csv"
+    raw_csv.write_text(
+        "f1,os_time,os_event,label,risk_score\n"
+        "1.0,4.0,1,1,2.4\n"
+        "2.0,9.0,1,1,1.7\n"
+        "3.0,14.0,0,0,-0.6\n"
+        "4.0,22.0,0,0,-1.8\n",
+        encoding="utf-8",
+    )
+    raw_export = tmp_path / "raw_scores_export"
+    rc_raw = main(
+        [
+            "studio",
+            "--cohort-csv",
+            str(raw_csv),
+            "--time-col",
+            "os_time",
+            "--event-col",
+            "os_event",
+            "--label-col",
+            "label",
+            "--score-col",
+            "risk_score",
+            "--export-demo",
+            str(raw_export),
+        ]
+    )
+    assert rc_raw == 0
+    raw_sess = StudioSession.load(raw_export)
+    raw_an = raw_sess.analytics_payload()
+    assert raw_an["survival"]["c_index"] == pytest.approx(1.0)
+    assert raw_an["classification"]["auroc"] == pytest.approx(1.0)
+    assert raw_an["decision_curve"] is None
+    raw_codes = {f["code"] for f in raw_sess.manifests_payload()[0]["findings"]}
+    assert "dca_skipped_scores_out_of_unit_interval" in raw_codes

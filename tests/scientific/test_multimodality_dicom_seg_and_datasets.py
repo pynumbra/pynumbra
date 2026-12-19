@@ -611,3 +611,143 @@ def test_align_rt_volume_slicer_export(tmp_path: Path) -> None:
     written = export_for_slicer(aligned, out_dir)
     assert (out_dir / "mr.nii.gz").is_file()
     assert "mr" in written
+
+
+def test_load_cohort_csv_missingness_pseudonymization_and_lineage(tmp_path: Path) -> None:
+    from pynumbra.imaging.datasets import TabularCohort, load_cohort_csv
+
+    csv_path = tmp_path / "my_clinical_cohort.csv"
+    csv_path.write_text(
+        "\n".join(
+            [
+                "patient_id,age,pack_years,biomarker,os_months,os_event,label,score,site",
+                "MRN-ALPHA-001,62.5,,1.25,18.0,1,1,0.82,site_a",
+                "MRN-ALPHA-001,62.5,NA,1.50,24.5,0,0,0.28,site_a",
+                "MRN-BETA-999,55.0,30.0,[Not Available],12.0,1,1,0.71,",
+                "MRN-GAMMA-777,70.0,15.5,null,36.0,0,0,0.19,site_b",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cohort = load_cohort_csv(
+        csv_path,
+        time_col="os_months",
+        event_col="os_event",
+        label_col="label",
+        score_col="score",
+        subgroup_col="site",
+        patient_col="patient_id",
+        time_unit="days",
+    )
+    assert isinstance(cohort, TabularCohort)
+    assert cohort.cohort_name == "my_clinical_cohort"
+    assert cohort.sample_ids == ("CASE_0000", "CASE_0001", "CASE_0002", "CASE_0003")
+    # Distinct raw patient IDs mapped consistently to sequential PAT_0000..PAT_0002
+    assert cohort.patient_ids == ("PAT_0000", "PAT_0000", "PAT_0001", "PAT_0002")
+    assert cohort.features.feature_names == ("age", "pack_years", "biomarker")
+    assert cohort.time_unit == "days"
+
+    # Explicit NaN missingness preserved (never coerced to 0.0)
+    assert np.isnan(cohort.features.values[0, 1])
+    assert np.isnan(cohort.features.values[1, 1])
+    assert np.isnan(cohort.features.values[2, 2])
+    assert np.isnan(cohort.features.values[3, 2])
+    miss = cohort.features.missing_fraction_by_feature()
+    assert miss["age"] == pytest.approx(0.0)
+    assert miss["pack_years"] == pytest.approx(0.5)
+    assert miss["biomarker"] == pytest.approx(0.5)
+
+    assert cohort.event_times is not None
+    assert cohort.event_observed is not None
+    assert cohort.labels is not None
+    assert cohort.scores is not None
+    assert np.allclose(cohort.event_times, [18.0, 24.5, 12.0, 36.0])
+    assert cohort.event_observed.tolist() == [1, 0, 1, 0]
+    assert cohort.labels.tolist() == [1, 0, 1, 0]
+    assert np.allclose(cohort.scores, [0.82, 0.28, 0.71, 0.19])
+    assert cohort.subgroups == ("site_a", "site_a", None, "site_b")
+
+    # Frozen arrays & zero raw identifier/path leakage
+    with pytest.raises(ValueError, match="read-only"):
+        cohort.event_times[0] = 999.0
+    assert len(cohort.lineage) == 1
+    assert cohort.lineage[0].name == "datasets.load_cohort_csv"
+    assert cohort.features.lineage == cohort.lineage
+    serialized = repr(cohort.lineage[0].to_dict()) + repr(cohort.case_records)
+    for forbidden in ("MRN-ALPHA", "MRN-BETA", "MRN-GAMMA", str(tmp_path)):
+        assert forbidden not in serialized
+
+
+def test_load_cohort_csv_rejects_malformed_and_invalid_inputs(tmp_path: Path) -> None:
+    from pynumbra.errors import InputError
+    from pynumbra.imaging.datasets import load_cohort_csv
+
+    with pytest.raises(InputError, match="does not exist"):
+        load_cohort_csv(tmp_path / "missing.csv")
+
+    empty_csv = tmp_path / "empty.csv"
+    empty_csv.write_text("", encoding="utf-8")
+    with pytest.raises(InputError, match="empty"):
+        load_cohort_csv(empty_csv)
+
+    dup_hdr = tmp_path / "dup.csv"
+    dup_hdr.write_text("a,a\n1,2\n", encoding="utf-8")
+    with pytest.raises(InputError, match="duplicate"):
+        load_cohort_csv(dup_hdr)
+
+    blank_hdr = tmp_path / "blank_hdr.csv"
+    blank_hdr.write_text("a,\n1,2\n", encoding="utf-8")
+    with pytest.raises(InputError, match="empty column"):
+        load_cohort_csv(blank_hdr)
+
+    ragged = tmp_path / "ragged.csv"
+    ragged.write_text("a,b\n1,2\n3\n", encoding="utf-8")
+    with pytest.raises(InputError, match="Malformed CSV row"):
+        load_cohort_csv(ragged)
+
+    hdr_only = tmp_path / "hdr_only.csv"
+    hdr_only.write_text("a,b\n", encoding="utf-8")
+    with pytest.raises(InputError, match="zero data rows"):
+        load_cohort_csv(hdr_only)
+
+    no_feats = tmp_path / "no_feats.csv"
+    no_feats.write_text("os_time,os_event\n10,1\n", encoding="utf-8")
+    with pytest.raises(InputError, match="zero feature columns"):
+        load_cohort_csv(no_feats, time_col="os_time", event_col="os_event")
+
+    non_num = tmp_path / "non_num.csv"
+    non_num.write_text("a,b\n1,foo\n", encoding="utf-8")
+    with pytest.raises(InputError, match="Non-numeric"):
+        load_cohort_csv(non_num)
+
+    all_nan = tmp_path / "all_nan.csv"
+    all_nan.write_text("a,b\n,NA\nnull,\n", encoding="utf-8")
+    with pytest.raises(InputError, match="zero finite numeric"):
+        load_cohort_csv(all_nan)
+
+    unpaired = tmp_path / "unpaired.csv"
+    unpaired.write_text("a,t\n1,10\n", encoding="utf-8")
+    with pytest.raises(InputError, match="both be provided"):
+        load_cohort_csv(unpaired, time_col="t")
+
+    bad_ev = tmp_path / "bad_ev.csv"
+    bad_ev.write_text("a,t,e\n1,10,2\n", encoding="utf-8")
+    with pytest.raises(InputError, match="0 or 1"):
+        load_cohort_csv(bad_ev, time_col="t", event_col="e")
+
+    bad_lbl = tmp_path / "bad_lbl.csv"
+    bad_lbl.write_text("a,y\n1,yes\n", encoding="utf-8")
+    with pytest.raises(InputError, match="0 or 1"):
+        load_cohort_csv(bad_lbl, label_col="y")
+
+    neg_t = tmp_path / "neg_t.csv"
+    neg_t.write_text("a,t,e\n1,-5,1\n", encoding="utf-8")
+    with pytest.raises(InputError, match="Negative value"):
+        load_cohort_csv(neg_t, time_col="t", event_col="e")
+
+    bad_score = tmp_path / "bad_score.csv"
+    bad_score.write_text("a,s\n1,inf\n", encoding="utf-8")
+    with pytest.raises(InputError, match="Non-finite"):
+        load_cohort_csv(bad_score, score_col="s")

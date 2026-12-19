@@ -37,6 +37,14 @@ Applied to all rows with missing entries kept explicitly as `np.nan` and constan
 
 Drops one present modality at a time via `MultimodalCase.with_ablated_modalities` and reports $\Delta = f(x \setminus \{m\}) - f(x)$, while marking initially absent modalities as `"already_missing"` with `None` delta.
 
+### Pseudonymized Tabular & cBioPortal Cohort Loading (`TabularCohort`, `load_cohort_csv`, Studio)
+
+- `pynumbra.imaging.datasets.load_cohort_csv` parses CSV cohorts using only stdlib `csv` into an immutable `TabularCohort` backed by `FeatureTable` with `ProcessingStep` lineage.
+- Explicit NA tokens (`""`, `"NA"`, `"N/A"`, `"NaN"`, `"null"`, `"none"`, `"[Not Available]"`, `"[Discrepancy]"`, `"unknown"`, `"."`) remain `np.nan` and are never silently coerced to `0.0`.
+- All sample and patient identifiers are sequentially pseudonymized (`CASE_0000`, `PAT_0000`); raw source IDs, names, MRNs, and host paths are never stored in contracts, lineage, manifests, or exceptions.
+- Optional `time_col`/`event_col` (paired, finite non-negative times and binary `{0, 1}` events), `label_col` (binary `{0, 1}`), `score_col` (finite numeric), and `subgroup_col` (missing entries preserved as `None` / `"MISSING"` bucket) are validated explicitly.
+- When loaded into PyNumbra Studio (`pynumbra studio --cbioportal` / `--cohort-csv` or `POST /api/workspace/load-tabular`), `StudioSession` runs with `cases={}` and zero fabricated 3D images or risk scores: `compute_kaplan_meier` runs whenever time/event columns exist, while `evaluate_survival` (Harrell C-index), `evaluate_classification`, `compute_classification_curves`, and `decision_curve_analysis` (skipped with `dca_skipped_scores_out_of_unit_interval` if scores lie outside `[0, 1]`) run **only** when explicit `label_col`/`score_col` columns are supplied. Per-modality missingness reuses `FeatureTable.missing_fraction_by_feature()` with non-NaN numeric statistics (`None` in strict JSON for all-NaN columns).
+
 ## 3. Known Limitations
 
 - IPCW Brier relies on non-informative (independent) censoring given the marginal cohort; covariate-dependent censoring is not yet adjusted.
@@ -46,6 +54,8 @@ Drops one present modality at a time via `MultimodalCase.with_ablated_modalities
 
 - `tests/unit/test_tabular_and_multimodal.py`: leakage isolation, NaN preservation, zero-variance features, and first-class missing modalities.
 - `tests/scientific/test_classification_survival_ablation.py`: closed-form hand-derived AUROC ties, AUPRC, ROC/PR curve integrals, deterministic stratified bootstrap CIs, Kaplan–Meier events-before-censoring ties, Greenwood pointwise CIs (including zero-survival and all-censored edge cases), Harrell C, Graf IPCW Brier (including identity with ordinary Brier when uncensored), and additive multi-omic oracle ablation.
+- `tests/scientific/test_multimodality_dicom_seg_and_datasets.py`: `load_cohort_csv` NaN preservation, sequential pseudonymization, `ProcessingStep` lineage, and strict rejection of malformed CSV headers/rows, non-numeric features, all-NaN tables, and invalid binary/survival/score columns.
+- `tests/integration/test_studio_server.py`: tabular-only `StudioSession` zero-`.npz` round-trip, real `hnsc_tcga_sample.json` CLI/HTTP loading with zero TCGA/path leakage assertions, and CSV curve/missingness/subgroup verification.
 - References:
   - Harrell, F. E., Califf, R. M., Pryor, D. B., Lee, K. L., & Rosati, R. A. (1982). *Evaluating the yield of medical tests.* JAMA.
   - Graf, E., Schmoor, C., Sauerbrei, W., & Schumacher, M. (1999). *Assessment and comparison of prognostic classification schemes for survival data.* Statistics in Medicine.

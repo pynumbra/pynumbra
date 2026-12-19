@@ -20,7 +20,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
+from numpy.typing import NDArray
+
 from pynumbra.artifacts.environment import package_version
+from pynumbra.artifacts.hashing import sha256_file
 from pynumbra.artifacts.manifest import CaseManifest, write_json_atomic, write_manifest
 from pynumbra.artifacts.run_manifest import build_run_manifest
 from pynumbra.core.dvh import compute_dvh
@@ -28,6 +32,7 @@ from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import GeometryTolerance
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import SpatialImage
+from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import (
     GeometryError,
     InputError,
@@ -35,7 +40,21 @@ from pynumbra.errors import (
     SeriesSelectionError,
     UnsupportedInputError,
 )
+from pynumbra.evaluation.classification import (
+    ClassificationCurves,
+    ClassificationMetrics,
+    compute_classification_curves,
+    evaluate_classification,
+)
+from pynumbra.evaluation.decision import DecisionCurveResult, decision_curve_analysis
+from pynumbra.evaluation.survival import (
+    KaplanMeierResult,
+    SurvivalMetrics,
+    compute_kaplan_meier,
+    evaluate_survival,
+)
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
+from pynumbra.imaging.datasets import load_cbioportal_study_json, load_cohort_csv
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
 from pynumbra.imaging.dicom_series import DicomVolumeSeries, load_mr_series, load_pet_series
 from pynumbra.imaging.nifti import save_nifti
@@ -363,6 +382,56 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Inspect a DICOM directory (CT + optional RTSTRUCT/RTDOSE) directly in Studio.",
+    )
+    studio_src.add_argument(
+        "--cbioportal",
+        type=Path,
+        default=None,
+        help="Load a cBioPortal multi-omic JSON bundle directly in Studio (tabular session).",
+    )
+    studio_src.add_argument(
+        "--cohort-csv",
+        type=Path,
+        default=None,
+        help="Load a pseudonymized CSV tabular cohort directly in Studio.",
+    )
+    studio_p.add_argument(
+        "--time-col",
+        default=None,
+        help="Survival follow-up/event time column name when using --cohort-csv.",
+    )
+    studio_p.add_argument(
+        "--event-col",
+        default=None,
+        help="Binary {0, 1} survival event indicator column name when using --cohort-csv.",
+    )
+    studio_p.add_argument(
+        "--label-col",
+        default=None,
+        help="Optional binary {0, 1} classification label column name when using --cohort-csv.",
+    )
+    studio_p.add_argument(
+        "--score-col",
+        default=None,
+        help="Optional finite numeric risk/probability score column when using --cohort-csv.",
+    )
+    studio_p.add_argument(
+        "--subgroup-col",
+        default=None,
+        help="Optional subgroup column name when using --cohort-csv.",
+    )
+    studio_p.add_argument(
+        "--patient-col",
+        default=None,
+        help=(
+            "Optional raw patient grouping column (pseudonymized to PAT_0000) "
+            "when using --cohort-csv."
+        ),
+    )
+    studio_p.add_argument(
+        "--time-unit",
+        default="months",
+        help="Time unit label for survival curves when using --cohort-csv (default: months).",
     )
     studio_p.add_argument(
         "--series",
@@ -1263,10 +1332,446 @@ def _build_dicom_studio_session(args: argparse.Namespace) -> StudioSession:
     )
 
 
+_MAX_TABULAR_PREVIEW_ROWS = 200
+_MISSING_BUCKET_LABEL = "MISSING"
+
+
+def _summarize_feature_table(tbl: FeatureTable) -> dict[str, Any]:
+    """Summarize per-feature missingness and non-NaN numeric statistics without raw IDs."""
+    miss_fracs = tbl.missing_fraction_by_feature()
+    feature_rows: list[dict[str, Any]] = []
+    for idx, name in enumerate(tbl.feature_names):
+        col = tbl.values[:, idx]
+        obs_mask = ~np.isnan(col)
+        n_obs = int(np.count_nonzero(obs_mask))
+        n_missing = int(tbl.n_samples - n_obs)
+        if n_obs > 0:
+            obs = col[obs_mask]
+            min_v: float | None = float(np.min(obs))
+            med_v: float | None = float(np.median(obs))
+            mean_v: float | None = float(np.mean(obs))
+            std_v: float | None = float(np.std(obs, ddof=0))
+        else:
+            min_v = None
+            med_v = None
+            mean_v = None
+            std_v = None
+        feature_rows.append(
+            {
+                "name": name,
+                "n_observed": n_obs,
+                "n_missing": n_missing,
+                "missing_fraction": float(miss_fracs[name]),
+                "min": min_v,
+                "median": med_v,
+                "mean": mean_v,
+                "std": std_v,
+                "unit": tbl.units.get(name),
+            }
+        )
+    return {
+        "modality": tbl.modality,
+        "n_samples": tbl.n_samples,
+        "n_features": tbl.n_features,
+        "overall_missing_fraction": float(np.mean(np.isnan(tbl.values), dtype=np.float64)),
+        "n_lineage_steps": len(tbl.lineage),
+        "lineage": [step.to_dict() for step in tbl.lineage],
+        "features": feature_rows,
+    }
+
+
+def _subgroup_counts_from_values(values: Sequence[str | None]) -> dict[str, int]:
+    """Count subgroup labels while retaining an explicit ``MISSING`` bucket."""
+    counts: Counter[str] = Counter()
+    for val in values:
+        if val is None or not str(val).strip():
+            counts[_MISSING_BUCKET_LABEL] += 1
+        else:
+            counts[str(val).strip()] += 1
+    return dict(sorted(counts.items()))
+
+
+def _cbioportal_subgroup_distributions(
+    clinical: FeatureTable,
+) -> tuple[str | None, dict[str, dict[str, int]]]:
+    """Derive pseudonymous clinical subgroup counts strictly from encoded ``FeatureTable``."""
+    label_maps: dict[str, dict[int, str]] = {
+        "HPV_STATUS_P16": {0: "negative", 1: "positive"},
+        "CLINICAL_STAGE": {1: "Stage I", 2: "Stage II", 3: "Stage III", 4: "Stage IV"},
+        "SEX": {0: "female", 1: "male"},
+    }
+    col_by_name = {name: idx for idx, name in enumerate(clinical.feature_names)}
+    dists: dict[str, dict[str, int]] = {}
+    for attr in ("HPV_STATUS_P16", "CLINICAL_STAGE", "SEX"):
+        if attr not in col_by_name:
+            continue
+        col = clinical.values[:, col_by_name[attr]]
+        mapping = label_maps[attr]
+        labels: list[str | None] = []
+        for raw_v in col:
+            fv = float(raw_v)
+            if np.isnan(fv):
+                labels.append(None)
+            else:
+                labels.append(mapping.get(round(fv), str(fv)))
+        dists[attr] = _subgroup_counts_from_values(labels)
+    primary: str | None = None
+    for candidate in ("HPV_STATUS_P16", "CLINICAL_STAGE", "SEX"):
+        if candidate in dists:
+            primary = candidate
+            break
+    return primary, dists
+
+
+def _build_tabular_rows_preview(
+    tables: Sequence[FeatureTable],
+    *,
+    sample_ids: Sequence[str],
+    patient_ids: Sequence[str],
+    event_times: NDArray[np.float64] | None,
+    event_observed: NDArray[np.int64] | None,
+    labels: NDArray[np.int64] | None,
+    scores: NDArray[np.float64] | None,
+    subgroups: Sequence[str | None] | None,
+    max_rows: int = _MAX_TABULAR_PREVIEW_ROWS,
+) -> list[dict[str, Any]]:
+    """Build pseudonymous per-sample missingness and outcome preview rows for Tab 4."""
+    n_total_features = sum(t.n_features for t in tables)
+    limit = min(len(sample_ids), max_rows)
+    rows: list[dict[str, Any]] = []
+    for i in range(limit):
+        mod_missing: dict[str, int] = {}
+        n_miss_total = 0
+        for tbl in tables:
+            n_m = int(np.count_nonzero(np.isnan(tbl.values[i, :])))
+            mod_missing[tbl.modality] = n_m
+            n_miss_total += n_m
+        miss_frac = float(n_miss_total / n_total_features) if n_total_features > 0 else 0.0
+        sg_raw = subgroups[i] if subgroups is not None else None
+        sg_val = (
+            sg_raw
+            if (sg_raw is not None and str(sg_raw).strip())
+            else (_MISSING_BUCKET_LABEL if subgroups is not None else None)
+        )
+        rows.append(
+            {
+                "case_id": sample_ids[i],
+                "patient_id": patient_ids[i],
+                "subgroup": sg_val,
+                "event_time": float(event_times[i]) if event_times is not None else None,
+                "event_observed": int(event_observed[i]) if event_observed is not None else None,
+                "label": int(labels[i]) if labels is not None else None,
+                "score": float(scores[i]) if scores is not None else None,
+                "n_missing_features": n_miss_total,
+                "n_total_features": n_total_features,
+                "missing_fraction": miss_frac,
+                "modality_missing": mod_missing,
+            }
+        )
+    return rows
+
+
+def _assemble_tabular_studio_session(
+    path: Path,
+    *,
+    fmt: str = "auto",
+    time_col: str | None = None,
+    event_col: str | None = None,
+    label_col: str | None = None,
+    score_col: str | None = None,
+    subgroup_col: str | None = None,
+    patient_col: str | None = None,
+    time_unit: str = "months",
+) -> StudioSession:
+    """Load a cBioPortal JSON or CSV cohort into a tabular-only :class:`StudioSession`."""
+    target = path.expanduser()
+    if not target.exists() or not target.is_file():
+        raise InputError(f"Tabular cohort file does not exist: {target.name}")
+
+    norm_fmt = fmt.strip().lower()
+    if norm_fmt == "auto":
+        suffix = target.suffix.lower()
+        if suffix == ".json":
+            norm_fmt = "cbioportal"
+        elif suffix == ".csv":
+            norm_fmt = "csv"
+        else:
+            raise UnsupportedInputError(
+                f"Cannot infer tabular format from extension {suffix!r}; "
+                "specify 'cbioportal' or 'csv'."
+            )
+    elif norm_fmt not in {"cbioportal", "csv"}:
+        raise InputError(f"Unsupported tabular format {fmt!r}; choose auto, cbioportal, or csv.")
+
+    source_sha256 = sha256_file(target)
+    findings: list[Finding] = []
+    km_res: KaplanMeierResult | None = None
+    surv_res: SurvivalMetrics | None = None
+    cls_res: ClassificationMetrics | None = None
+    cls_curves: ClassificationCurves | None = None
+    dca_res: DecisionCurveResult | None = None
+
+    if norm_fmt == "cbioportal":
+        cb_cohort = load_cbioportal_study_json(target)
+        tables = (cb_cohort.clinical, cb_cohort.mutations, cb_cohort.transcriptomics)
+        modalities = [_summarize_feature_table(t) for t in tables]
+        n_samples = len(cb_cohort.sample_ids)
+        n_patients = len(set(cb_cohort.patient_ids))
+        n_events = int(np.count_nonzero(cb_cohort.event_observed == 1))
+        n_censored = int(np.count_nonzero(cb_cohort.event_observed == 0))
+        km_res = compute_kaplan_meier(
+            cb_cohort.event_times_months,
+            cb_cohort.event_observed,
+            time_unit="months",
+            ci_level=0.95,
+        )
+        findings.extend(km_res.findings)
+        primary_sg_col, sg_dists = _cbioportal_subgroup_distributions(cb_cohort.clinical)
+        primary_sg_values: list[str | None] | None = None
+        if primary_sg_col is not None:
+            p_idx = cb_cohort.clinical.feature_names.index(primary_sg_col)
+            lmap = {
+                "HPV_STATUS_P16": {0: "negative", 1: "positive"},
+                "CLINICAL_STAGE": {1: "Stage I", 2: "Stage II", 3: "Stage III", 4: "Stage IV"},
+                "SEX": {0: "female", 1: "male"},
+            }[primary_sg_col]
+            primary_sg_values = [
+                None if np.isnan(float(v)) else lmap.get(round(float(v)), str(float(v)))
+                for v in cb_cohort.clinical.values[:, p_idx]
+            ]
+        rows_preview = _build_tabular_rows_preview(
+            tables,
+            sample_ids=cb_cohort.sample_ids,
+            patient_ids=cb_cohort.patient_ids,
+            event_times=cb_cohort.event_times_months,
+            event_observed=cb_cohort.event_observed,
+            labels=None,
+            scores=None,
+            subgroups=primary_sg_values,
+        )
+        cohort_name = cb_cohort.study_id
+        resolved_time_unit: str | None = "months"
+        has_survival = True
+        has_labels = False
+        has_scores = False
+        lineage_list = [s.to_dict() for s in cb_cohort.clinical.lineage]
+        title = f"PyNumbra Studio — {cohort_name} (cBioPortal Multi-Omic)"
+        manifest_params: dict[str, Any] = {
+            "format": "cbioportal",
+            "cohort_name": cohort_name,
+            "n_samples": n_samples,
+            "time_unit": "months",
+        }
+    else:
+        csv_cohort = load_cohort_csv(
+            target,
+            time_col=time_col,
+            event_col=event_col,
+            label_col=label_col,
+            score_col=score_col,
+            subgroup_col=subgroup_col,
+            patient_col=patient_col,
+            time_unit=time_unit,
+        )
+        tables = (csv_cohort.features,)
+        modalities = [_summarize_feature_table(csv_cohort.features)]
+        n_samples = len(csv_cohort.sample_ids)
+        n_patients = len(set(csv_cohort.patient_ids))
+        has_survival = csv_cohort.event_times is not None and csv_cohort.event_observed is not None
+        has_labels = csv_cohort.labels is not None
+        has_scores = csv_cohort.scores is not None
+        resolved_time_unit = csv_cohort.time_unit if has_survival else None
+        n_events = (
+            int(np.count_nonzero(csv_cohort.event_observed == 1))
+            if csv_cohort.event_observed is not None
+            else None
+        )
+        n_censored = (
+            int(np.count_nonzero(csv_cohort.event_observed == 0))
+            if csv_cohort.event_observed is not None
+            else None
+        )
+        if csv_cohort.event_times is not None and csv_cohort.event_observed is not None:
+            km_res = compute_kaplan_meier(
+                csv_cohort.event_times,
+                csv_cohort.event_observed,
+                time_unit=csv_cohort.time_unit or time_unit,
+                ci_level=0.95,
+            )
+            findings.extend(km_res.findings)
+            if csv_cohort.scores is not None:
+                surv_res = evaluate_survival(
+                    csv_cohort.event_times,
+                    csv_cohort.event_observed,
+                    csv_cohort.scores,
+                )
+                findings.extend(surv_res.findings)
+        if csv_cohort.labels is not None and csv_cohort.scores is not None:
+            cls_res = evaluate_classification(
+                csv_cohort.labels,
+                csv_cohort.scores,
+                threshold=0.5,
+                probabilities_calibrated=False,
+            )
+            cls_curves = compute_classification_curves(
+                csv_cohort.labels,
+                csv_cohort.scores,
+                threshold=0.5,
+            )
+            findings.extend(cls_res.findings)
+            in_unit = bool(np.all((csv_cohort.scores >= 0.0) & (csv_cohort.scores <= 1.0)))
+            both_classes = bool(np.any(csv_cohort.labels == 0) and np.any(csv_cohort.labels == 1))
+            if in_unit and both_classes:
+                dca_res = decision_curve_analysis(csv_cohort.labels, csv_cohort.scores)
+                findings.extend(dca_res.findings)
+            elif not in_unit:
+                findings.append(
+                    Finding(
+                        code="dca_skipped_scores_out_of_unit_interval",
+                        severity="info",
+                        message=(
+                            "Skipped Decision Curve Analysis because score_col values lie "
+                            "outside [0, 1] (raw scores are not calibrated probabilities)."
+                        ),
+                    )
+                )
+
+        sg_dists = {}
+        primary_sg_col = None
+        if csv_cohort.subgroups is not None:
+            primary_sg_col = subgroup_col or "subgroup"
+            sg_dists[primary_sg_col] = _subgroup_counts_from_values(csv_cohort.subgroups)
+
+        rows_preview = _build_tabular_rows_preview(
+            tables,
+            sample_ids=csv_cohort.sample_ids,
+            patient_ids=csv_cohort.patient_ids,
+            event_times=csv_cohort.event_times,
+            event_observed=csv_cohort.event_observed,
+            labels=csv_cohort.labels,
+            scores=csv_cohort.scores,
+            subgroups=csv_cohort.subgroups,
+        )
+        cohort_name = csv_cohort.cohort_name
+        lineage_list = [s.to_dict() for s in csv_cohort.lineage]
+        title = f"PyNumbra Studio — {cohort_name} (Tabular CSV)"
+        manifest_params = {
+            "format": "csv",
+            "cohort_name": cohort_name,
+            "n_samples": n_samples,
+            "time_col": time_col,
+            "event_col": event_col,
+            "label_col": label_col,
+            "score_col": score_col,
+            "subgroup_col": subgroup_col,
+            "time_unit": resolved_time_unit,
+        }
+
+    n_features_total = sum(int(m["n_features"]) for m in modalities)
+    tabular_payload: dict[str, Any] = {
+        "format": norm_fmt,
+        "cohort_name": cohort_name,
+        "n_samples": n_samples,
+        "n_patients": n_patients,
+        "n_features_total": n_features_total,
+        "has_survival": has_survival,
+        "time_unit": resolved_time_unit,
+        "n_events": n_events,
+        "n_censored": n_censored,
+        "has_labels": has_labels,
+        "has_scores": has_scores,
+        "source_sha256": source_sha256,
+        "modalities": modalities,
+        "subgroup_column": primary_sg_col,
+        "subgroup_counts": sg_dists.get(primary_sg_col, {}) if primary_sg_col else {},
+        "subgroup_distributions": sg_dists,
+        "rows_truncated": n_samples > len(rows_preview),
+        "n_rows_shown": len(rows_preview),
+        "rows": rows_preview,
+        "lineage": lineage_list,
+    }
+    run_m = build_run_manifest(
+        run_id=f"studio_tabular_{source_sha256[:8]}",
+        workflow="studio.tabular_load",
+        status="completed",
+        input_digests={"source_file_sha256": source_sha256},
+        parameters=manifest_params,
+        outputs={
+            "n_patients": n_patients,
+            "n_events": n_events,
+            "n_censored": n_censored,
+            "n_modalities": len(modalities),
+            "n_features_total": n_features_total,
+            "has_kaplan_meier": km_res is not None,
+            "has_survival_c_index": surv_res is not None,
+            "has_classification": cls_res is not None,
+            "has_decision_curve": dca_res is not None,
+        },
+        findings=tuple(findings),
+    )
+    return StudioSession(
+        title=title,
+        cases={},
+        tabular_cohort=tabular_payload,
+        kaplan_meier=km_res,
+        survival=surv_res,
+        classification=cls_res,
+        classification_curves=cls_curves,
+        decision_curve=dca_res,
+        manifests=(run_m,),
+        is_synthetic_demo=False,
+    )
+
+
+def _load_tabular_for_studio(
+    path: str,
+    *,
+    fmt: str = "auto",
+    time_col: str | None = None,
+    event_col: str | None = None,
+    label_col: str | None = None,
+    score_col: str | None = None,
+    subgroup_col: str | None = None,
+    patient_col: str | None = None,
+    time_unit: str = "months",
+) -> StudioSession:
+    return _assemble_tabular_studio_session(
+        Path(path),
+        fmt=fmt,
+        time_col=time_col,
+        event_col=event_col,
+        label_col=label_col,
+        score_col=score_col,
+        subgroup_col=subgroup_col,
+        patient_col=patient_col,
+        time_unit=time_unit,
+    )
+
+
 def _handle_studio(args: argparse.Namespace) -> int:
     if args.dicom_dir is not None:
         session = _build_dicom_studio_session(args)
         preset_key = "dicom_study"
+    elif args.cbioportal is not None:
+        session = _assemble_tabular_studio_session(
+            args.cbioportal,
+            fmt="cbioportal",
+            time_unit=str(args.time_unit),
+        )
+        preset_key = "tabular_cohort"
+    elif args.cohort_csv is not None:
+        session = _assemble_tabular_studio_session(
+            args.cohort_csv,
+            fmt="csv",
+            time_col=args.time_col,
+            event_col=args.event_col,
+            label_col=args.label_col,
+            score_col=args.score_col,
+            subgroup_col=args.subgroup_col,
+            patient_col=args.patient_col,
+            time_unit=str(args.time_unit),
+        )
+        preset_key = "tabular_cohort"
     elif args.session is not None:
         session = StudioSession.load(args.session)
         preset_key = "saved_session"
@@ -1283,6 +1788,7 @@ def _handle_studio(args: argparse.Namespace) -> int:
         dicom_scanner=_scan_dicom_for_studio,
         dicom_loader=_load_dicom_for_studio,
         slicer_exporter=_export_case_for_slicer_from_studio,
+        tabular_loader=_load_tabular_for_studio,
     )
     serve_studio(
         workspace,

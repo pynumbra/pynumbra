@@ -452,6 +452,7 @@ class StudioSession:
     case_manifests: tuple[CaseManifest, ...] = ()
     is_synthetic_demo: bool = False
     modality_ablation_meta: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    tabular_cohort: Mapping[str, Any] | None = None
     _cached_sections: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
@@ -468,11 +469,25 @@ class StudioSession:
         return bounds
 
     def __post_init__(self) -> None:
-        """Freeze session mappings and verify non-empty case dictionary."""
+        """Freeze session mappings and verify non-empty cases or tabular cohort data."""
         if not self.title.strip():
             raise ContractViolationError("StudioSession.title must be non-empty.")
-        if not self.cases:
-            raise InputError("StudioSession must contain at least one StudioCaseBundle.")
+        normalized_tabular: Mapping[str, Any] | None = None
+        if self.tabular_cohort is not None:
+            if not isinstance(cast(Any, self.tabular_cohort), Mapping):
+                raise ContractViolationError(
+                    "StudioSession.tabular_cohort must be a mapping or None."
+                )
+            normalized_tabular = MappingProxyType(dict(self.tabular_cohort))
+        cached_tab = self._cached_sections.get("tabular_cohort")
+        has_tabular = bool(normalized_tabular) or (
+            isinstance(cached_tab, Mapping) and bool(cast(Mapping[str, Any], cached_tab))
+        )
+        if not self.cases and not has_tabular:
+            raise InputError(
+                "StudioSession must contain at least one StudioCaseBundle or a non-empty "
+                "tabular_cohort payload."
+            )
         object.__setattr__(self, "cases", MappingProxyType(dict(self.cases)))
         object.__setattr__(self, "dvh_curves", MappingProxyType(dict(self.dvh_curves)))
         object.__setattr__(
@@ -486,7 +501,15 @@ class StudioSession:
             "modality_ablation_meta",
             MappingProxyType(dict(self.modality_ablation_meta)),
         )
+        object.__setattr__(self, "tabular_cohort", normalized_tabular)
         object.__setattr__(self, "_cached_sections", MappingProxyType(dict(self._cached_sections)))
+
+    def tabular_payload(self) -> dict[str, Any] | None:
+        """Return serialized tabular or multi-omic cohort payload, if present."""
+        if self.tabular_cohort is not None:
+            return dict(self.tabular_cohort)
+        cached = self._cached_sections.get("tabular_cohort")
+        return dict(cast(Mapping[str, Any], cached)) if isinstance(cached, Mapping) else None
 
     def cohort_payload(self) -> dict[str, Any] | None:
         """Return serialized cohort evaluation payload, if present."""
@@ -693,6 +716,7 @@ class StudioSession:
             "interventions": self.interventions_payload(),
             "discovery": self.discovery_payload(),
             "extraction_audit": self.nlp_payload(),
+            "tabular_cohort": self.tabular_payload(),
             "run_manifests": self.manifests_payload(),
             "case_manifests": self.case_manifests_payload(),
         }
@@ -702,10 +726,17 @@ class StudioSession:
         analytics = self.analytics_payload()
         interventions = self.interventions_payload()
         discovery = self.discovery_payload()
+        tabular = self.tabular_payload()
+        raw_tab_n: Any = tabular.get("n_samples", 0) if isinstance(tabular, Mapping) else 0
+        n_tabular_samples = (
+            int(raw_tab_n) if isinstance(raw_tab_n, int) and not isinstance(raw_tab_n, bool) else 0
+        )
         return {
             "title": self.title,
             "is_synthetic_demo": bool(self.is_synthetic_demo),
             "n_cases": len(self.cases),
+            "has_tabular": tabular is not None,
+            "n_tabular_samples": n_tabular_samples,
             "cases": [self.cases[cid].to_summary_dict() for cid in sorted(self.cases)],
             "model_spec": self.model_spec_payload(),
             "has_cohort": self.cohort_payload() is not None,
@@ -903,8 +934,9 @@ class StudioSession:
         """Persist session metadata and compressed numeric case arrays cleanly to disk."""
         out_dir = Path(directory)
         out_dir.mkdir(parents=True, exist_ok=True)
-        arrays_dir = out_dir / "cases"
-        arrays_dir.mkdir(exist_ok=True)
+        if self.cases:
+            arrays_dir = out_dir / "cases"
+            arrays_dir.mkdir(exist_ok=True)
 
         case_entries: list[dict[str, Any]] = []
         for cid in sorted(self.cases):
@@ -966,6 +998,7 @@ class StudioSession:
             "interventions": self.interventions_payload(),
             "discovery": self.discovery_payload(),
             "extraction_audit": self.nlp_payload(),
+            "tabular_cohort": self.tabular_payload(),
             "manifests": self.manifests_payload(),
             "case_manifests": self.case_manifests_payload(),
             "is_synthetic_demo": bool(self.is_synthetic_demo),
@@ -1166,11 +1199,21 @@ class StudioSession:
             raise ContractViolationError(
                 "Studio session 'modality_ablation_meta' must be a JSON object or null."
             )
+        raw_tabular = raw.get("tabular_cohort")
+        if raw_tabular is None:
+            tabular_loaded: dict[str, Any] | None = None
+        elif isinstance(raw_tabular, Mapping):
+            tabular_loaded = dict(cast(Mapping[str, Any], raw_tabular))
+        else:
+            raise ContractViolationError(
+                "Studio session 'tabular_cohort' must be a JSON object or null."
+            )
         return cls(
             title=raw["title"],
             cases=cases,
             is_synthetic_demo=is_synthetic_demo,
             modality_ablation_meta=mod_meta,
+            tabular_cohort=tabular_loaded,
             _cached_sections=cached,
         )
 

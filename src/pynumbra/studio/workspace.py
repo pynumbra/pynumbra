@@ -79,6 +79,7 @@ __all__ = [
     "DicomScanFn",
     "SlicerExportFn",
     "StudioWorkspace",
+    "TabularLoadFn",
     "build_brain_multimodal_session",
 ]
 
@@ -115,6 +116,26 @@ class SlicerExportFn(Protocol):
         case_manifest: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Export ``bundle`` into ``output_dir`` and return a sanitized summary mapping."""
+        ...
+
+
+class TabularLoadFn(Protocol):
+    """Callback protocol for loading a tabular or multi-omic cohort into a Studio session."""
+
+    def __call__(
+        self,
+        path: str,
+        *,
+        fmt: str = "auto",
+        time_col: str | None = None,
+        event_col: str | None = None,
+        label_col: str | None = None,
+        score_col: str | None = None,
+        subgroup_col: str | None = None,
+        patient_col: str | None = None,
+        time_unit: str = "months",
+    ) -> StudioSession:
+        """Load a cBioPortal JSON or CSV cohort from ``path`` into a :class:`StudioSession`."""
         ...
 
 
@@ -1048,6 +1069,7 @@ class StudioWorkspace:
         dicom_scanner: DicomScanFn | None = None,
         dicom_loader: DicomLoadFn | None = None,
         slicer_exporter: SlicerExportFn | None = None,
+        tabular_loader: TabularLoadFn | None = None,
         adapters: Mapping[str, ModelAdapter] | None = None,
         default_model_key: str | None = None,
         include_demo_adapters: bool = True,
@@ -1058,6 +1080,7 @@ class StudioWorkspace:
         self._dicom_scanner = dicom_scanner
         self._dicom_loader = dicom_loader
         self._slicer_exporter = slicer_exporter
+        self._tabular_loader = tabular_loader
         self._has_torch = importlib.util.find_spec("torch") is not None
         self._adapters: dict[str, ModelAdapter] = {}
         self._adapter_meta: dict[str, tuple[bool, str]] = {}
@@ -1191,6 +1214,7 @@ class StudioWorkspace:
         """Return workspace configuration, available presets, models, and local data hints."""
         with self._lock:
             data_hints: list[str] = []
+            tabular_hints: list[str] = []
             pub_dir = Path("data/public_validation")
             if pub_dir.is_dir():
                 data_hints = sorted(
@@ -1198,6 +1222,13 @@ class StudioWorkspace:
                     for p in pub_dir.iterdir()
                     if p.is_dir() and next(p.rglob("*.dcm"), None) is not None
                 )[:6]
+                tabular_hints = sorted(
+                    str(p)
+                    for p in pub_dir.rglob("*")
+                    if p.is_file()
+                    and p.suffix.lower() in {".json", ".csv"}
+                    and not p.name.startswith(".")
+                )[:8]
             return {
                 "preset_key": self._preset_key,
                 "available_presets": [
@@ -1231,8 +1262,10 @@ class StudioWorkspace:
                 "can_scan_dicom": self._dicom_scanner is not None
                 and self._dicom_loader is not None,
                 "can_export_slicer": self._slicer_exporter is not None,
+                "can_load_tabular": self._tabular_loader is not None,
                 "has_torch": self._has_torch,
                 "local_data_hints": data_hints,
+                "local_tabular_hints": tabular_hints,
             }
 
     def switch_preset(self, preset_key: str) -> dict[str, Any]:
@@ -1468,10 +1501,80 @@ class StudioWorkspace:
                 case_manifests=merged_case_manifests,
                 is_synthetic_demo=False,
                 modality_ablation_meta={},
+                tabular_cohort=existing.tabular_cohort,
                 _cached_sections=cached_sections,
             )
             self._preset_key = "dicom_study"
             return self._session.overview_dict()
+
+    def load_tabular_cohort(
+        self,
+        path: str,
+        *,
+        fmt: str = "auto",
+        time_col: str | None = None,
+        event_col: str | None = None,
+        label_col: str | None = None,
+        score_col: str | None = None,
+        subgroup_col: str | None = None,
+        patient_col: str | None = None,
+        time_unit: str = "months",
+    ) -> dict[str, Any]:
+        """Delegate tabular / multi-omic cohort loading to the injected callback."""
+        if self._tabular_loader is None:
+            raise CapabilityError(
+                "tabular_loader",
+                "studio_workspace",
+                "Tabular/multi-omic cohort loading unavailable unless Studio runs via "
+                "`pynumbra studio`.",
+            )
+        if type(path) is not str or not path.strip():
+            raise InputError("path must be a non-empty string.")
+        if type(fmt) is not str or fmt.strip().lower() not in {"auto", "cbioportal", "csv"}:
+            raise InputError(f"Unsupported tabular format {fmt!r}; choose auto, cbioportal, csv.")
+        if type(time_unit) is not str or not time_unit.strip():
+            raise InputError("time_unit must be a non-empty string.")
+
+        def _norm_opt_col(name: str, value: str | None) -> str | None:
+            if value is None:
+                return None
+            if type(value) is not str:
+                raise InputError(f"{name} must be a string or None.")
+            stripped = value.strip()
+            return stripped or None
+
+        new_sess = self._tabular_loader(
+            path.strip(),
+            fmt=fmt.strip().lower(),
+            time_col=_norm_opt_col("time_col", time_col),
+            event_col=_norm_opt_col("event_col", event_col),
+            label_col=_norm_opt_col("label_col", label_col),
+            score_col=_norm_opt_col("score_col", score_col),
+            subgroup_col=_norm_opt_col("subgroup_col", subgroup_col),
+            patient_col=_norm_opt_col("patient_col", patient_col),
+            time_unit=time_unit.strip(),
+        )
+        with self._lock:
+            self._session = new_sess
+            self._preset_key = "tabular_cohort"
+            self._active_modalities_by_case.clear()
+            self._sync_patient_ids(self._session, reset=True)
+            return self._session.overview_dict()
+
+    def _require_imaging_case(self, case_id: str | None) -> str:
+        """Validate that the active session contains spatial imaging volumes and pick a case."""
+        if not self._session.cases:
+            raise CapabilityError(
+                "imaging_cases",
+                "studio_workspace",
+                "Active session contains no spatial imaging volumes (tabular / multi-omic "
+                "session only). Load a DICOM directory or synthetic preset to use imaging "
+                "and Neural Explorer routes.",
+            )
+        cid = case_id if case_id else sorted(self._session.cases)[0]
+        if cid not in self._session.cases:
+            raise InputError(f"Unknown case_id {cid!r}.")
+        return cid
 
     def export_case_for_slicer(
         self,
@@ -1490,6 +1593,12 @@ class StudioWorkspace:
         if type(output_dir) is not str or not output_dir.strip():
             raise InputError("output_dir must be a non-empty string.")
         with self._lock:
+            if not self._session.cases:
+                raise CapabilityError(
+                    "imaging_cases",
+                    "studio_workspace",
+                    "Active session contains no spatial imaging volumes for 3D Slicer export.",
+                )
             if case_id not in self._session.cases:
                 raise InputError(f"Unknown case_id {case_id!r}.")
             bundle = self._session.cases[case_id]
@@ -1757,6 +1866,7 @@ class StudioWorkspace:
             case_manifests=s.case_manifests,
             is_synthetic_demo=s.is_synthetic_demo,
             modality_ablation_meta=s.modality_ablation_meta,
+            tabular_cohort=s.tabular_cohort,
             _cached_sections=preserved_cache,
         )
 
@@ -1795,6 +1905,13 @@ class StudioWorkspace:
 
         with self._lock:
             s = self._session
+            if not s.cases:
+                raise CapabilityError(
+                    "imaging_cases",
+                    "studio_workspace",
+                    "Active session contains no spatial imaging volumes (tabular / multi-omic "
+                    "session only); imaging model evaluation is unavailable.",
+                )
             adapter = self.active_adapter
             if case_ids is None:
                 target_ids = sorted(s.cases)
@@ -2099,6 +2216,7 @@ class StudioWorkspace:
                 case_manifests=s.case_manifests,
                 is_synthetic_demo=s.is_synthetic_demo,
                 modality_ablation_meta=s.modality_ablation_meta,
+                tabular_cohort=s.tabular_cohort,
                 _cached_sections=preserved_cache,
             )
             return {
@@ -2121,16 +2239,14 @@ class StudioWorkspace:
         with self._lock:
             if model_key not in self._adapters:
                 raise InputError(f"Unknown model key {model_key!r}.")
+            cid = self._require_imaging_case(case_id)
             self._active_model_key = model_key
-            cid = case_id or sorted(self._session.cases)[0]
             return self.explorer_overview(case_id=cid)
 
     def explorer_overview(self, *, case_id: str | None = None) -> dict[str, Any]:
         """Inspect active model architecture streams, executed graph, and slice baseline."""
         with self._lock:
-            cid = case_id or sorted(self._session.cases)[0]
-            if cid not in self._session.cases:
-                raise InputError(f"Unknown case_id {cid!r}.")
+            cid = self._require_imaging_case(case_id)
             bundle = self._session.cases[cid]
             adapter = self.active_adapter
             is_mm = _is_brain_fusion_adapter(adapter)
@@ -2246,8 +2362,7 @@ class StudioWorkspace:
     ) -> dict[str, Any]:
         """Extract actual per-channel 2D activation maps from ``layer_name`` at ``slice_index``."""
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             adapter = self.active_adapter
             if ModelCapability.ACTIVATIONS not in adapter.capabilities():
                 raise CapabilityError(
@@ -2315,8 +2430,7 @@ class StudioWorkspace:
     ) -> dict[str, Any]:
         """Run live channel ablation via PyTorch forward hook and return prediction delta maps."""
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             adapter = self.active_adapter
             if ModelCapability.ACTIVATIONS not in adapter.capabilities():
                 raise CapabilityError(
@@ -2441,8 +2555,7 @@ class StudioWorkspace:
             (default ``-1000.0``, e.g., air in HU).
         """
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             if radius < 1 or radius > 24:
                 raise ContractViolationError(f"Occlusion radius must be in [1, 24], got {radius}.")
             bundle = self._session.cases[case_id]
@@ -2521,8 +2634,7 @@ class StudioWorkspace:
     ) -> dict[str, Any]:
         """Toggle multimodal encoder branches live to probe fusion & dual-head response."""
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             adapter = self.active_adapter
             if ModelCapability.ACTIVATIONS not in adapter.capabilities() or not hasattr(
                 getattr(adapter, "module", None), "active_branches"

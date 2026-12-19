@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,9 +27,26 @@ from pynumbra.errors import ContractViolationError, InputError
 __all__ = [
     "CBioportalCohort",
     "OpenKBPCase",
+    "TabularCohort",
     "load_cbioportal_study_json",
+    "load_cohort_csv",
     "load_openkbp_case_csv",
 ]
+
+_MISSING_TOKENS: frozenset[str] = frozenset(
+    {
+        "",
+        "na",
+        "n/a",
+        "nan",
+        "null",
+        "none",
+        "[not available]",
+        "[discrepancy]",
+        "unknown",
+        ".",
+    }
+)
 
 
 @dataclass(frozen=True, eq=False)
@@ -62,6 +80,376 @@ class OpenKBPCase:
     dose: SpatialImage | None
     possible_dose_mask: SpatialImage | None
     masks: dict[str, SpatialImage]
+
+
+@dataclass(frozen=True, eq=False)
+class TabularCohort:
+    """Pseudonymized tabular or multi-omic cohort parsed from a CSV file.
+
+    Raw source identifiers, patient names, and MRNs are never stored. Every row
+    receives a sequential pseudonym (``CASE_0000``, ``PAT_0000``), and missing
+    feature measurements remain explicit ``np.nan`` inside :attr:`features`.
+    """
+
+    cohort_name: str
+    sample_ids: tuple[str, ...]
+    patient_ids: tuple[str, ...]
+    features: FeatureTable
+    event_times: NDArray[np.float64] | None = None
+    event_observed: NDArray[np.int64] | None = None
+    time_unit: str | None = None
+    labels: NDArray[np.int64] | None = None
+    scores: NDArray[np.float64] | None = None
+    subgroups: tuple[str | None, ...] | None = None
+    case_records: tuple[CaseRecord, ...] = ()
+    lineage: tuple[ProcessingStep, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Validate cohort name and freeze optional numeric target arrays."""
+        if type(self.cohort_name) is not str or not self.cohort_name.strip():
+            raise ContractViolationError("TabularCohort.cohort_name must be a non-empty string.")
+        object.__setattr__(self, "cohort_name", self.cohort_name.strip())
+        if (self.event_times is None) != (self.event_observed is None):
+            raise ContractViolationError(
+                "TabularCohort event_times and event_observed must be provided together."
+            )
+        for name, dtype in (
+            ("event_times", np.float64),
+            ("event_observed", np.int64),
+            ("labels", np.int64),
+            ("scores", np.float64),
+        ):
+            raw_arr = getattr(self, name)
+            if raw_arr is not None:
+                frozen = np.array(raw_arr, dtype=dtype, copy=True)
+                frozen.flags.writeable = False
+                object.__setattr__(self, name, frozen)
+        if self.subgroups is not None:
+            object.__setattr__(self, "subgroups", tuple(self.subgroups))
+        object.__setattr__(self, "lineage", tuple(self.lineage))
+
+
+def _is_missing_token(raw_val: str | None) -> bool:
+    return raw_val is None or raw_val.strip().lower() in _MISSING_TOKENS
+
+
+def _parse_binary_cell(raw_val: str, *, col_name: str, row_idx: int) -> int:
+    text = raw_val.strip()
+    if _is_missing_token(text):
+        raise InputError(
+            f"Missing value in binary column {col_name!r} at data row {row_idx}; "
+            "expected explicit 0 or 1."
+        )
+    try:
+        num = float(text)
+    except ValueError as exc:
+        raise InputError(
+            f"Non-numeric value in binary column {col_name!r} at data row {row_idx}; "
+            "expected explicit 0 or 1."
+        ) from exc
+    if not math.isfinite(num) or num not in (0.0, 1.0):
+        raise InputError(
+            f"Invalid value in binary column {col_name!r} at data row {row_idx}; "
+            "expected explicit 0 or 1."
+        )
+    return int(num)
+
+
+def _parse_finite_float_cell(
+    raw_val: str,
+    *,
+    col_name: str,
+    row_idx: int,
+    non_negative: bool = False,
+) -> float:
+    text = raw_val.strip()
+    if _is_missing_token(text):
+        raise InputError(
+            f"Missing value in numeric column {col_name!r} at data row {row_idx}; "
+            "expected a finite number."
+        )
+    try:
+        num = float(text)
+    except ValueError as exc:
+        raise InputError(
+            f"Non-numeric value in numeric column {col_name!r} at data row {row_idx}."
+        ) from exc
+    if not math.isfinite(num):
+        raise InputError(f"Non-finite value in numeric column {col_name!r} at data row {row_idx}.")
+    if non_negative and num < 0.0:
+        raise InputError(
+            f"Negative value in non-negative column {col_name!r} at data row {row_idx}."
+        )
+    return num
+
+
+def load_cohort_csv(
+    path: str | Path,
+    *,
+    time_col: str | None = None,
+    event_col: str | None = None,
+    label_col: str | None = None,
+    score_col: str | None = None,
+    subgroup_col: str | None = None,
+    patient_col: str | None = None,
+    time_unit: str = "months",
+    cohort_name: str | None = None,
+) -> TabularCohort:
+    """Parse a CSV cohort table into a pseudonymized :class:`TabularCohort`.
+
+    Uses only the Python standard library ``csv`` module. Missing feature cells
+    matching explicit NA/blank tokens remain ``np.nan`` (never coerced to
+    ``0.0``). All row and patient identifiers are pseudonymized sequentially to
+    ``CASE_0000`` / ``PAT_0000`` so raw source IDs, names, or MRNs are never
+    retained in output contracts, lineage, or exceptions.
+
+    Parameters
+    ----------
+    path : str | pathlib.Path
+        Path to a UTF-8 CSV file with a unique non-empty header row.
+    time_col : str | None, optional
+        Column name containing finite non-negative follow-up/event times
+        (measured in ``time_unit``). Must be supplied together with ``event_col``.
+    event_col : str | None, optional
+        Column name containing binary ``{0, 1}`` event indicators. Must be
+        supplied together with ``time_col``.
+    label_col : str | None, optional
+        Optional column name containing binary ``{0, 1}`` classification labels.
+    score_col : str | None, optional
+        Optional column name containing finite numeric risk or probability scores.
+    subgroup_col : str | None, optional
+        Optional column name containing subgroup labels (missing entries are
+        preserved as ``None``).
+    patient_col : str | None, optional
+        Optional column name used strictly for patient-level grouping before
+        replacing distinct values with sequential ``PAT_0000`` pseudonyms.
+    time_unit : str, optional
+        Unit label for ``time_col`` (e.g., ``"months"``, ``"days"``). Defaults to
+        ``"months"``.
+    cohort_name : str | None, optional
+        Optional display name recorded in metadata/lineage. Defaults to the CSV
+        file stem (never the parent directory path).
+
+    Returns
+    -------
+    TabularCohort
+        Pseudonymized cohort with validated ``FeatureTable``, optional survival /
+        label / score / subgroup arrays, ``CaseRecord`` items, and
+        :class:`~pynumbra.core.image.ProcessingStep` lineage.
+    """
+    p = Path(path)
+    if not p.exists() or not p.is_file():
+        raise InputError(f"Cohort CSV file does not exist: {p.name}")
+
+    if (time_col is None) != (event_col is None):
+        raise InputError("time_col and event_col must either both be provided or both be omitted.")
+    if type(time_unit) is not str or not time_unit.strip():
+        raise InputError("time_unit must be a non-empty string.")
+    resolved_time_unit = time_unit.strip()
+
+    resolved_name = (
+        cohort_name.strip()
+        if cohort_name is not None and cohort_name.strip()
+        else (p.stem.strip() or "csv_cohort")
+    )
+
+    try:
+        with p.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            header_raw = next(reader, None)
+            if header_raw is None:
+                raise InputError(f"Cohort CSV file is empty: {p.name}")
+            header = [col.strip() for col in header_raw]
+            if not header or any(not col for col in header):
+                raise InputError(f"Cohort CSV header contains empty column names: {p.name}")
+            if len(set(header)) != len(header):
+                raise InputError(f"Cohort CSV header contains duplicate column names: {p.name}")
+
+            col_index = {name: idx for idx, name in enumerate(header)}
+            optional_cols = (
+                ("time_col", time_col),
+                ("event_col", event_col),
+                ("label_col", label_col),
+                ("score_col", score_col),
+                ("subgroup_col", subgroup_col),
+                ("patient_col", patient_col),
+            )
+            reserved: set[str] = set()
+            for arg_name, col_name in optional_cols:
+                if col_name is not None:
+                    if type(col_name) is not str or not col_name.strip():
+                        raise InputError(f"{arg_name} must be a non-empty string or None.")
+                    if col_name not in col_index:
+                        raise InputError(
+                            f"Requested {arg_name}={col_name!r} not found in CSV header."
+                        )
+                    reserved.add(col_name)
+
+            feature_cols = tuple(col for col in header if col not in reserved)
+            if not feature_cols:
+                raise InputError(
+                    "Cohort CSV contains zero feature columns after excluding reserved columns."
+                )
+            feature_indices = [col_index[name] for name in feature_cols]
+
+            rows: list[list[str]] = []
+            for line_num, row in enumerate(reader, start=2):
+                if not row or all(not cell.strip() for cell in row):
+                    continue
+                if len(row) != len(header):
+                    raise InputError(
+                        f"Malformed CSV row at line {line_num}: expected {len(header)} columns, "
+                        f"got {len(row)}."
+                    )
+                rows.append(row)
+    except UnicodeDecodeError as exc:
+        raise InputError(f"Cohort CSV file is not valid UTF-8: {p.name}") from exc
+    except csv.Error as exc:
+        raise InputError(f"Failed to parse CSV file {p.name}: {exc}") from exc
+
+    if not rows:
+        raise InputError(f"Cohort CSV contains zero data rows: {p.name}")
+
+    n_rows = len(rows)
+    n_features = len(feature_cols)
+    sample_ids = tuple(f"CASE_{i:04d}" for i in range(n_rows))
+
+    if patient_col is None:
+        patient_ids = tuple(f"PAT_{i:04d}" for i in range(n_rows))
+    else:
+        p_idx = col_index[patient_col]
+        pseudo_by_raw: dict[str, str] = {}
+        pid_list: list[str] = []
+        for r_i, row in enumerate(rows):
+            raw_pid = row[p_idx].strip()
+            if _is_missing_token(raw_pid):
+                raise InputError(f"Missing value in patient_col {patient_col!r} at data row {r_i}.")
+            pseudo = pseudo_by_raw.get(raw_pid)
+            if pseudo is None:
+                pseudo = f"PAT_{len(pseudo_by_raw):04d}"
+                pseudo_by_raw[raw_pid] = pseudo
+            pid_list.append(pseudo)
+        patient_ids = tuple(pid_list)
+
+    feat_mat = np.full((n_rows, n_features), np.nan, dtype=np.float64)
+    for r_i, row in enumerate(rows):
+        for f_i, c_idx in enumerate(feature_indices):
+            cell = row[c_idx].strip()
+            if _is_missing_token(cell):
+                continue
+            try:
+                val = float(cell)
+            except ValueError as exc:
+                raise InputError(
+                    f"Non-numeric value in feature column {feature_cols[f_i]!r} at data row {r_i}."
+                ) from exc
+            if not math.isfinite(val):
+                raise InputError(
+                    f"Non-finite value in feature column {feature_cols[f_i]!r} at data row {r_i}."
+                )
+            feat_mat[r_i, f_i] = val
+
+    if np.all(np.isnan(feat_mat)):
+        raise InputError("Cohort CSV feature table contains zero finite numeric observations.")
+
+    event_times: NDArray[np.float64] | None = None
+    event_observed: NDArray[np.int64] | None = None
+    if time_col is not None and event_col is not None:
+        t_idx = col_index[time_col]
+        e_idx = col_index[event_col]
+        event_times = np.array(
+            [
+                _parse_finite_float_cell(
+                    row[t_idx], col_name=time_col, row_idx=r_i, non_negative=True
+                )
+                for r_i, row in enumerate(rows)
+            ],
+            dtype=np.float64,
+        )
+        event_observed = np.array(
+            [
+                _parse_binary_cell(row[e_idx], col_name=event_col, row_idx=r_i)
+                for r_i, row in enumerate(rows)
+            ],
+            dtype=np.int64,
+        )
+
+    labels: NDArray[np.int64] | None = None
+    if label_col is not None:
+        l_idx = col_index[label_col]
+        labels = np.array(
+            [
+                _parse_binary_cell(row[l_idx], col_name=label_col, row_idx=r_i)
+                for r_i, row in enumerate(rows)
+            ],
+            dtype=np.int64,
+        )
+
+    scores: NDArray[np.float64] | None = None
+    if score_col is not None:
+        s_idx = col_index[score_col]
+        scores = np.array(
+            [
+                _parse_finite_float_cell(row[s_idx], col_name=score_col, row_idx=r_i)
+                for r_i, row in enumerate(rows)
+            ],
+            dtype=np.float64,
+        )
+
+    subgroups: tuple[str | None, ...] | None = None
+    if subgroup_col is not None:
+        g_idx = col_index[subgroup_col]
+        subgroups = tuple(
+            None if _is_missing_token(row[g_idx]) else row[g_idx].strip() for row in rows
+        )
+
+    step = ProcessingStep(
+        name="datasets.load_cohort_csv",
+        parameters={
+            "cohort_name": resolved_name,
+            "n_samples": n_rows,
+            "n_features": n_features,
+            "time_unit": resolved_time_unit if time_col is not None else None,
+            "has_survival": time_col is not None,
+            "has_labels": label_col is not None,
+            "has_scores": score_col is not None,
+            "has_subgroups": subgroup_col is not None,
+        },
+    )
+    features = FeatureTable(
+        modality="tabular",
+        sample_ids=sample_ids,
+        patient_ids=patient_ids,
+        feature_names=feature_cols,
+        values=feat_mat,
+        lineage=(step,),
+    )
+    case_records = tuple(
+        CaseRecord(
+            case_id=sample_ids[i],
+            patient_id=patient_ids[i],
+            label=(
+                int(labels[i])
+                if labels is not None
+                else (int(event_observed[i]) if event_observed is not None else None)
+            ),
+        )
+        for i in range(n_rows)
+    )
+    return TabularCohort(
+        cohort_name=resolved_name,
+        sample_ids=sample_ids,
+        patient_ids=patient_ids,
+        features=features,
+        event_times=event_times,
+        event_observed=event_observed,
+        time_unit=resolved_time_unit if time_col is not None else None,
+        labels=labels,
+        scores=scores,
+        subgroups=subgroups,
+        case_records=case_records,
+        lineage=(step,),
+    )
 
 
 def _parse_optional_float(val: str | None) -> float:

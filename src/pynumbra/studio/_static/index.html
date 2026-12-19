@@ -354,6 +354,38 @@
         <div id="workspace-status-msg" class="status-toast"></div>
       </div>
 
+      <div class="card">
+        <h3>Load Tabular / Multi-Omic Cohort (cBioPortal JSON / CSV)</h3>
+        <div class="controls">
+          <input type="text" id="tabular-path-input" placeholder="/path/to/cbioportal_study.json or cohort.csv" style="flex:1;min-width:240px;" />
+          <label>Format:
+            <select id="tabular-format-select">
+              <option value="auto">Auto (.json / .csv)</option>
+              <option value="cbioportal">cBioPortal JSON</option>
+              <option value="csv">Cohort CSV</option>
+            </select>
+          </label>
+          <button id="btn-load-tabular" class="btn btn-primary" type="button">Load Cohort</button>
+        </div>
+        <div id="local-tabular-hints" class="chip-row"></div>
+        <details id="tabular-csv-opts" style="margin-bottom:8px;">
+          <summary class="muted" style="cursor:pointer;font-weight:600;margin-bottom:6px;">Optional CSV Column Mapping (for <code>cohort.csv</code>; leave blank for pure feature tables)</summary>
+          <div class="controls" style="margin-top:6px;">
+            <label>Time Col: <input type="text" id="tab-time-col" placeholder="e.g. os_months" style="width:128px;" /></label>
+            <label>Event Col: <input type="text" id="tab-event-col" placeholder="e.g. os_event" style="width:120px;" /></label>
+            <label>Time Unit: <input type="text" id="tab-time-unit" value="months" style="width:92px;" /></label>
+            <label>Label Col: <input type="text" id="tab-label-col" placeholder="optional {0,1}" style="width:120px;" /></label>
+            <label>Score Col: <input type="text" id="tab-score-col" placeholder="optional float" style="width:120px;" /></label>
+            <label>Subgroup Col: <input type="text" id="tab-subgroup-col" placeholder="optional" style="width:120px;" /></label>
+            <label>Patient Col: <input type="text" id="tab-patient-col" placeholder="pseudonymized" style="width:120px;" /></label>
+          </div>
+        </details>
+        <div id="tabular-load-msg" class="status-toast" style="margin-bottom:6px;"></div>
+        <div id="tabular-missingness-preview">
+          <p class="muted">Click a detected tabular cohort chip or enter a cBioPortal JSON / CSV path, then press <strong>Load Cohort</strong>. All patient IDs are pseudonymized to <code>PAT_0000</code> / <code>CASE_0000</code> and missing values remain explicit <code>NaN</code>.</p>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <h3>Load Local DICOM / RT Directory (No CLI Flags Required)</h3>
@@ -393,11 +425,20 @@
 
     <!-- 2. 3-View MPR Viewer -->
     <section id="tab-viewer" class="panel">
+      <div id="viewer-no-imaging" class="card" style="display:none;">
+        <h3>Tabular / Multi-Omic Session — No spatial imaging volumes loaded</h3>
+        <p class="muted">This workspace contains pseudonymized tabular / multi-omic data without 3D CT, MR, or PET volumes. Spatial MPR viewing and 3D Slicer export are unavailable (HTTP 422 on imaging-only routes).</p>
+        <div class="controls" style="margin-bottom:0;">
+          <button class="btn btn-primary" type="button" onclick="activateTab('cohort')">Open Tab 4: Cohort &amp; Missingness</button>
+          <button class="btn" type="button" onclick="activateTab('analytics')">Open Tab 5: Survival &amp; Analytics</button>
+          <button class="btn" type="button" onclick="activateTab('workspace')">Open Tab 1: Load DICOM or Preset</button>
+        </div>
+      </div>
       <div id="viewer-source-banner" class="banner banner-info" style="display:none;justify-content:space-between;align-items:center;gap:12px;">
         <span id="viewer-source-text"></span>
         <button id="btn-banner-load-real" class="btn btn-sm btn-primary" type="button">Load Real DICOM...</button>
       </div>
-      <div class="card">
+      <div class="card" id="viewer-main-card">
         <div class="controls">
           <label>Case: <select id="viewer-case"></select></label>
           <label>Window:
@@ -492,6 +533,16 @@
 
     <!-- 3. Neural Explorer (Live) -->
     <section id="tab-explorer" class="panel">
+      <div id="explorer-no-imaging" class="card" style="display:none;">
+        <h3>Tabular / Multi-Omic Session — No spatial imaging volumes loaded</h3>
+        <p class="muted">Live 3D Neural Explorer, layer activation inspection, and spatial occlusion require volumetric imaging cases (HTTP 422 on imaging-only explorer routes).</p>
+        <div class="controls" style="margin-bottom:0;">
+          <button class="btn btn-primary" type="button" onclick="activateTab('cohort')">Open Tab 4: Cohort &amp; Missingness</button>
+          <button class="btn" type="button" onclick="activateTab('analytics')">Open Tab 5: Survival &amp; Analytics</button>
+          <button class="btn" type="button" onclick="activateTab('workspace')">Open Tab 1: Load DICOM or Preset</button>
+        </div>
+      </div>
+      <div id="explorer-imaging-body">
       <div class="card">
         <div class="controls" style="justify-content:space-between;">
           <div class="controls" style="margin:0;">
@@ -568,12 +619,13 @@
           </div>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- 4. Cohort & Triage -->
     <section id="tab-cohort" class="panel">
       <div id="cohort-stats" class="grid-4"></div>
-      <div class="card">
+      <div class="card" id="imaging-cohort-card">
         <h3>Case Triage &amp; Multimodal Inventory</h3>
         <div class="controls">
           <label>Search: <input type="search" id="case-search" placeholder="case ID or note..." /></label>
@@ -595,8 +647,25 @@
           <tbody id="case-table"></tbody>
         </table>
       </div>
+      <div class="card" id="tabular-cohort-card" style="display:none;">
+        <h3>Tabular / Multi-Omic Cohort Rows (Pseudonymous)</h3>
+        <div class="controls">
+          <label>Search: <input type="search" id="tab-row-search" placeholder="CASE_0000, PAT_0000, subgroup..." /></label>
+          <label>Subgroup: <select id="tab-subgroup-filter"><option value="all">All Subgroups</option></select></label>
+          <span id="tabular-cohort-meta" class="muted"></span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr id="tabular-row-head"></tr>
+            </thead>
+            <tbody id="tabular-row-body"></tbody>
+          </table>
+        </div>
+        <div id="tabular-cohort-missingness" style="margin-top:14px;"></div>
+      </div>
       <div class="card" id="subgroup-card" style="display:none;">
-        <h3>Subgroup Metric Breakdown</h3>
+        <h3 id="subgroup-card-title">Subgroup Metric Breakdown</h3>
         <div id="subgroup-table"></div>
       </div>
     </section>
@@ -728,6 +797,7 @@
     const state = {
       wsStatus: null,
       overview: null,
+      tabular: null,
       activeCase: null,
       crosshair: { s: 0, r: 0, c: 0 },
       lastPlane: "axial",
@@ -1857,6 +1927,158 @@
       });
     }
 
+    function renderTabularMissingnessHtml(tab) {
+      if (!tab || !(tab.modalities || []).length) {
+        return "<p class='muted'>No tabular / multi-omic cohort loaded.</p>";
+      }
+      const metaBadges = [
+        `<span class="pill pill-ok">${esc(tab.format)}</span>`,
+        `<span class="pill pill-off">n=${tab.n_samples} samples</span>`,
+        `<span class="pill pill-off">${tab.n_patients} patients</span>`,
+        `<span class="pill pill-off">${tab.n_features_total} features</span>`,
+      ];
+      if (tab.has_survival) {
+        metaBadges.push(`<span class="pill pill-ok">Survival: ${tab.n_events ?? 0} events / ${tab.n_censored ?? 0} censored (${esc(tab.time_unit || "months")})</span>`);
+      }
+      if (tab.has_labels) metaBadges.push(`<span class="pill pill-ok">Labels supplied</span>`);
+      if (tab.has_scores) metaBadges.push(`<span class="pill pill-ok">Scores supplied</span>`);
+      if (tab.source_sha256) {
+        metaBadges.push(`<span class="pill pill-off mono" title="source_sha256: ${esc(tab.source_sha256)}">sha256:${esc(String(tab.source_sha256).slice(0, 12))}</span>`);
+      }
+      let html = `<div style="margin-bottom:8px;"><strong>${esc(tab.cohort_name)}</strong> ${metaBadges.join(" ")}</div>`;
+      (tab.modalities || []).forEach(mod => {
+        const missPct = ((mod.overall_missing_fraction || 0) * 100).toFixed(1);
+        html += `<div style="margin-top:8px;"><strong>Modality: ${esc(mod.modality)}</strong> <span class="muted">(${mod.n_features} features · overall missing ${missPct}%)</span></div>`;
+        html += `<div style="overflow-x:auto;"><table><thead><tr><th>Feature</th><th>Observed</th><th>Missing</th><th>Missing %</th><th>Min</th><th>Median</th><th>Mean</th><th>Std</th></tr></thead><tbody>`;
+        (mod.features || []).forEach(f => {
+          const pct = ((f.missing_fraction || 0) * 100).toFixed(1);
+          const barCol = f.missing_fraction >= 0.5 ? "var(--rose)" : (f.missing_fraction > 0 ? "var(--amber)" : "var(--green)");
+          html += `<tr>
+            <td class="mono"><strong>${esc(f.name)}</strong></td>
+            <td class="mono">${f.n_observed}</td>
+            <td class="mono">${f.n_missing}</td>
+            <td class="mono" style="color:${barCol};">${pct}%</td>
+            <td class="mono">${f.min == null ? "—" : fmt(f.min, 2)}</td>
+            <td class="mono">${f.median == null ? "—" : fmt(f.median, 2)}</td>
+            <td class="mono">${f.mean == null ? "—" : fmt(f.mean, 2)}</td>
+            <td class="mono">${f.std == null ? "—" : fmt(f.std, 2)}</td>
+          </tr>`;
+        });
+        html += `</tbody></table></div>`;
+      });
+      return html;
+    }
+
+    function renderTabularCohortTab(tab) {
+      const statsDiv = document.getElementById("cohort-stats");
+      statsDiv.innerHTML = "";
+      const kpis = [
+        ["Patients / Samples", `${tab.n_patients} / ${tab.n_samples}`, `${esc(tab.format)} · pseudonymous IDs`],
+        ["Features / Modalities", `${tab.n_features_total}`, `${(tab.modalities || []).length} modality table(s)`],
+        ["Survival Status", tab.has_survival ? `${tab.n_events ?? 0} ev / ${tab.n_censored ?? 0} cens` : "Not supplied", tab.has_survival ? `unit: ${esc(tab.time_unit || "months")}` : "Pass --time-col/--event-col"],
+        ["Labels / Scores", `${tab.has_labels ? "Labels: YES" : "Labels: NO"}`, `${tab.has_scores ? "Scores: YES" : "Scores: NO (never fabricated)"}`],
+      ];
+      kpis.forEach(([lbl, val, sub]) => {
+        const el = document.createElement("div");
+        el.className = "card";
+        el.innerHTML = `<div class="muted">${esc(lbl)}</div><div class="kpi-val">${esc(val)}</div><div class="mono muted">${esc(sub)}</div>`;
+        statsDiv.appendChild(el);
+      });
+
+      const sgDists = tab.subgroup_distributions || {};
+      const sgEntries = Object.entries(sgDists);
+      const sgCard = document.getElementById("subgroup-card");
+      if (sgEntries.length) {
+        sgCard.style.display = "block";
+        document.getElementById("subgroup-card-title").textContent = "Subgroup Distributions (Explicit Missingness Bucket)";
+        let st = "";
+        sgEntries.forEach(([attr, counts]) => {
+          st += `<h4>${esc(attr)}</h4><table><thead><tr><th>Bucket</th><th>Count</th><th>Fraction</th></tr></thead><tbody>`;
+          Object.entries(counts || {}).forEach(([bucket, cnt]) => {
+            const frac = tab.n_samples > 0 ? ((cnt / tab.n_samples) * 100).toFixed(1) + "%" : "—";
+            const pill = bucket === "MISSING" ? `<span class="pill pill-warn-sm">MISSING</span>` : `<strong>${esc(bucket)}</strong>`;
+            st += `<tr><td>${pill}</td><td class="mono">${cnt}</td><td class="mono">${frac}</td></tr>`;
+          });
+          st += `</tbody></table>`;
+        });
+        document.getElementById("subgroup-table").innerHTML = st;
+      } else {
+        sgCard.style.display = "none";
+      }
+
+      const subSel = document.getElementById("tab-subgroup-filter");
+      const prevSub = subSel.value || "all";
+      subSel.innerHTML = '<option value="all">All Subgroups</option>';
+      Object.keys(tab.subgroup_counts || {}).forEach(sg => {
+        const opt = document.createElement("option");
+        opt.value = sg;
+        opt.textContent = sg;
+        subSel.appendChild(opt);
+      });
+      if ([...subSel.options].some(o => o.value === prevSub)) subSel.value = prevSub;
+
+      renderTabularRows();
+      document.getElementById("tabular-cohort-missingness").innerHTML = renderTabularMissingnessHtml(tab);
+    }
+
+    function renderTabularRows() {
+      const tab = state.tabular;
+      if (!tab) return;
+      const q = (document.getElementById("tab-row-search")?.value || "").trim().toLowerCase();
+      const sgFlt = document.getElementById("tab-subgroup-filter")?.value || "all";
+      const modNames = (tab.modalities || []).map(m => m.modality);
+      const headEl = document.getElementById("tabular-row-head");
+      const cols = ["Case ID", "Patient ID"];
+      if (tab.subgroup_column) cols.push(`Subgroup (${tab.subgroup_column})`);
+      if (tab.has_survival) cols.push(`Time (${tab.time_unit || "months"})`, "Event");
+      if (tab.has_labels) cols.push("Label");
+      if (tab.has_scores) cols.push("Score");
+      cols.push("Missing Features", "Missing %");
+      modNames.forEach(mn => cols.push(`${mn} missing`));
+      headEl.innerHTML = cols.map(c => `<th>${esc(c)}</th>`).join("");
+
+      let rows = [...(tab.rows || [])];
+      if (sgFlt !== "all" && tab.subgroup_column) {
+        rows = rows.filter(r => r.subgroup === sgFlt);
+      }
+      if (q) {
+        rows = rows.filter(r =>
+          String(r.case_id || "").toLowerCase().includes(q)
+          || String(r.patient_id || "").toLowerCase().includes(q)
+          || String(r.subgroup || "").toLowerCase().includes(q)
+        );
+      }
+      document.getElementById("tabular-cohort-meta").textContent =
+        `Showing ${rows.length} of ${tab.n_samples} pseudonymous rows${tab.rows_truncated ? ` (preview capped at ${tab.n_rows_shown})` : ""}`;
+      const tbody = document.getElementById("tabular-row-body");
+      tbody.innerHTML = "";
+      rows.forEach(r => {
+        const tr = document.createElement("tr");
+        const cells = [
+          `<td><strong>${esc(r.case_id)}</strong></td>`,
+          `<td class="mono">${esc(r.patient_id)}</td>`,
+        ];
+        if (tab.subgroup_column) {
+          cells.push(`<td>${r.subgroup === "MISSING" ? '<span class="pill pill-warn-sm">MISSING</span>' : esc(r.subgroup ?? "—")}</td>`);
+        }
+        if (tab.has_survival) {
+          cells.push(`<td class="mono">${fmt(r.event_time, 2)}</td>`);
+          cells.push(`<td class="mono">${r.event_observed == null ? "—" : r.event_observed}</td>`);
+        }
+        if (tab.has_labels) cells.push(`<td class="mono">${r.label == null ? "—" : r.label}</td>`);
+        if (tab.has_scores) cells.push(`<td class="mono">${r.score == null ? "—" : fmt(r.score, 4)}</td>`);
+        const pct = ((r.missing_fraction || 0) * 100).toFixed(1);
+        cells.push(`<td class="mono">${r.n_missing_features}/${r.n_total_features}</td>`);
+        cells.push(`<td class="mono">${pct}%</td>`);
+        modNames.forEach(mn => {
+          const mv = (r.modality_missing || {})[mn] ?? 0;
+          cells.push(`<td class="mono">${mv}</td>`);
+        });
+        tr.innerHTML = cells.join("");
+        tbody.appendChild(tr);
+      });
+    }
+
     // ---- Tabs 4-7 Rendering ----
     function renderCaseTable() {
       const q = document.getElementById("case-search").value.trim().toLowerCase();
@@ -2840,6 +3062,33 @@
           : "Unavailable in this session (HTTP 422): no slicer_exporter callback is registered (launch via `pynumbra studio` to enable 3D Slicer export).";
       }
 
+      const tabHints = document.getElementById("local-tabular-hints");
+      if (tabHints) {
+        const tList = ws.local_tabular_hints || [];
+        tabHints.innerHTML = tList.map(p =>
+          `<button class="btn btn-sm tab-hint-btn" type="button" data-path="${esc(p)}">${esc(folderBasename(p))}</button>`
+        ).join("");
+        tabHints.querySelectorAll(".tab-hint-btn").forEach(b => {
+          b.addEventListener("click", () => {
+            const p = b.dataset.path;
+            document.getElementById("tabular-path-input").value = p;
+            const fmtSel = document.getElementById("tabular-format-select");
+            if (p.toLowerCase().endsWith(".json")) fmtSel.value = "cbioportal";
+            else if (p.toLowerCase().endsWith(".csv")) fmtSel.value = "csv";
+            else fmtSel.value = "auto";
+            document.getElementById("btn-load-tabular").click();
+          });
+        });
+      }
+      const tabLoadBtn = document.getElementById("btn-load-tabular");
+      if (tabLoadBtn && ws.can_load_tabular === false) {
+        tabLoadBtn.disabled = true;
+        document.getElementById("tabular-load-msg").textContent =
+          "Tabular cohort loading unavailable (HTTP 422): no tabular_loader callback registered.";
+      } else if (tabLoadBtn) {
+        tabLoadBtn.disabled = false;
+      }
+
       const hints = document.getElementById("local-hints");
       hints.innerHTML = (ws.local_data_hints || []).map(p =>
         `<button class="btn btn-sm hint-btn" data-path="${esc(p)}">${esc(p.split("/").slice(-1)[0])}</button>`
@@ -2952,6 +3201,54 @@
     }
 
     function wireWorkspaceInteractions() {
+      document.getElementById("btn-load-tabular").addEventListener("click", async () => {
+        const btn = document.getElementById("btn-load-tabular");
+        const pathVal = document.getElementById("tabular-path-input").value.trim();
+        const fmtVal = document.getElementById("tabular-format-select").value || "auto";
+        const msg = document.getElementById("tabular-load-msg");
+        const wMsg = document.getElementById("workspace-status-msg");
+        msg.style.color = "";
+        wMsg.style.color = "";
+        if (!pathVal) {
+          msg.style.color = "var(--rose)";
+          msg.textContent = "Please enter a cBioPortal JSON or CSV cohort file path.";
+          return;
+        }
+        const optVal = id => {
+          const v = (document.getElementById(id)?.value || "").trim();
+          return v || null;
+        };
+        const payload = {
+          path: pathVal,
+          format: fmtVal,
+          time_col: optVal("tab-time-col"),
+          event_col: optVal("tab-event-col"),
+          label_col: optVal("tab-label-col"),
+          score_col: optVal("tab-score-col"),
+          subgroup_col: optVal("tab-subgroup-col"),
+          patient_col: optVal("tab-patient-col"),
+          time_unit: (document.getElementById("tab-time-unit")?.value || "months").trim() || "months",
+        };
+        btn.disabled = true;
+        msg.textContent = `Loading tabular cohort ${folderBasename(pathVal)}...`;
+        try {
+          await postJson("/api/workspace/load-tabular", payload);
+          await refreshSessionViews();
+          const t = state.tabular;
+          const evTxt = t?.has_survival ? `, ${t.n_events ?? 0} events` : "";
+          const doneMsg = `Loaded ${t?.format || fmtVal} cohort '${t?.cohort_name || folderBasename(pathVal)}' (n=${t?.n_samples ?? 0}${evTxt}, ${t?.n_features_total ?? 0} features). Inspect Tab 4 (Cohort) & Tab 5 (Analytics).`;
+          msg.textContent = doneMsg;
+          wMsg.textContent = doneMsg;
+        } catch (err) {
+          msg.style.color = "var(--rose)";
+          wMsg.style.color = "var(--rose)";
+          msg.textContent = `Error (HTTP ${err.status ?? "err"}): ${err.message}`;
+          wMsg.textContent = `Error: ${err.message}`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
       document.getElementById("btn-banner-load-real").addEventListener("click", () => activateTab("workspace"));
       document.getElementById("btn-browse-dicom").addEventListener("click", () => openDirBrowser("dicom-path-input", true));
       document.getElementById("btn-browse-session").addEventListener("click", () => openDirBrowser("session-dir-input", false));
@@ -3195,8 +3492,28 @@
       renderWorkspaceControls();
 
       state.overview = await fetchJson("/api/overview");
+      state.tabular = await fetchJson("/api/tabular");
       document.getElementById("session-title").textContent = state.overview.title;
       updateModelBadge();
+
+      const hasImaging = Number(state.overview.n_cases || 0) > 0;
+      const tabPreviewEl = document.getElementById("tabular-missingness-preview");
+      if (tabPreviewEl) {
+        tabPreviewEl.innerHTML = state.tabular
+          ? renderTabularMissingnessHtml(state.tabular)
+          : "<p class='muted'>Click a detected tabular cohort chip or enter a cBioPortal JSON / CSV path, then press <strong>Load Cohort</strong>. All patient IDs are pseudonymized to <code>PAT_0000</code> / <code>CASE_0000</code> and missing values remain explicit <code>NaN</code>.</p>";
+      }
+
+      document.getElementById("viewer-no-imaging").style.display = hasImaging ? "none" : "block";
+      document.getElementById("viewer-main-card").style.display = hasImaging ? "block" : "none";
+      document.getElementById("slicer-export-card").style.display = hasImaging ? "block" : "none";
+      document.getElementById("explorer-no-imaging").style.display = hasImaging ? "none" : "block";
+      document.getElementById("explorer-imaging-body").style.display = hasImaging ? "block" : "none";
+      document.getElementById("btn-run-model").disabled = !hasImaging;
+      document.getElementById("btn-evaluate-cohort").disabled = !hasImaging;
+      if (!hasImaging) {
+        document.getElementById("viewer-source-banner").style.display = "none";
+      }
 
       const subs = new Set(state.overview.cases.map(c => c.subgroup).filter(Boolean));
       const subSel = document.getElementById("subgroup-filter");
@@ -3212,40 +3529,62 @@
         });
       }
 
-      renderCaseTable();
-      const targetCid = preferCaseId && state.overview.cases.some(c => c.case_id === preferCaseId)
-        ? preferCaseId
-        : state.overview.cases[0]?.case_id;
-      if (targetCid) await selectCase(targetCid);
+      const imagingCard = document.getElementById("imaging-cohort-card");
+      const tabularCard = document.getElementById("tabular-cohort-card");
+      const targetCid = hasImaging
+        ? (preferCaseId && state.overview.cases.some(c => c.case_id === preferCaseId)
+          ? preferCaseId
+          : state.overview.cases[0]?.case_id)
+        : null;
 
-      const cohort = await fetchJson("/api/cohort");
-      const statsDiv = document.getElementById("cohort-stats");
-      statsDiv.innerHTML = "";
-      if (cohort) {
-        document.getElementById("cohort-meta").textContent = `Included: ${cohort.n_included_cases} cases / ${cohort.n_included_patients} patients`;
-        Object.entries(cohort.overall || {}).forEach(([k, m]) => {
-          const el = document.createElement("div");
-          el.className = "card";
-          el.innerHTML = `<div class="muted">${esc(k)}</div><div class="kpi-val">${m.mean == null ? "NA" : m.mean.toFixed(3)}</div><div class="mono muted" style="color:var(--cyan);">95% CI [${fmt(m.ci_low, 3)}, ${fmt(m.ci_high, 3)}]</div>`;
-          statsDiv.appendChild(el);
-        });
-        const sgs = Object.entries(cohort.by_subgroup || {});
-        if (sgs.length) {
-          document.getElementById("subgroup-card").style.display = "block";
-          let st = `<table><thead><tr><th>Subgroup</th><th>Metric</th><th>n</th><th>Mean</th><th>95% CI</th></tr></thead><tbody>`;
-          sgs.forEach(([sg, mp]) => Object.entries(mp).forEach(([mk, mv]) => {
-            st += `<tr><td><strong>${esc(sg)}</strong></td><td>${esc(mk)}</td><td>${mv.n_cases}</td><td>${fmt(mv.mean, 3)}</td><td class="mono">[${fmt(mv.ci_low, 3)}, ${fmt(mv.ci_high, 3)}]</td></tr>`;
-          }));
-          document.getElementById("subgroup-table").innerHTML = st + "</tbody></table>";
+      if (hasImaging) {
+        imagingCard.style.display = "block";
+        tabularCard.style.display = "none";
+        document.getElementById("subgroup-card-title").textContent = "Subgroup Metric Breakdown";
+        renderCaseTable();
+        if (targetCid) await selectCase(targetCid);
+
+        const cohort = await fetchJson("/api/cohort");
+        const statsDiv = document.getElementById("cohort-stats");
+        statsDiv.innerHTML = "";
+        if (cohort) {
+          document.getElementById("cohort-meta").textContent = `Included: ${cohort.n_included_cases} cases / ${cohort.n_included_patients} patients`;
+          Object.entries(cohort.overall || {}).forEach(([k, m]) => {
+            const el = document.createElement("div");
+            el.className = "card";
+            el.innerHTML = `<div class="muted">${esc(k)}</div><div class="kpi-val">${m.mean == null ? "NA" : m.mean.toFixed(3)}</div><div class="mono muted" style="color:var(--cyan);">95% CI [${fmt(m.ci_low, 3)}, ${fmt(m.ci_high, 3)}]</div>`;
+            statsDiv.appendChild(el);
+          });
+          const sgs = Object.entries(cohort.by_subgroup || {});
+          if (sgs.length) {
+            document.getElementById("subgroup-card").style.display = "block";
+            let st = `<table><thead><tr><th>Subgroup</th><th>Metric</th><th>n</th><th>Mean</th><th>95% CI</th></tr></thead><tbody>`;
+            sgs.forEach(([sg, mp]) => Object.entries(mp).forEach(([mk, mv]) => {
+              st += `<tr><td><strong>${esc(sg)}</strong></td><td>${esc(mk)}</td><td>${mv.n_cases}</td><td>${fmt(mv.mean, 3)}</td><td class="mono">[${fmt(mv.ci_low, 3)}, ${fmt(mv.ci_high, 3)}]</td></tr>`;
+            }));
+            document.getElementById("subgroup-table").innerHTML = st + "</tbody></table>";
+          } else {
+            document.getElementById("subgroup-card").style.display = "none";
+          }
         } else {
+          document.getElementById("cohort-meta").textContent = `Loaded cases: ${state.overview.n_cases}`;
           document.getElementById("subgroup-card").style.display = "none";
         }
+        if (targetCid) await loadExplorer(targetCid);
       } else {
-        document.getElementById("cohort-meta").textContent = `Loaded cases: ${state.overview.n_cases}`;
-        document.getElementById("subgroup-card").style.display = "none";
+        state.activeCase = null;
+        state.explorer = null;
+        state.expLayerData = null;
+        imagingCard.style.display = "none";
+        if (state.tabular) {
+          tabularCard.style.display = "block";
+          renderTabularCohortTab(state.tabular);
+        } else {
+          tabularCard.style.display = "none";
+          document.getElementById("cohort-stats").innerHTML = "";
+          document.getElementById("subgroup-card").style.display = "none";
+        }
       }
-
-      if (targetCid) await loadExplorer(targetCid);
       const interv = await fetchJson("/api/interventions");
       const analytics = await fetchJson("/api/analytics");
       renderAnalytics(analytics);
@@ -3285,6 +3624,7 @@
       wireExplorerInteractions();
       document.getElementById("viewer-case").addEventListener("change", () => selectCase(document.getElementById("viewer-case").value));
       ["case-search", "subgroup-filter", "case-sort"].forEach(id => document.getElementById(id).addEventListener("input", renderCaseTable));
+      ["tab-row-search", "tab-subgroup-filter"].forEach(id => document.getElementById(id).addEventListener("input", renderTabularRows));
       document.getElementById("btn-copy-manifests").addEventListener("click", () => navigator.clipboard?.writeText(state.manifestsText));
       await refreshSessionViews();
     }
