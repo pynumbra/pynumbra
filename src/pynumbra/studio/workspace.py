@@ -1389,9 +1389,14 @@ class StudioWorkspace:
                 if isinstance(existing_cached_analytics_raw, Mapping)
                 else {}
             )
+            preserved_keys: tuple[str, ...] = (
+                ("stratified_km", "survival_endpoints", "kaplan_meier")
+                if existing.tabular_cohort is not None and existing.kaplan_meier is None
+                else ("stratified_km", "survival_endpoints")
+            )
             preserved_tabular_analytics = {
                 k: existing_cached_analytics[k]
-                for k in ("stratified_km", "survival_endpoints")
+                for k in preserved_keys
                 if existing_cached_analytics.get(k)
             }
 
@@ -1507,7 +1512,9 @@ class StudioWorkspace:
                 classification_curves=None,
                 classification_ci=None,
                 survival=None,
-                kaplan_meier=None,
+                kaplan_meier=(
+                    existing.kaplan_meier if existing.tabular_cohort is not None else None
+                ),
                 competing_risks=None,
                 decision_curve=None,
                 external_validation=None,
@@ -2314,7 +2321,8 @@ class StudioWorkspace:
             pred_b_probe = _safe_predict(adapter_b, model_b_key)
 
             # Verify a compatible shared output bucket/name/shape before running graph tracing.
-            output_buckets = ("probabilities", "logits", "masks", "continuous_maps")
+            # Order matches pynumbra.analysis.comparison._select_shared_output.
+            output_buckets = ("probabilities", "logits", "continuous_maps", "masks")
             shared_output_found = False
             for src_bucket in output_buckets:
                 map_a: Mapping[str, Any] = getattr(pred_a_probe, src_bucket)

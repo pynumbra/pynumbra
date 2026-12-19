@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Resolved follow-up audit findings (`CA-006`..`CA-008`) on branch `roadmap/advance-pynumbra-toward-ance-pyn`:
+  - **CSV survival KM preservation on DICOM append (`CA-006`):** Preserved live `existing.kaplan_meier` (and cached `kaplan_meier` when live is `None`) in `StudioWorkspace.load_dicom_directory(..., append=True)` whenever `existing.tabular_cohort is not None`, while keeping `kaplan_meier=None` for imaging-only demo sessions so synthetic demo KM curves are still cleared.
+  - **Nested light-theme pill contrast (`CA-007`):** Darkened light-theme `--ok-fg` to `#065f46` so `.preset-card.active > .pill-ok` achieves `>= 5.84:1` across `--card`, `--surface`, `--card-alt`, and `--bg` (and added nested compositing checks to `test_studio_html_wcag_aa_contrast_and_accessibility_contracts`).
+  - **Output bucket precedence alignment (`CA-008`):** Aligned `output_buckets` in `StudioWorkspace.compare_adapters` to `("probabilities", "logits", "continuous_maps", "masks")` to match `pynumbra.analysis.comparison._select_shared_output`.
+
 - Resolved five audit findings (`CA-001`..`CA-005`) from commit `14e012e`:
   - **BYO-checkpoint recipe (`CA-001`):** Updated `README.md` and Studio Tab 1 `#byo-recipe-code` to use the exact `PyTorchModelAdapter.from_state_dict(..., name=..., task=..., output_name=..., output_kind=...)` and `StudioWorkspace.register_adapter(..., set_active=True)` signatures (verified by an executable regression test under `weights_only=True`).
   - **Cross-model comparison (`CA-002`):** Updated `StudioWorkspace.compare_adapters` to validate input-channel/multimodal compatibility and shared output buckets upfront, translate adapter `RuntimeError` into structured `ContractViolationError` / `CapabilityError` JSON responses (never dropping the HTTP socket), reuse initial `PredictionBundle` probes to eliminate duplicate `predict()` passes, expose `is_multimodal` / `output_names` on `status_dict().available_models`, and default Tab 7 Model A / Model B selectors to compatible adapters.

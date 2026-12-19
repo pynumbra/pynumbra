@@ -598,6 +598,148 @@ def test_workspace_rebuilds_preserve_stratified_km_and_survival_endpoints() -> N
     assert ws_live.session.analytics_payload()["survival_endpoints"] == surv_eps
 
 
+def test_csv_survival_dicom_append_preserves_km_and_demo_clears_km() -> None:
+    from pynumbra.evaluation.survival import compute_kaplan_meier
+
+    geom = SpatialGeometry(shape=(4, 8, 8), affine=np.eye(4))
+    img = SpatialImage(
+        array=np.full((4, 8, 8), 80.0, dtype=np.float32), geometry=geom, intensity_unit="HU"
+    )
+    mask_arr = np.zeros((4, 8, 8), dtype=np.bool_)
+    mask_arr[1:3, 2:6, 2:6] = True
+    mask_img = SpatialImage(array=mask_arr, geometry=geom, intensity_unit="mask")
+
+    km_res = compute_kaplan_meier(
+        np.array([4.0, 8.0, 12.0, 16.0], dtype=np.float64),
+        np.array([1, 0, 1, 0], dtype=np.int64),
+        time_unit="months",
+    )
+    strat_km = {"GROUP": {"n_missing_excluded": 0, "groups": [{"label": "A", "n": 2}]}}
+    tab = {"cohort_name": "synth_csv", "n_samples": 4, "modalities": []}
+
+    def _fake_loader(*_args: Any, **_kwargs: Any) -> StudioSession:
+        return StudioSession(
+            title="New DICOM",
+            cases={
+                "CASE_1": StudioCaseBundle(case_id="CASE_1", image=img, reference_mask=mask_img)
+            },
+        )
+
+    # Live CSV survival session (survival_endpoints={}): append preserves KM & stratified_km
+    live_csv = StudioSession(
+        title="CSV Live",
+        cases={"CASE_0": StudioCaseBundle(case_id="CASE_0", image=img, reference_mask=mask_img)},
+        tabular_cohort=tab,
+        kaplan_meier=km_res,
+        stratified_km=strat_km,
+        survival_endpoints={},
+    )
+    ws_csv_live = StudioWorkspace(
+        live_csv,
+        dicom_scanner=lambda *_a, **_k: {"series": []},
+        dicom_loader=_fake_loader,
+    )
+    ws_csv_live.load_dicom_directory("/fake", case_id="CASE_1", append=True)
+    an_live = ws_csv_live.session.analytics_payload()
+    assert an_live["kaplan_meier"] == km_res.to_dict()
+    assert an_live["stratified_km"] == strat_km
+
+    # Cached CSV survival session (survival_endpoints={}): append preserves cached KM
+    cached_csv = StudioSession(
+        title="CSV Cached",
+        cases={"CASE_0": StudioCaseBundle(case_id="CASE_0", image=img, reference_mask=mask_img)},
+        tabular_cohort=tab,
+        _cached_sections={
+            "analytics": {
+                "kaplan_meier": km_res.to_dict(),
+                "stratified_km": strat_km,
+            }
+        },
+    )
+    ws_csv_cached = StudioWorkspace(
+        cached_csv,
+        dicom_scanner=lambda *_a, **_k: {"series": []},
+        dicom_loader=_fake_loader,
+    )
+    ws_csv_cached.load_dicom_directory("/fake", case_id="CASE_1", append=True)
+    an_cached = ws_csv_cached.session.analytics_payload()
+    assert an_cached["kaplan_meier"] == km_res.to_dict()
+    assert an_cached["stratified_km"] == strat_km
+
+    # Imaging-only demo session (tabular_cohort=None): append still clears synthetic demo KM
+    demo_sess = StudioSession(
+        title="Demo Imaging Only",
+        cases={"CASE_0": StudioCaseBundle(case_id="CASE_0", image=img, reference_mask=mask_img)},
+        kaplan_meier=km_res,
+        tabular_cohort=None,
+    )
+    ws_demo = StudioWorkspace(
+        demo_sess,
+        dicom_scanner=lambda *_a, **_k: {"series": []},
+        dicom_loader=_fake_loader,
+    )
+    ws_demo.load_dicom_directory("/fake", case_id="CASE_1", append=True)
+    assert ws_demo.session.analytics_payload()["kaplan_meier"] is None
+
+
+def test_compare_adapters_output_bucket_order_matches_analysis() -> None:
+    from pynumbra.models.callable import CallableModelAdapter
+    from pynumbra.models.contracts import PredictionBundle
+
+    # CA-008: when two adapters share both continuous_maps and masks, continuous_maps wins
+    # (matching pynumbra.analysis.comparison._select_shared_output precedence).
+    geom = SpatialGeometry(shape=(4, 8, 8), affine=np.eye(4))
+    img = SpatialImage(
+        array=np.full((4, 8, 8), 10.0, dtype=np.float32), geometry=geom, intensity_unit="HU"
+    )
+    sess = StudioSession(
+        title="Bucket Order Test",
+        cases={"C1": StudioCaseBundle(case_id="C1", image=img)},
+    )
+
+    class _DualBucketAdapter(CallableModelAdapter):
+        def __init__(self, name: str, cont_val: float) -> None:
+            super().__init__(
+                lambda a: (a > 0).astype(np.bool_),
+                name=name,
+                task=ModelTask.SEGMENTATION,
+                output_name="seg",
+                output_kind="masks",
+            )
+            self._cont_val = cont_val
+
+        def predict(
+            self,
+            image: SpatialImage | np.ndarray[Any, Any],
+            *,
+            case_ref: CaseRef | None = None,
+        ) -> PredictionBundle:
+            arr = np.asarray(image.array if isinstance(image, SpatialImage) else image)
+            arr_f = np.asarray(arr, dtype=np.float32)
+            return PredictionBundle(
+                model_name=self.spec.name,
+                task=self.spec.task,
+                case_ref=case_ref,
+                masks={"seg": (arr_f > 0).astype(np.bool_)},
+                continuous_maps={
+                    "cont": np.full((1, 1, *arr_f.shape), self._cont_val, dtype=np.float32)
+                },
+            )
+
+    ws = StudioWorkspace(
+        sess,
+        adapters={
+            "dual_a": _DualBucketAdapter("dual_a", 1.0),
+            "dual_b": _DualBucketAdapter("dual_b", 2.5),
+        },
+        include_demo_adapters=False,
+    )
+    res = ws.compare_adapters("dual_a", "dual_b", case_id="C1")
+    assert res["output_name"] == "cont"
+    assert res["prediction_max_abs_diff"] == pytest.approx(1.5)
+    assert res["target_delta"] == pytest.approx(1.5)
+
+
 # ---------------------------------------------------------------------------
 # UI-001..UI-013 & UC-008/UC-009/UC-012/UC-018: WCAG contrast & HTML checks
 # ---------------------------------------------------------------------------
@@ -650,6 +792,25 @@ def test_studio_html_wcag_aa_contrast_and_accessibility_contracts() -> None:
                 fg = hex_to_rgb(tv[fg_k])
                 bg = rgba_blend(tv[bg_k], base_rgb) if bg_k else base_rgb
                 assert contrast(fg, bg) >= 4.5, f"{fg_k} on {bg_k or base_key} < 4.5:1"
+
+    # CA-007: nested compositing check for .preset-card.active > .pill-ok in both themes
+    m_preset_active = re.search(
+        r"\.preset-card\.active\s*\{[^}]*background:\s*(rgba\([^)]+\))", html
+    )
+    assert m_preset_active is not None
+    preset_active_bg = m_preset_active.group(1)
+    for pat in (r":root\s*\{(.*?)\}", r'html\[data-theme="light"\]\s*\{(.*?)\}'):
+        m = re.search(pat, html, re.S)
+        assert m is not None
+        tv = {k: v.strip() for k, v in re.findall(r"--([\w-]+):\s*([^;]+);", m.group(1))}
+        ok_fg = hex_to_rgb(tv["ok-fg"])
+        for base_key in ("card", "surface", "card-alt", "bg"):
+            base_rgb = hex_to_rgb(tv[base_key])
+            active_bg = rgba_blend(preset_active_bg, base_rgb)
+            pill_on_active = rgba_blend(tv["ok-bg"], active_bg)
+            assert contrast(ok_fg, pill_on_active) >= 4.5, (
+                f"ok-fg on .preset-card.active({base_key}) > .pill-ok < 4.5:1"
+            )
 
     # CA-004: forbid inline var(--rose) text errors and raw-hue SVG <text> fills
     assert 'style.color = "var(--rose)"' not in html
