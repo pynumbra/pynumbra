@@ -379,6 +379,7 @@
           <label>W: <input type="number" id="wl-width" value="400" style="width:72px;" /></label>
           <label>L: <input type="number" id="wl-level" value="40" style="width:72px;" /></label>
           <label>Overlay: <select id="overlay-select"></select></label>
+          <label id="gt-mask-wrap" style="display:none;">GT Mask: <select id="mask-select"></select></label>
           <label>Opacity: <input type="range" id="overlay-alpha" min="0" max="100" value="45" style="width:86px;" /></label>
           <label><input type="checkbox" id="chk-gt" checked /> GT</label>
           <label><input type="checkbox" id="chk-pred" checked /> Pred</label>
@@ -1009,8 +1010,13 @@
       return showOv && ovSel !== "none" ? ovSel : "none";
     }
 
-    function sliceCacheKey(caseId, plane, index, ovKey) {
-      return `${caseId}|${plane}|${index}|${ovKey}`;
+    function effectiveMaskKey() {
+      const el = document.getElementById("mask-select");
+      return el && el.value ? el.value : "";
+    }
+
+    function sliceCacheKey(caseId, plane, index, ovKey, maskKey = "") {
+      return `${caseId}|${plane}|${index}|${ovKey}|${maskKey}`;
     }
 
     function cachePutSlice(key, data) {
@@ -1034,16 +1040,19 @@
       if (!state.activeCase) return;
       const cid = state.activeCase;
       const { s, r, c } = state.crosshair;
+      const maskKey = effectiveMaskKey();
+      const maskQuery = maskKey ? `&mask=${encodeURIComponent(maskKey)}` : "";
       const seq = ++state.voxelSeq;
       try {
-        const vx = await fetchJson(`/api/cases/${encodeURIComponent(cid)}/voxel?s=${s}&r=${r}&c=${c}`);
-        if (seq !== state.voxelSeq || cid !== state.activeCase) return;
+        const vx = await fetchJson(`/api/cases/${encodeURIComponent(cid)}/voxel?s=${s}&r=${r}&c=${c}${maskQuery}`);
+        if (seq !== state.voxelSeq || cid !== state.activeCase || maskKey !== effectiveMaskKey()) return;
         const ovText = Object.entries(vx.overlays || {}).map(([k, o]) => `${k}=${o.value.toFixed(3)} ${o.unit}`).join(" | ");
         const errLabels = { 0: "TN", 1: "TP", 2: "FP", 3: "FN" };
+        const maskSuffix = vx.reference_mask_key ? ` (${vx.reference_mask_key})` : "";
         document.getElementById("voxel-readout").textContent =
           `Crosshair (S,R,C)=[${s}, ${r}, ${c}] | LPS (mm)=[${vx.lps_mm.join(", ")}] | ` +
           `Intensity=${vx.intensity.toFixed(2)} ${vx.intensity_unit} | ` +
-          `GT=${vx.in_reference_mask} Pred=${vx.in_prediction_mask} Err=${vx.error_code == null ? "-" : errLabels[vx.error_code]}` +
+          `GT=${vx.in_reference_mask}${maskSuffix} Pred=${vx.in_prediction_mask} Err=${vx.error_code == null ? "-" : errLabels[vx.error_code]}` +
           (ovText ? ` | Overlays: ${ovText}` : "");
       } catch (err) {
         if (seq === state.voxelSeq) document.getElementById("voxel-readout").textContent = String(err);
@@ -1090,7 +1099,8 @@
       if (!cid) return;
       state.planeDesired[plane] = index;
       const ovKey = effectiveOverlayKey();
-      const cacheKey = sliceCacheKey(cid, plane, index, ovKey);
+      const maskKey = effectiveMaskKey();
+      const cacheKey = sliceCacheKey(cid, plane, index, ovKey, maskKey);
       if (state.sliceCache.has(cacheKey)) {
         const cached = state.sliceCache.get(cacheKey);
         cachePutSlice(cacheKey, cached);
@@ -1104,20 +1114,22 @@
         while (true) {
           const reqCase = state.activeCase;
           const reqOv = effectiveOverlayKey();
+          const reqMask = effectiveMaskKey();
           const targetIdx = state.planeDesired[plane];
           if (!reqCase) break;
-          const kLoop = sliceCacheKey(reqCase, plane, targetIdx, reqOv);
+          const kLoop = sliceCacheKey(reqCase, plane, targetIdx, reqOv, reqMask);
           let data;
           if (state.sliceCache.has(kLoop)) {
             data = state.sliceCache.get(kLoop);
             cachePutSlice(kLoop, data);
           } else {
+            const maskQuery = reqMask ? `&mask=${encodeURIComponent(reqMask)}` : "";
             data = await fetchJson(
-              `/api/cases/${encodeURIComponent(reqCase)}/slice?plane=${plane}&index=${targetIdx}&overlay=${encodeURIComponent(reqOv)}`
+              `/api/cases/${encodeURIComponent(reqCase)}/slice?plane=${plane}&index=${targetIdx}&overlay=${encodeURIComponent(reqOv)}${maskQuery}`
             );
             cachePutSlice(kLoop, data);
           }
-          if (reqCase !== state.activeCase || reqOv !== effectiveOverlayKey()) continue;
+          if (reqCase !== state.activeCase || reqOv !== effectiveOverlayKey() || reqMask !== effectiveMaskKey()) continue;
           applyPlaneSlice(plane, data, false);
           if (state.planeDesired[plane] === targetIdx) {
             scheduleVoxelReadout(false);
@@ -1134,20 +1146,22 @@
       const cid = state.activeCase;
       const rng = document.getElementById("rng-" + plane);
       const ovKey = effectiveOverlayKey();
+      const maskKey = effectiveMaskKey();
       const idx = Number(rng.value);
       state.planeDesired[plane] = idx;
-      const cacheKey = sliceCacheKey(cid, plane, idx, ovKey);
+      const cacheKey = sliceCacheKey(cid, plane, idx, ovKey, maskKey);
       let data;
       if (state.sliceCache.has(cacheKey)) {
         data = state.sliceCache.get(cacheKey);
         cachePutSlice(cacheKey, data);
       } else {
+        const maskQuery = maskKey ? `&mask=${encodeURIComponent(maskKey)}` : "";
         data = await fetchJson(
-          `/api/cases/${encodeURIComponent(cid)}/slice?plane=${plane}&index=${idx}&overlay=${encodeURIComponent(ovKey)}`
+          `/api/cases/${encodeURIComponent(cid)}/slice?plane=${plane}&index=${idx}&overlay=${encodeURIComponent(ovKey)}${maskQuery}`
         );
         cachePutSlice(cacheKey, data);
       }
-      if (cid !== state.activeCase) return;
+      if (cid !== state.activeCase || maskKey !== effectiveMaskKey()) return;
       applyPlaneSlice(plane, data, true);
       scheduleVoxelReadout(true);
     }
@@ -1291,7 +1305,7 @@
       });
       document.getElementById("btn-reset-mpr-zoom").addEventListener("click", resetAllPlaneViews);
 
-      ["window-preset", "overlay-select"].forEach(id => {
+      ["window-preset", "overlay-select", "mask-select"].forEach(id => {
         document.getElementById(id).addEventListener("change", async () => {
           for (const p of ["axial", "coronal", "sagittal"]) await loadPlane(p);
         });
@@ -1342,6 +1356,27 @@
       noneOpt.value = "none"; noneOpt.textContent = "None (Native Only)";
       ovSel.appendChild(noneOpt);
       if (prevOv && (prevOv === "none" || avKeys.includes(prevOv))) ovSel.value = prevOv;
+
+      const maskWrap = document.getElementById("gt-mask-wrap");
+      const maskSel = document.getElementById("mask-select");
+      const prevMask = maskSel.value;
+      const avMasks = cMeta?.available_reference_masks || [];
+      const defaultMask = cMeta?.default_reference_mask_key || avMasks[0] || "";
+      maskSel.innerHTML = "";
+      avMasks.forEach(m => {
+        const opt = document.createElement("option");
+        opt.value = m; opt.textContent = m;
+        maskSel.appendChild(opt);
+      });
+      if (avMasks.length > 1) {
+        maskWrap.style.display = "inline-flex";
+        maskSel.disabled = false;
+        maskSel.value = prevMask && avMasks.includes(prevMask) ? prevMask : defaultMask;
+      } else {
+        maskWrap.style.display = "none";
+        maskSel.disabled = true;
+        maskSel.value = defaultMask;
+      }
 
       const shape = cMeta ? cMeta.shape : [1, 1, 1];
       const winSel = document.getElementById("window-preset");
@@ -2039,17 +2074,20 @@
           const vols = res.series.filter(s => ["CT", "MR", "PT"].includes(s.modality));
           const rts = res.series.filter(s => s.modality === "RTSTRUCT");
           const doses = res.series.filter(s => s.modality === "RTDOSE");
+          const segs = res.series.filter(s => s.modality === "SEG");
           let html = `<p class="muted">Found <strong>${res.series.length}</strong> series in <code>${esc(dirLabel)}</code></p>`;
           html += `<table><thead><tr><th>Select</th><th>Key</th><th>Mod</th><th>Instances</th><th>Shape</th></tr></thead><tbody>`;
           res.series.forEach(s => {
             const checked = vols[0]?.series_key === s.series_key ? "checked" : "";
             const isVol = ["CT", "MR", "PT"].includes(s.modality);
             const ctl = isVol ? `<input type="radio" name="ct-pick" value="${esc(s.series_key)}" ${checked}/>` : esc(s.modality);
-            html += `<tr><td>${ctl}</td><td class="mono">${esc(s.series_key)}</td><td>${esc(s.modality)}</td><td>${s.n_instances}</td><td>${s.rows ?? "-"}x${s.columns ?? "-"}</td></tr>`;
+            const shapeTxt = (s.rows != null && s.columns != null) ? `${s.rows}x${s.columns}` : "—";
+            html += `<tr><td>${ctl}</td><td class="mono">${esc(s.series_key)}</td><td>${esc(s.modality)}</td><td>${s.n_instances}</td><td>${shapeTxt}</td></tr>`;
           });
           html += `</tbody></table><div class="controls" style="margin-top:10px;">`;
           html += `<label>RTSTRUCT: <select id="pick-rtstruct"><option value="">None</option>${rts.map(r => `<option value="${esc(r.series_key)}" selected>${esc(r.series_key)}</option>`).join("")}</select></label>`;
           html += `<label>RTDOSE: <select id="pick-rtdose"><option value="">None</option>${doses.map(d => `<option value="${esc(d.series_key)}" selected>${esc(d.series_key)}</option>`).join("")}</select></label>`;
+          html += `<label>SEG: <select id="pick-seg"><option value="none">None</option>${segs.map((g, i) => `<option value="${esc(g.series_key)}"${segs.length === 1 && i === 0 ? " selected" : ""}>${esc(g.series_key)}</option>`).join("")}</select></label>`;
           html += `<label>Case ID: <input type="text" id="pick-case-id" value="DICOM_CASE_01" style="width:130px;"/></label>`;
           html += `<button id="btn-load-dicom-sel" class="btn btn-primary" type="button">Load Selected Series into Studio</button></div>`;
           box.innerHTML = html;
@@ -2058,6 +2096,7 @@
             const ctPicked = document.querySelector('input[name="ct-pick"]:checked')?.value || null;
             const rtPicked = document.getElementById("pick-rtstruct").value || null;
             const dosePicked = document.getElementById("pick-rtdose").value || null;
+            const segPicked = document.getElementById("pick-seg")?.value || "none";
             const cid = document.getElementById("pick-case-id").value.trim() || "DICOM_CASE_01";
             const wMsg = document.getElementById("workspace-status-msg");
             btn.disabled = true;
@@ -2067,7 +2106,7 @@
             wMsg.textContent = "Loading DICOM volume & RT overlays...";
             try {
               await postJson("/api/workspace/load-dicom", {
-                path: folder, ct_series: ctPicked, rtstruct_series: rtPicked, rtdose_series: dosePicked, case_id: cid, recursive,
+                path: folder, ct_series: ctPicked, rtstruct_series: rtPicked, rtdose_series: dosePicked, seg_series: segPicked, case_id: cid, recursive,
               });
               await refreshSessionViews(cid);
               const doneMsg = `Loaded DICOM study '${cid}' from ${folderBasename(folder)}.`;

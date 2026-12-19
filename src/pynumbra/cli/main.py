@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -26,6 +27,7 @@ from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import GeometryTolerance
 from pynumbra.core.identity import CaseRef
 from pynumbra.errors import (
+    GeometryError,
     InputError,
     PyNumbraError,
     SeriesSelectionError,
@@ -37,6 +39,7 @@ from pynumbra.imaging.dicom_series import load_mr_series, load_pet_series
 from pynumbra.imaging.nifti import save_nifti
 from pynumbra.imaging.pipeline import align_rt_volume
 from pynumbra.imaging.rt import load_rtdose, load_rtplan, load_rtstruct
+from pynumbra.imaging.seg import load_dicom_seg
 from pynumbra.imaging.synthetic import SyntheticCTSpec, write_synthetic_ct_series
 from pynumbra.imaging.tcia import (
     TCIA_DATA_POLICY_URL,
@@ -307,7 +310,15 @@ def _build_parser() -> argparse.ArgumentParser:
     studio_p.add_argument(
         "--series",
         default=None,
-        help="Optional CT series key when using --dicom-dir with multiple CT series.",
+        help="Optional CT/MR/PT series key when using --dicom-dir with multiple series.",
+    )
+    studio_p.add_argument(
+        "--seg-series",
+        default=None,
+        help=(
+            "Optional binary DICOM SEG series key or UID (or 'none' to skip auto-loading) "
+            "when using --dicom-dir."
+        ),
     )
     studio_p.add_argument(
         "--recursive",
@@ -643,14 +654,23 @@ def _scan_dicom_for_studio(path_str: str, recursive: bool) -> dict[str, Any]:
     }
 
 
+_ROI_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _roi_matches_token(name: str, token: str) -> bool:
+    parts = [p for p in _ROI_TOKEN_SPLIT_RE.split(name.strip().lower()) if p]
+    if token in parts:
+        return True
+    return any(p.startswith(token) and p[len(token) :].isdigit() for p in parts)
+
+
 def _select_primary_roi_name(roi_names: Sequence[str]) -> str | None:
     if not roi_names:
         return None
     priority_tokens = ("tv", "gtv", "ctv", "ptv", "tumor", "lesion", "target")
     for token in priority_tokens:
         for name in roi_names:
-            low = name.strip().lower()
-            if low == token or low.startswith(f"{token}_") or low.endswith(f"_{token}"):
+            if _roi_matches_token(name, token):
                 return name
     ignored_prefixes = ("*", "external", "body", "skin", "skull", "couch")
     for name in roi_names:
@@ -666,6 +686,7 @@ def _assemble_dicom_studio_session(
     ct_series: str | None = None,
     rtstruct_series: str | None = None,
     rtdose_series: str | None = None,
+    seg_series: str | None = None,
     case_id: str = "DICOM_CASE_01",
     recursive: bool = False,
 ) -> StudioSession:
@@ -726,6 +747,70 @@ def _assemble_dicom_studio_session(
 
     extra_findings: list[Finding] = []
     ref_for = primary_vol.image.geometry.frame_of_reference_uid
+
+    seg_candidates = [s for s in discovery.seg_series() if s.files]
+    selected_seg_entry = None
+    if seg_series is not None:
+        if seg_series.strip().lower() not in {"none", ""}:
+            found_seg = discovery.find(seg_series)
+            if found_seg.modality != "SEG" or not found_seg.files:
+                raise UnsupportedInputError(
+                    f"Selected SEG series {found_seg.series_key!r} is modality "
+                    f"{found_seg.modality!r}, expected 'SEG'."
+                )
+            selected_seg_entry = found_seg
+    elif len(seg_candidates) == 1:
+        selected_seg_entry = seg_candidates[0]
+    elif len(seg_candidates) > 1:
+        keys = ", ".join(s.series_key for s in seg_candidates)
+        extra_findings.append(
+            Finding(
+                code="seg_series_ambiguous_omitted",
+                severity="warning",
+                message=(
+                    f"Omitted DICOM SEG because {len(seg_candidates)} SEG series were found "
+                    f"without explicit selection (candidates: {keys})."
+                ),
+            )
+        )
+
+    dicom_seg = None
+    if selected_seg_entry is not None:
+        seg_path = selected_seg_entry.files[0]
+        try:
+            dicom_seg = load_dicom_seg(seg_path, reference_geometry=primary_vol.image.geometry)
+        except GeometryError as exc:
+            if "FrameOfReferenceUID" in str(exc):
+                extra_findings.append(
+                    Finding(
+                        code="seg_frame_of_reference_mismatch",
+                        severity="warning",
+                        message=(
+                            "Omitted DICOM SEG because its FrameOfReferenceUID differs from the "
+                            f"{primary_mod} volume (registration required)."
+                        ),
+                    )
+                )
+                dicom_seg = None
+            else:
+                dicom_seg = load_dicom_seg(seg_path)
+        if (
+            dicom_seg is not None
+            and ref_for is not None
+            and dicom_seg.frame_of_reference_uid != ref_for
+        ):
+            extra_findings.append(
+                Finding(
+                    code="seg_frame_of_reference_mismatch",
+                    severity="warning",
+                    message=(
+                        "Omitted DICOM SEG because its FrameOfReferenceUID differs from the "
+                        f"{primary_mod} volume (registration required)."
+                    ),
+                )
+            )
+            dicom_seg = None
+
     if (
         rtstruct is not None
         and ref_for is not None
@@ -766,8 +851,15 @@ def _assemble_dicom_studio_session(
     overlays: dict[str, StudioOverlay] = {}
     dvh_curves: dict[str, Any] = {}
     ref_mask = None
-    aligned = align_rt_volume(primary_vol, modality=primary_mod, rtstruct=rtstruct, rtdose=rtdose)
-    if rtstruct is not None or rtdose is not None:
+    primary_roi: str | None = None
+    aligned = align_rt_volume(
+        primary_vol,
+        modality=primary_mod,
+        rtstruct=rtstruct,
+        rtdose=rtdose,
+        dicom_seg=dicom_seg,
+    )
+    if rtstruct is not None or rtdose is not None or dicom_seg is not None:
         dvh_curves = dict(aligned.dvhs)
         primary_roi = _select_primary_roi_name(sorted(aligned.masks))
         if primary_roi is not None:
@@ -782,7 +874,10 @@ def _assemble_dicom_studio_session(
             )
     manifest = (
         build_case_manifest(primary_vol, case=case_ref)
-        if isinstance(primary_vol, CTSeries) and rtstruct is None and rtdose is None
+        if isinstance(primary_vol, CTSeries)
+        and rtstruct is None
+        and rtdose is None
+        and dicom_seg is None
         else aligned.build_manifest(case=case_ref)
     )
 
@@ -793,10 +888,16 @@ def _assemble_dicom_studio_session(
     for fnd in extra_findings:
         note_parts.append(fnd.message)
 
+    run_findings: list[Finding] = list(extra_findings)
+    if dicom_seg is not None:
+        run_findings.extend(dicom_seg.findings)
+
     bundle = StudioCaseBundle(
         case_id=case_ref.case_id,
         image=primary_vol.image,
         reference_mask=ref_mask,
+        reference_masks=aligned.masks,
+        reference_mask_key=primary_roi,
         overlay_map=overlays["dose"].image if "dose" in overlays else None,
         overlay_label=overlays["dose"].label if "dose" in overlays else "",
         subgroup="dicom_import",
@@ -809,6 +910,7 @@ def _assemble_dicom_studio_session(
             primary_mod.lower(): True,
             "rtstruct": rtstruct is not None,
             "rtdose": rtdose is not None,
+            "seg": dicom_seg is not None,
         },
         timepoint="tp0",
         notes=" | ".join(note_parts),
@@ -818,8 +920,14 @@ def _assemble_dicom_studio_session(
         workflow="studio.dicom_inspect",
         status="completed",
         input_digests={"source_files_sha256": primary_vol.source_files_sha256},
-        outputs={"modality": primary_mod, "shape": list(geom.shape), "n_dvhs": len(dvh_curves)},
-        findings=tuple(extra_findings),
+        outputs={
+            "modality": primary_mod,
+            "shape": list(geom.shape),
+            "n_dvhs": len(dvh_curves),
+            "n_masks": len(aligned.masks),
+            "has_seg": dicom_seg is not None,
+        },
+        findings=tuple(run_findings),
     )
     return StudioSession(
         title=f"PyNumbra Studio — {case_ref.case_id} ({primary_mod})",
@@ -837,12 +945,14 @@ def _load_dicom_for_studio(
     rtdose_series: str | None,
     case_id: str,
     recursive: bool,
+    seg_series: str | None = None,
 ) -> StudioSession:
     return _assemble_dicom_studio_session(
         Path(path_str).expanduser(),
         ct_series=ct_series,
         rtstruct_series=rtstruct_series,
         rtdose_series=rtdose_series,
+        seg_series=seg_series,
         case_id=case_id,
         recursive=recursive,
     )
@@ -852,6 +962,7 @@ def _build_dicom_studio_session(args: argparse.Namespace) -> StudioSession:
     return _assemble_dicom_studio_session(
         args.dicom_dir,
         ct_series=args.series,
+        seg_series=getattr(args, "seg_series", None),
         case_id=args.case_id,
         recursive=bool(args.recursive),
     )

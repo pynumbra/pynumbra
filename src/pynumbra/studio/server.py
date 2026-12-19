@@ -193,6 +193,7 @@ def create_studio_server(
                 plane_raw = qs.get("plane", ["axial"])[0]
                 idx_str = qs.get("index", [None])[0]
                 overlay_key = qs.get("overlay", [None])[0]
+                mask_key = qs.get("mask", qs.get("mask_key", [None]))[0]
                 try:
                     idx_val = int(idx_str) if idx_str is not None else None
                     payload = session.slice_payload(
@@ -200,6 +201,7 @@ def create_studio_server(
                         plane=cast(PlaneName, plane_raw),
                         index=idx_val,
                         overlay_key=overlay_key,
+                        mask_key=mask_key,
                     )
                 except (ValueError, PyNumbraError) as exc:
                     status = (
@@ -218,6 +220,7 @@ def create_studio_server(
                 and parts[3] == "voxel"
             ):
                 case_id = parts[2]
+                mask_key = qs.get("mask", qs.get("mask_key", [None]))[0]
                 try:
                     s_raw = qs.get("s", [None])[0]
                     r_raw = qs.get("r", [None])[0]
@@ -225,7 +228,11 @@ def create_studio_server(
                     if s_raw is None or r_raw is None or c_raw is None:
                         raise ValueError("Missing required voxel indices: s, r, c.")
                     payload = session.voxel_payload(
-                        case_id, s=int(s_raw), r=int(r_raw), c=int(c_raw)
+                        case_id,
+                        s=int(s_raw),
+                        r=int(r_raw),
+                        c=int(c_raw),
+                        mask_key=mask_key,
                     )
                 except (ValueError, PyNumbraError) as exc:
                     status = (
@@ -260,6 +267,10 @@ def create_studio_server(
                     ct_s = cast(str | None, body.get("ct_series"))
                     rt_s = cast(str | None, body.get("rtstruct_series"))
                     dose_s = cast(str | None, body.get("rtdose_series"))
+                    seg_raw = body.get("seg_series")
+                    if seg_raw is not None and not isinstance(seg_raw, str):
+                        raise InputError("Field 'seg_series' must be a string or null.")
+                    seg_s: str | None = seg_raw
                     cid = str(body.get("case_id", "DICOM_CASE_01"))
                     rec = bool(body.get("recursive", True))
                     self._send_json(
@@ -269,6 +280,7 @@ def create_studio_server(
                             ct_series=ct_s,
                             rtstruct_series=rt_s,
                             rtdose_series=dose_s,
+                            seg_series=seg_s,
                             case_id=cid,
                             recursive=rec,
                         ),

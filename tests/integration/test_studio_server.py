@@ -802,6 +802,16 @@ def test_studio_html_contract_and_ui_hardening() -> None:
         assert 'id="exp-demo-warning"' in html
         assert "m.is_demo_adapter" in html
         assert "modelMeta?.is_demo_adapter && isNonSynthetic" in html
+
+        # m02: Tab 1 SEG selector, safe shape display, and Tab 2 GT Mask selector + cache key
+        assert 'id="pick-seg"' in html
+        assert "seg_series: segPicked" in html
+        assert '(s.rows != null && s.columns != null) ? `${s.rows}x${s.columns}` : "—"' in html
+        assert 'id="gt-mask-wrap"' in html
+        assert 'id="mask-select"' in html
+        assert "function effectiveMaskKey()" in html
+        assert 'function sliceCacheKey(caseId, plane, index, ovKey, maskKey = "")' in html
+        assert "&mask=${encodeURIComponent(maskKey)}" in html
     finally:
         server.shutdown()
         server.server_close()
@@ -928,3 +938,311 @@ def test_studio_exports_emit_no_host_paths_or_dicom_uids(tmp_path: Path) -> None
     for blob in serialized_blobs:
         for token in forbidden_tokens:
             assert token not in blob, f"Exported Studio payload leaked forbidden token: {token!r}"
+
+
+def _write_studio_binary_seg_fixture(
+    path: Path,
+    *,
+    for_uid: str,
+    study_uid: str,
+    shape: tuple[int, int, int],
+    origin_xy: tuple[float, float],
+    slice_z: list[float],
+    pixel_spacing: list[float],
+    labels: list[str],
+    series_uid: str | None = None,
+) -> str:
+    """Write a minimal valid uncompressed binary DICOM SEG fixture for Studio tests."""
+    import pydicom
+    from pydicom.dataset import FileDataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import UID, ExplicitVRLittleEndian, generate_uid
+
+    seg_series_uid = series_uid or str(generate_uid(None))
+    sop_inst = str(generate_uid(None))
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = UID("1.2.840.10008.5.1.4.1.1.66.4")
+    meta.MediaStorageSOPInstanceUID = UID(sop_inst)
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+
+    ds = FileDataset(str(path), {}, file_meta=meta, preamble=b"\0" * 128)
+    ds.Modality = "SEG"
+    ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.66.4"
+    ds.SOPInstanceUID = sop_inst
+    ds.SeriesInstanceUID = seg_series_uid
+    ds.StudyInstanceUID = study_uid
+    ds.FrameOfReferenceUID = for_uid
+    ds.SegmentationType = "BINARY"
+    ds.Rows = shape[1]
+    ds.Columns = shape[2]
+    ds.SamplesPerPixel = 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    ds.BitsAllocated = 8
+    ds.BitsStored = 1
+    ds.HighBit = 0
+    ds.PixelRepresentation = 0
+
+    seg_seq = Sequence()
+    pffg = Sequence()
+    frames: list[np.ndarray] = []
+    for seg_idx, label in enumerate(labels, start=1):
+        seg_item = pydicom.Dataset()
+        seg_item.SegmentNumber = seg_idx
+        seg_item.SegmentLabel = label
+        seg_item.SegmentAlgorithmType = "MANUAL"
+        seg_seq.append(seg_item)
+
+        mask2d = np.zeros((shape[1], shape[2]), dtype=np.uint8)
+        r0 = min(shape[1] - 2, seg_idx * 2)
+        c0 = min(shape[2] - 2, seg_idx * 2)
+        mask2d[r0 : r0 + 2, c0 : c0 + 2] = 1
+        frames.append(mask2d)
+
+        fg = pydicom.Dataset()
+        sid = pydicom.Dataset()
+        sid.ReferencedSegmentNumber = seg_idx
+        fg.SegmentIdentificationSequence = Sequence([sid])
+        ppos = pydicom.Dataset()
+        z_pos = slice_z[min(seg_idx - 1, len(slice_z) - 1)]
+        ppos.ImagePositionPatient = [origin_xy[0], origin_xy[1], z_pos]
+        fg.PlanePositionSequence = Sequence([ppos])
+        pori = pydicom.Dataset()
+        pori.ImageOrientationPatient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        fg.PlaneOrientationSequence = Sequence([pori])
+        pm = pydicom.Dataset()
+        pm.PixelSpacing = list(pixel_spacing)
+        fg.PixelMeasuresSequence = Sequence([pm])
+        pffg.append(fg)
+
+    ds.SegmentSequence = seg_seq
+    ds.PerFrameFunctionalGroupsSequence = pffg
+    ds.NumberOfFrames = len(frames)
+    ds.PixelData = np.stack(frames, axis=0).tobytes()
+    ds.save_as(path, enforce_file_format=True)
+    return seg_series_uid
+
+
+def test_studio_dicom_seg_selection_mismatch_and_http_mask_switching(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """End-to-end CT + RTSTRUCT + binary SEG discovery, opt-out, ambiguity, FoR, and HTTP masks."""
+    import pydicom
+    from pydicom.dataset import FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import UID, ImplicitVRLittleEndian, generate_uid
+
+    from pynumbra.cli.main import _assemble_dicom_studio_session
+    from pynumbra.imaging import SyntheticCTSpec, discover_dicom_series, write_synthetic_ct_series
+
+    study_dir = tmp_path / "ct_rt_seg_study"
+    write_synthetic_ct_series(study_dir, spec=SyntheticCTSpec(shape=(4, 16, 16)))
+
+    ct_files = sorted(study_dir.glob("*.dcm"))
+    ct0 = pydicom.dcmread(ct_files[0])
+    study_uid = str(ct0.StudyInstanceUID)
+    for_uid = str(ct0.FrameOfReferenceUID)
+    pixel_spacing = [float(x) for x in ct0.PixelSpacing]
+    origin_xy = (float(ct0.ImagePositionPatient[0]), float(ct0.ImagePositionPatient[1]))
+    slice_z = sorted(float(pydicom.dcmread(p).ImagePositionPatient[2]) for p in ct_files)
+
+    # RTSTRUCT with Esophagus first and GTV-1 second (heuristic must pick GTV-1)
+    rt_ds = pydicom.Dataset()
+    rt_ds.file_meta = FileMetaDataset()
+    rt_ds.file_meta.MediaStorageSOPClassUID = UID("1.2.840.10008.5.1.4.1.1.481.3")
+    rt_ds.file_meta.MediaStorageSOPInstanceUID = generate_uid(None)
+    rt_ds.file_meta.TransferSyntaxUID = ImplicitVRLittleEndian
+    rt_ds.SOPClassUID = rt_ds.file_meta.MediaStorageSOPClassUID
+    rt_ds.SOPInstanceUID = rt_ds.file_meta.MediaStorageSOPInstanceUID
+    rt_ds.Modality = "RTSTRUCT"
+    rt_ds.SeriesInstanceUID = generate_uid(None)
+    rt_ds.StudyInstanceUID = study_uid
+    fref = pydicom.Dataset()
+    fref.FrameOfReferenceUID = for_uid
+    rt_ds.ReferencedFrameOfReferenceSequence = Sequence([fref])
+    roi_seq = Sequence()
+    rc_seq = Sequence()
+    for roi_num, name in ((1, "Esophagus"), (2, "GTV-1")):
+        r_item = pydicom.Dataset()
+        r_item.ROINumber = roi_num
+        r_item.ROIName = name
+        r_item.ReferencedFrameOfReferenceUID = for_uid
+        roi_seq.append(r_item)
+        contour = pydicom.Dataset()
+        contour.ContourGeometricType = "CLOSED_PLANAR"
+        contour.NumberOfContourPoints = 4
+        z0 = slice_z[1]
+        contour.ContourData = [4.0, 4.0, z0, 10.0, 4.0, z0, 10.0, 10.0, z0, 4.0, 10.0, z0]
+        rc_item = pydicom.Dataset()
+        rc_item.ReferencedROINumber = roi_num
+        rc_item.ContourSequence = Sequence([contour])
+        rc_seq.append(rc_item)
+    rt_ds.StructureSetROISequence = roi_seq
+    rt_ds.ROIContourSequence = rc_seq
+    rt_ds.save_as(study_dir / "rtstruct.dcm", enforce_file_format=True)
+
+    # Matching binary SEG with duplicate labels and overlap with RTSTRUCT ("Esophagus")
+    seg_uid_ok = _write_studio_binary_seg_fixture(
+        study_dir / "seg_match.dcm",
+        for_uid=for_uid,
+        study_uid=study_uid,
+        shape=(4, 16, 16),
+        origin_xy=origin_xy,
+        slice_z=slice_z,
+        pixel_spacing=pixel_spacing,
+        labels=["Esophagus", "Lung", "Lung", "Neoplasm, Primary"],
+    )
+    disc = discover_dicom_series(study_dir)
+    seg_key_ok = disc.find(seg_uid_ok).series_key
+
+    # 1. Auto-select single SEG -> loads CT + RTSTRUCT + SEG, prefers GTV-1, propagates findings
+    sess_auto = _assemble_dicom_studio_session(study_dir, case_id="SEG_AUTO")
+    b_auto = sess_auto.cases["SEG_AUTO"]
+    assert b_auto.modalities_present["seg"] is True
+    assert b_auto.reference_mask_key == "GTV-1"
+    assert set(b_auto.reference_masks) == {
+        "Esophagus",
+        "Esophagus_SEG",
+        "GTV-1",
+        "Lung",
+        "Lung_3",
+        "Neoplasm, Primary",
+    }
+    assert any(
+        f.code == "dicom_seg_duplicate_labels_disambiguated"
+        for f in sess_auto.manifests[0].findings
+    )
+    assert seg_uid_ok not in json.dumps(sess_auto.full_export_dict())
+    assert for_uid not in json.dumps(sess_auto.full_export_dict())
+
+    # 2. Explicit opt-out ("none" and "") skips discovered SEG
+    for opt_out in ("none", ""):
+        sess_off = _assemble_dicom_studio_session(
+            study_dir, seg_series=opt_out, case_id="SEG_OPTOUT"
+        )
+        assert sess_off.cases["SEG_OPTOUT"].modalities_present["seg"] is False
+        assert "Esophagus_SEG" not in sess_off.cases["SEG_OPTOUT"].reference_masks
+
+    # 3. CLI --seg-series export roundtrip
+    cli_out = tmp_path / "cli_seg_session"
+    rc = main(
+        [
+            "studio",
+            "--dicom-dir",
+            str(study_dir),
+            "--seg-series",
+            seg_key_ok,
+            "--case-id",
+            "CLI_SEG_01",
+            "--export-demo",
+            str(cli_out),
+        ]
+    )
+    assert rc == 0
+    assert "Exported PyNumbra Studio session" in capsys.readouterr().out
+    reloaded = StudioSession.load(cli_out)
+    assert reloaded.cases["CLI_SEG_01"].reference_mask_key == "GTV-1"
+    assert reloaded.cases["CLI_SEG_01"].modalities_present["seg"] is True
+
+    # 4. Ambiguous multi-SEG (second SEG with mismatched FoR)
+    bad_for_uid = str(generate_uid(None))
+    seg_uid_bad = _write_studio_binary_seg_fixture(
+        study_dir / "seg_mismatch.dcm",
+        for_uid=bad_for_uid,
+        study_uid=study_uid,
+        shape=(4, 16, 16),
+        origin_xy=origin_xy,
+        slice_z=slice_z,
+        pixel_spacing=pixel_spacing,
+        labels=["Cord"],
+    )
+    sess_ambig = _assemble_dicom_studio_session(study_dir, case_id="SEG_AMBIG")
+    assert sess_ambig.cases["SEG_AMBIG"].modalities_present["seg"] is False
+    assert any(f.code == "seg_series_ambiguous_omitted" for f in sess_ambig.manifests[0].findings)
+    assert "Omitted DICOM SEG" in sess_ambig.cases["SEG_AMBIG"].notes
+
+    # 5. Explicit mismatched FoR SEG -> omitted with sanitized warning (no raw UID emitted)
+    sess_mis = _assemble_dicom_studio_session(
+        study_dir, seg_series=seg_uid_bad, case_id="SEG_MISMATCH"
+    )
+    assert sess_mis.cases["SEG_MISMATCH"].modalities_present["seg"] is False
+    assert any(f.code == "seg_frame_of_reference_mismatch" for f in sess_mis.manifests[0].findings)
+    assert bad_for_uid not in sess_mis.cases["SEG_MISMATCH"].notes
+    assert bad_for_uid not in json.dumps(sess_mis.manifests_payload())
+
+    # 6. HTTP integration: /api/workspace/load-dicom with seg_series + /slice?mask= + /voxel?mask=
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+    )
+    server = create_studio_server(ws, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        # Load with explicit SEG key
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(study_dir),
+                "seg_series": seg_key_ok,
+                "case_id": "HTTP_SEG_01",
+                "recursive": False,
+            },
+        )
+        assert code == 200
+        case_ov = json.loads(raw.decode("utf-8"))["cases"][0]
+        assert case_ov["modalities_present"]["seg"] is True
+        assert case_ov["default_reference_mask_key"] == "GTV-1"
+        assert "Neoplasm, Primary" in case_ov["available_reference_masks"]
+
+        # Valid mask selection (URL-encoded comma/space) via ?mask= and ?mask_key=
+        enc_neo = urllib.parse.quote("Neoplasm, Primary")
+        code, _, raw = _http_get(
+            f"{base}/api/cases/HTTP_SEG_01/slice?plane=axial&index=3&mask={enc_neo}"
+        )
+        assert code == 200
+        sl = json.loads(raw.decode("utf-8"))
+        assert sl["reference_mask_key"] == "Neoplasm, Primary"
+        assert np.asarray(sl["reference_mask"]).sum() == 4
+
+        code, _, raw = _http_get(
+            f"{base}/api/cases/HTTP_SEG_01/voxel?s=3&r=8&c=8&mask_key={enc_neo}"
+        )
+        assert code == 200
+        vx = json.loads(raw.decode("utf-8"))
+        assert vx["reference_mask_key"] == "Neoplasm, Primary"
+        assert vx["in_reference_mask"] is True
+
+        # Unknown mask_key -> HTTP 400
+        code, _, _ = _http_get(f"{base}/api/cases/HTTP_SEG_01/slice?plane=axial&index=0&mask=NOPE")
+        assert code == 400
+        code, _, _ = _http_get(f"{base}/api/cases/HTTP_SEG_01/voxel?s=0&r=0&c=0&mask=NOPE")
+        assert code == 400
+
+        # Non-string seg_series -> HTTP 400
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {"path": str(study_dir), "seg_series": 123},
+        )
+        assert code == 400
+
+        # Explicit "none" opt-out skips loading discovered SEG
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(study_dir),
+                "seg_series": "none",
+                "case_id": "HTTP_NO_SEG",
+                "recursive": False,
+            },
+        )
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["cases"][0]["modalities_present"]["seg"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

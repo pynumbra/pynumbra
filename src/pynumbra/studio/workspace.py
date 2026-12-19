@@ -8,7 +8,7 @@ import importlib.util
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -56,10 +56,25 @@ __all__ = [
 ]
 
 DicomScanFn = Callable[[str, bool], dict[str, Any]]
-DicomLoadFn = Callable[
-    [str, str | None, str | None, str | None, str, bool],
-    StudioSession,
-]
+
+
+class DicomLoadFn(Protocol):
+    """Callback protocol for loading selected DICOM series into a Studio session."""
+
+    def __call__(
+        self,
+        path: str,
+        ct_series: str | None,
+        rtstruct_series: str | None,
+        rtdose_series: str | None,
+        case_id: str,
+        recursive: bool,
+        seg_series: str | None = None,
+        /,
+    ) -> StudioSession:
+        """Load selected series from ``path`` into a :class:`StudioSession`."""
+        ...
+
 
 _MAX_LIVE_VOXELS = 24 * 96 * 96
 _DEMO_ADAPTER_WEIGHTS_STATUS: dict[str, str] = {
@@ -868,19 +883,25 @@ class StudioWorkspace:
         ct_series: str | None = None,
         rtstruct_series: str | None = None,
         rtdose_series: str | None = None,
+        seg_series: str | None = None,
         case_id: str = "DICOM_CASE_01",
         recursive: bool = True,
     ) -> dict[str, Any]:
-        """Load selected DICOM series into the active Studio session."""
+        """Load selected DICOM series (CT/MR/PT + optional RTSTRUCT/RTDOSE/SEG) into Studio."""
         if self._dicom_loader is None:
             raise CapabilityError(
                 "dicom_loader",
                 "studio_workspace",
                 "Local DICOM loading unavailable unless Studio runs via `pynumbra studio`.",
             )
-        new_sess = self._dicom_loader(
-            path, ct_series, rtstruct_series, rtdose_series, case_id, recursive
-        )
+        if seg_series is None:
+            new_sess = self._dicom_loader(
+                path, ct_series, rtstruct_series, rtdose_series, case_id, recursive
+            )
+        else:
+            new_sess = self._dicom_loader(
+                path, ct_series, rtstruct_series, rtdose_series, case_id, recursive, seg_series
+            )
         with self._lock:
             self._session = new_sess
             self._preset_key = "dicom_study"

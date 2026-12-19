@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,6 +69,20 @@ _VALID_OVERLAY_KINDS: frozenset[str] = frozenset(
     {"attribution", "uncertainty", "dose", "dose_diff", "generic"}
 )
 _VALID_COLORMAPS: frozenset[str] = frozenset({"inferno", "viridis", "rdbu", "turbo"})
+_REF_MASK_KEY_RE = re.compile(r"^ref_mask__\d+$")
+
+
+def _resolve_reference_mask(
+    bundle: StudioCaseBundle,
+    case_id: str,
+    mask_key: str | None,
+) -> tuple[str | None, SpatialImage | None]:
+    """Resolve an optional reference mask selector against ``bundle``."""
+    if mask_key is None or mask_key == "":
+        return bundle.reference_mask_key, bundle.reference_mask
+    if mask_key in bundle.reference_masks:
+        return mask_key, bundle.reference_masks[mask_key]
+    raise InputError(f"Unknown mask_key {mask_key!r} for case {case_id!r}.")
 
 
 def _resolve_session_array_path(base_dir: Path, raw_array_file: Any) -> Path:
@@ -186,6 +201,10 @@ class StudioCaseBundle:
     modalities_present: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
     timepoint: str | None = None
     notes: str = ""
+    reference_masks: Mapping[str, SpatialImage] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    reference_mask_key: str | None = None
 
     def __post_init__(self) -> None:
         """Validate identifiers, geometry shapes, and freeze immutable containers."""
@@ -202,6 +221,45 @@ class StudioCaseBundle:
                     f"StudioCaseBundle {label} shape {extra.geometry.shape} != image {ref_shape}."
                 )
 
+        ref_masks_map = dict(self.reference_masks)
+        for m_key, m_img in ref_masks_map.items():
+            if not m_key.strip():
+                raise ContractViolationError(
+                    "StudioCaseBundle reference_masks key must be a non-empty string."
+                )
+            if m_img.geometry.shape != ref_shape:
+                raise ContractViolationError(
+                    f"StudioCaseBundle reference_masks[{m_key!r}] shape "
+                    f"{m_img.geometry.shape} != image {ref_shape}."
+                )
+        resolved_ref_mask = self.reference_mask
+        resolved_ref_key = self.reference_mask_key
+        if resolved_ref_mask is not None and not ref_masks_map:
+            ref_masks_map["primary"] = resolved_ref_mask
+            resolved_ref_key = "primary"
+        elif resolved_ref_key is not None:
+            if resolved_ref_key not in ref_masks_map:
+                raise ContractViolationError(
+                    f"StudioCaseBundle reference_mask_key {resolved_ref_key!r} is not present "
+                    "in reference_masks."
+                )
+            if resolved_ref_mask is None:
+                resolved_ref_mask = ref_masks_map[resolved_ref_key]
+        elif ref_masks_map:
+            if resolved_ref_mask is None:
+                resolved_ref_key = sorted(ref_masks_map)[0]
+                resolved_ref_mask = ref_masks_map[resolved_ref_key]
+            else:
+                for m_key in sorted(ref_masks_map):
+                    if ref_masks_map[m_key] is resolved_ref_mask:
+                        resolved_ref_key = m_key
+                        break
+                if resolved_ref_key is None:
+                    for m_key in sorted(ref_masks_map):
+                        if np.array_equal(ref_masks_map[m_key].array, resolved_ref_mask.array):
+                            resolved_ref_key = m_key
+                            break
+
         ov_map = dict(self.overlays)
         for key, ov in ov_map.items():
             if not key.strip():
@@ -217,6 +275,9 @@ class StudioCaseBundle:
                 image=self.overlay_map,
             )
 
+        object.__setattr__(self, "reference_mask", resolved_ref_mask)
+        object.__setattr__(self, "reference_masks", MappingProxyType(ref_masks_map))
+        object.__setattr__(self, "reference_mask_key", resolved_ref_key)
         object.__setattr__(self, "overlays", MappingProxyType(ov_map))
         object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
         object.__setattr__(
@@ -239,6 +300,8 @@ class StudioCaseBundle:
             "metrics": dict(self.metrics),
             "modalities_present": {k: bool(v) for k, v in sorted(self.modalities_present.items())},
             "has_reference_mask": self.reference_mask is not None,
+            "available_reference_masks": sorted(self.reference_masks),
+            "default_reference_mask_key": self.reference_mask_key,
             "has_prediction_mask": self.prediction_mask is not None,
             "has_error_map": self.error_map is not None,
             "has_overlay_map": bool(self.overlays) or self.overlay_map is not None,
@@ -511,11 +574,13 @@ class StudioSession:
         plane: PlaneName = "axial",
         index: int | None = None,
         overlay_key: str | None = None,
+        mask_key: str | None = None,
     ) -> dict[str, Any]:
         """Extract one 2D orthogonal slice with aligned contours, error map, and overlay."""
         if case_id not in self.cases:
             raise InputError(f"Unknown case_id {case_id!r}.")
         bundle = self.cases[case_id]
+        selected_mask_key, selected_mask = _resolve_reference_mask(bundle, case_id, mask_key)
         axis_map = {"axial": 0, "coronal": 1, "sagittal": 2}
         if plane not in axis_map:
             raise InputError(f"Unsupported plane {plane!r}; choose axial, coronal, or sagittal.")
@@ -614,7 +679,8 @@ class StudioSession:
             "volume_min": v_min,
             "volume_max": v_max,
             "image": img_rounded,
-            "reference_mask": _opt_2d(bundle.reference_mask, integer=True),
+            "reference_mask": _opt_2d(selected_mask, integer=True),
+            "reference_mask_key": selected_mask_key,
             "prediction_mask": _opt_2d(bundle.prediction_mask, integer=True),
             "error_map": _opt_2d(bundle.error_map, integer=True),
             "overlay_key": selected_key,
@@ -625,11 +691,20 @@ class StudioSession:
             "overlay_max": ov_max,
         }
 
-    def voxel_payload(self, case_id: str, *, s: int, r: int, c: int) -> dict[str, Any]:
+    def voxel_payload(
+        self,
+        case_id: str,
+        *,
+        s: int,
+        r: int,
+        c: int,
+        mask_key: str | None = None,
+    ) -> dict[str, Any]:
         """Return exact physical LPS coordinates, CT value, masks, and overlays at ``(s, r, c)``."""
         if case_id not in self.cases:
             raise InputError(f"Unknown case_id {case_id!r}.")
         bundle = self.cases[case_id]
+        selected_mask_key, selected_mask = _resolve_reference_mask(bundle, case_id, mask_key)
         shape = bundle.image.geometry.shape
         if not (0 <= s < shape[0] and 0 <= r < shape[1] and 0 <= c < shape[2]):
             raise InputError(f"Voxel index ({s}, {r}, {c}) out of bounds for shape {shape}.")
@@ -649,10 +724,9 @@ class StudioSession:
             "coordinate_system": bundle.image.geometry.coordinate_system,
             "intensity": float(bundle.image.array[s, r, c]),
             "intensity_unit": bundle.image.intensity_unit,
+            "reference_mask_key": selected_mask_key,
             "in_reference_mask": (
-                bool(bundle.reference_mask.array[s, r, c])
-                if bundle.reference_mask is not None
-                else None
+                bool(selected_mask.array[s, r, c]) if selected_mask is not None else None
             ),
             "in_prediction_mask": (
                 bool(bundle.prediction_mask.array[s, r, c])
@@ -691,6 +765,18 @@ class StudioSession:
                 npz_kwargs[f"overlay__{ov_key}"] = np.asarray(ov.image.array, dtype=np.float32)
                 ov_meta_entries[ov_key] = ov.to_meta_dict()
 
+            ref_masks_meta: list[dict[str, str]] = []
+            for m_idx, (mask_name, mask_img) in enumerate(sorted(b.reference_masks.items())):
+                mask_arr_key = f"ref_mask__{m_idx}"
+                npz_kwargs[mask_arr_key] = np.asarray(mask_img.array, dtype=np.uint8)
+                ref_masks_meta.append(
+                    {
+                        "name": mask_name,
+                        "array_key": mask_arr_key,
+                        "intensity_unit": mask_img.intensity_unit,
+                    }
+                )
+
             np.savez_compressed(out_dir / arr_file, **npz_kwargs)
             case_entries.append(
                 {
@@ -700,6 +786,7 @@ class StudioSession:
                     if b.overlay_map
                     else "attribution",
                     "overlays_meta": ov_meta_entries,
+                    "reference_masks_meta": ref_masks_meta,
                     "array_file": arr_file,
                 }
             )
@@ -811,10 +898,57 @@ class StudioSession:
                             notes=str(meta.get("notes", "")),
                         )
 
+                ref_masks_loaded: dict[str, SpatialImage] = {}
+                raw_rm_meta = item.get("reference_masks_meta")
+                if raw_rm_meta is not None:
+                    if not isinstance(raw_rm_meta, list):
+                        raise ContractViolationError(
+                            "Studio session 'reference_masks_meta' must be a list."
+                        )
+                    for rm_entry in cast(list[Any], raw_rm_meta):
+                        if not isinstance(rm_entry, dict):
+                            raise ContractViolationError(
+                                "Each 'reference_masks_meta' entry must be a JSON object."
+                            )
+                        rm_dict = cast(dict[str, Any], rm_entry)
+                        rm_name = rm_dict.get("name")
+                        rm_arr_key = rm_dict.get("array_key")
+                        if not isinstance(rm_name, str) or not rm_name.strip():
+                            raise ContractViolationError(
+                                "Each 'reference_masks_meta' entry must have a non-empty 'name'."
+                            )
+                        if (
+                            not isinstance(rm_arr_key, str)
+                            or _REF_MASK_KEY_RE.match(rm_arr_key) is None
+                        ):
+                            raise ContractViolationError(
+                                "Invalid 'reference_masks_meta' array_key "
+                                f"{rm_arr_key!r}; expected 'ref_mask__<index>'."
+                            )
+                        if rm_name in ref_masks_loaded:
+                            raise ContractViolationError(
+                                f"Duplicate reference mask name {rm_name!r} in session."
+                            )
+                        if rm_arr_key in npz:
+                            ref_masks_loaded[rm_name] = SpatialImage(
+                                array=np.asarray(npz[rm_arr_key], dtype=np.bool_),
+                                geometry=geom,
+                                intensity_unit=str(rm_dict.get("intensity_unit", "mask")),
+                            )
+
+            raw_default_mask_key = item.get("default_reference_mask_key")
+            default_mask_key = (
+                raw_default_mask_key
+                if isinstance(raw_default_mask_key, str)
+                and raw_default_mask_key in ref_masks_loaded
+                else None
+            )
             cases[item["case_id"]] = StudioCaseBundle(
                 case_id=item["case_id"],
                 image=img,
                 reference_mask=ref_m,
+                reference_masks=ref_masks_loaded,
+                reference_mask_key=default_mask_key,
                 prediction_mask=pred_m,
                 error_map=err_m,
                 overlay_map=ov_m,
