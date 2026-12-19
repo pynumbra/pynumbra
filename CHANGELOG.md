@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Aligned authoritative documentation, method cards, ADR-0020, and `AGENTS.md` with the implemented `m01`–`m04` and ADR-0021 codebase state:
+  - Updated `docs/methods/executed-graph-channel-ablation-and-studio.md` with complete `pynumbra studio` and `pynumbra rt export-slicer` CLI options, accurate Tab 4 name (`4. Cohort & Triage`), `m01`–`m04` API/contract details (`load_torch_state_dict`, `PyTorchModelAdapter.from_state_dict`, `StudioWorkspace.register_adapter`, `evaluate_active_model`, DICOM `SEG` selection & `reference_masks`/`mask_key`, multi-case `append`/`patient_id`, `SlicerExportFn`/`export_for_slicer(..., extra_maps=...)`), and the localhost-only security model (replacing the stale "omits write endpoints" claim).
+  - Updated `README.md`, `ROADMAP.md`, `AGENTS.md` (§1), and `docs/architecture/overview.md` to include `viz/` and `studio/`, ADR-0021 multi-modality/radiobiology/QA modules, `m01`–`m04` Studio & Slicer capabilities, and updated CLI quickstarts while keeping unimplemented items (`nnU-Net v2`, `PyRadiomics`, `XGBoost`, `SHAP`, `Transformers`/LLMs, `DICOM REG`, WSI, EEG/ECG) explicitly marked as planned.
+  - Appended `## Amendments (2026-12-18)` to `docs/adr/0020-executed-graph-channel-ablation-and-studio.md` preserving historical decisions while recording localhost write endpoints, security hardening, multi-mask switching, external adapters, live evaluation, and multi-case appending.
+- Hardened `scripts/check_dist.py` to explicitly verify that `pynumbra/studio/_static/index.html` is bundled inside the built wheel and verified clean-wheel installation on Python 3.11.
+
 ### Fixed
 
 - Hardened **PyNumbra Studio** against contract, security, occlusion-probe, scientific-honesty, and UI defects:

@@ -22,14 +22,17 @@ src/pynumbra/
   errors.py            # PyNumbraError exception hierarchy (incl. CapabilityError)
   core/                # Framework-independent data contracts (stdlib + numpy + errors)
     identity.py        # CaseRef (pseudonymous identifiers)
-    splits.py          # CaseRecord, SplitAssignment, group_split_cases (patient-level splits)
+    splits.py          # CaseRecord (incl. lesion_id), SplitAssignment, group_split_cases
     findings.py        # Finding (structured non-fatal diagnostics)
     geometry.py        # SpatialGeometry, GeometryTolerance, lps_to_ras_points
     image.py           # SpatialImage, ProcessingStep
     transforms.py      # AffineTransform
-    resampling.py      # resample_image (mask NN guardrail + lineage)
+    resampling.py      # resample_image (mask NN guardrail + lineage), warp_image_dvf
     dvh.py             # DVHResult, compute_dvh
-    tabular.py         # FeatureTable, MultimodalCase (missingness & leak-free standardization)
+    radiobiology.py    # compute_bed, compute_eqd2, accumulate_eqd2_doses, DoseConstraint
+    nomenclature.py    # audit_tg263_names, map_roi_names (AAPM TG-263 ROI auditing)
+    radiomics.py       # RadiomicsResult, extract_radiomics_features (IBSI-aligned 3D)
+    tabular.py         # FeatureTable (incl. combat_harmonize), MultimodalCase
     text.py            # ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
     longitudinal.py    # TimepointRecord, LongitudinalSeries, Jacobian & registration QC
   artifacts/           # Provenance & manifests (core + errors + stdlib + numpy)
@@ -37,31 +40,35 @@ src/pynumbra/
     environment.py     # software_environment, package_version
     manifest.py        # CaseManifest, write_json_atomic, write_manifest
     run_manifest.py    # RunManifest, cache_key, build_run_manifest, write_run_manifest
-  imaging/             # DICOM CT/RT ingestion & interchange (core + artifacts + pydicom)
+  imaging/             # Multi-modality DICOM/RT/SEG ingestion & interchange (core + artifacts + pydicom)
     _tags.py           # Private validated DICOM tag accessors
     dicom_discovery.py # discover_dicom_series, SeriesDiscovery, DicomSeriesSummary
     dicom_geometry.py  # Pure NumPy orientation, sorting, and affine builders
     ct.py              # load_ct_series, CTSeries, build_case_manifest
+    dicom_series.py    # DicomVolumeSeries, load_mr_series, load_pet_series, load_cbct_series
     rt.py              # RTDose, RTPlan, RTStruct, load_rtdose/rtplan/rtstruct
+    seg.py             # DicomSegment, DicomSegmentation, load_dicom_seg
+    datasets.py        # load_cbioportal_study_json, load_openkbp_case_csv
     nifti.py           # Lazy nibabel NIfTI-1 interchange (nifti extra)
     tcia.py            # Lazy tcia-data-retriever wrapper (tcia extra)
-    pipeline.py        # align_rt_case, export_for_slicer
+    pipeline.py        # align_rt_case, align_rt_volume, export_for_slicer(..., extra_maps=...)
     synthetic.py       # SyntheticCTSpec, build_synthetic_ct_datasets, write_synthetic_ct_series
   models/              # Model contracts & adapters (core + artifacts + errors + numpy; lazy ML)
     contracts.py       # ModelSpec, ModelCapability, PredictionBundle, TargetSpec, summaries
     callable.py        # CallableModelAdapter (pure-Python prediction-only)
-    pytorch.py         # PyTorchModelAdapter (lazy torch extra; hooks & autograd)
+    pytorch.py         # PyTorchModelAdapter, load_torch_state_dict (lazy torch; weights_only=True)
     graph.py           # ExecutedGraph, trace_executed_graph (runtime hooks + FX check)
     sklearn.py         # ScikitLearnModelAdapter (lazy sklearn extra; FeatureTable/MultimodalCase)
     monai.py           # MonaiSlidingWindowAdapter (lazy monai extra; tiled 3D inference)
   evaluation/          # Task evaluation & cohort stats (core + artifacts + models + errors + numpy)
-    segmentation.py    # SegmentationMetrics, evaluate_segmentation, build_error_map
-    dose.py            # DoseEvaluationResult, build_dose_difference_map, evaluate_dose_prediction
+    segmentation.py    # SegmentationMetrics (incl. added_path_length_mm), evaluate_segmentation, build_error_map
+    dose.py            # DoseEvaluationResult, compute_gamma_index, build_dose_difference_map, evaluate_dose_prediction
     longitudinal.py    # LongitudinalChangeReport, ROIChangeSummary, evaluate_longitudinal_change
     classification.py  # ClassificationMetrics, evaluate_classification (tie-aware AUROC/AUPRC)
-    survival.py        # SurvivalMetrics, evaluate_survival (Harrell C & Graf IPCW Brier)
+    decision.py        # DecisionCurveResult, decision_curve_analysis
+    survival.py        # SurvivalMetrics, evaluate_survival, evaluate_competing_risks
     external.py        # ExternalValidationReport, evaluate_external_validation (multi-site CIs)
-    extraction.py      # ExtractionAuditResult, evaluate_structured_extraction (span provenance)
+    extraction.py      # ExtractionAuditResult, evaluate_structured_extraction, compute_inter_rater_agreement
     cohort.py          # CaseMetricRecord, MetricSummary, CohortResult, aggregate_cohort_metrics
   analysis/            # Capability-negotiated analysis plugins (core + artifacts + models + numpy)
     contracts.py       # AnalysisRequest, AnalysisResult, AnalysisPlugin
@@ -73,11 +80,14 @@ src/pynumbra/
     ablation.py        # run_modality_ablation (leave-one-modality-out sensitivity)
     representation.py  # ReferencePCA, fit_reference_pca, linear_cka, rbf_cka
     uncertainty.py     # predictive_entropy, ensemble_uncertainty, calibration_metrics, risk_coverage_curve
-  studio/              # Read-only local PyNumbra Studio server & session bundles (stdlib + _static/)
-    session.py         # StudioCaseBundle, StudioSession, build_demo_session
-    server.py          # create_studio_server, serve_studio (ThreadingHTTPServer)
-    _static/           # Offline self-contained HTML5 canvas / JS frontend
-  cli/                 # Thin argparse CLI (may import all internal modules)
+  viz/                 # Optional lazy matplotlib plotting helpers (core + evaluation + errors + numpy)
+    plotting.py        # plot_orthogonal_slices, plot_dvh_curves, plot_decision_curve
+  studio/              # Localhost PyNumbra Studio server & session bundles (stdlib + _static/)
+    session.py         # StudioCaseBundle (reference_masks), StudioOverlay, StudioSession, build_demo_session
+    workspace.py       # StudioWorkspace (register_adapter, evaluate_active_model, append, SlicerExportFn)
+    server.py          # create_studio_server, serve_studio (ThreadingHTTPServer; localhost write routes)
+    _static/           # Offline self-contained HTML5 canvas / JS frontend (index.html)
+  cli/                 # Thin argparse CLI (may import all internal modules; incl. rt export-slicer)
     main.py
 ```
 
@@ -85,37 +95,38 @@ src/pynumbra/
 
 | Component | Owns | Must Not Own |
 | --- | --- | --- |
-| `core/` | Data contracts, splits, coordinate transforms, DVHs, errors | Framework tensors, DICOM I/O, GUI |
-| `imaging/` | DICOM CT/RT discovery, geometry validation, NIfTI/TCIA extras | Disease-specific labels or ML model logic |
-| `models/` | Adapter contracts, capability declarations, execution, hooks, autograd | Cohort metrics or clinical thresholds |
-| `evaluation/` | Volumetric segmentation metrics, error maps, clustered bootstrap CIs | Model training or DICOM parsing |
-| `analysis/` | Attributions, controlled interventions, uncertainty & calibration | Causal clinical claims without evidence |
+| `core/` | Data contracts, splits, coordinate transforms, DVHs, radiobiology, TG-263, IBSI radiomics, errors | Framework tensors, DICOM I/O, GUI |
+| `imaging/` | DICOM CT/MR/PET/CBCT/RT/SEG discovery, geometry validation, dataset parsers, NIfTI/TCIA/Slicer export | Disease-specific labels or ML model logic |
+| `models/` | Adapter contracts, capability declarations, safe `weights_only=True` state-dict loading, execution, hooks, autograd | Cohort metrics or clinical thresholds |
+| `evaluation/` | Volumetric segmentation, dose/Gamma, decision curve, survival/competing risks, NLP/inter-rater metrics, clustered CIs | Model training or DICOM parsing |
+| `analysis/` | Attributions, controlled interventions, channel ablation, checkpoint comparison, uncertainty & calibration | Causal clinical claims without evidence |
 | `artifacts/` | Deterministic `CaseManifest` / `RunManifest`, SHA-256 cache keys | Raw PHI, paths, or framework state |
-| `studio/` | Read-only local HTTP server & serialized `StudioSession` UI bundles | Any independent scientific math, `pydicom`, or writes |
-| `cli/` | CLI argument formatting and exit codes | Reimplementation of scientific math |
+| `viz/` | Optional lazy `matplotlib` plotting helpers (`[viz]` extra) | Core math, `pydicom`, `imaging/`, or required GUI dependencies |
+| `studio/` | Localhost HTTP server, `StudioWorkspace`, serialized `StudioSession` UI bundles, `save-session` & callback-delegated `export-slicer` | Any independent scientific math, `pydicom`, `imaging/`, or HTTP `torch.load` |
+| `cli/` | CLI argument formatting, callback wiring (`rt export-slicer`, `studio`), and exit codes | Reimplementation of scientific math |
 
 ### Enforced Dependency Rules
 
 Verified automatically by [`tests/unit/test_architecture.py`](../../tests/unit/test_architecture.py):
 
-- `core/` must not import `pydicom`, `artifacts/`, `imaging/`, `models/`, `evaluation/`, `analysis/`, `cli/`, ML frameworks, or UI libraries.
-- `artifacts/` must not import `pydicom`, `imaging/`, `models/`, `evaluation/`, `analysis/`, `cli/`, ML frameworks, or UI libraries.
+- `core/` must not import `pydicom`, `artifacts/`, `imaging/`, `models/`, `evaluation/`, `analysis/`, `viz/`, `studio/`, `cli/`, ML frameworks, or UI libraries.
+- `artifacts/` must not import `pydicom`, `imaging/`, `models/`, `evaluation/`, `analysis/`, `viz/`, `studio/`, `cli/`, ML frameworks, or UI libraries.
 - `imaging/` may import `core/`, `artifacts/`, `errors`, `numpy`, and `pydicom`.
 - `models/` may import `core/`, `artifacts/`, `errors`, and `numpy`; must not import `pydicom` or `imaging/`.
-- `evaluation/` and `analysis/` may import `core/`, `artifacts/`, `models/`, `errors`, and `numpy`; must not import `pydicom`, `imaging/`, `studio/`, or `cli/`.
+- `evaluation/` and `analysis/` may import `core/`, `artifacts/`, `models/`, `errors`, and `numpy`; must not import `pydicom`, `imaging/`, `viz/`, `studio/`, or `cli/`.
+- `viz/` may import `core/`, `evaluation/`, `errors`, and `numpy`; must not import `pydicom` or `imaging/`.
 - `studio/` may import `core/`, `artifacts/`, `models/`, `evaluation/`, `analysis/`, `errors`, and `numpy`; must not import `pydicom` or `imaging/`.
-- No module in `src/pynumbra/` may have top-level or static imports of PyTorch, MONAI, TensorFlow, SimpleITK, nibabel, or GUI/web frameworks (optional extras load lazily inside functions via `importlib`).
+- No module in `src/pynumbra/` may have top-level or static imports of PyTorch, MONAI, scikit-learn, TensorFlow, SimpleITK, nibabel, matplotlib, or GUI/web frameworks (optional extras load lazily inside functions via `importlib`).
 
 ## Public vs. Private API
 
-- **Public API:** Symbols listed in `__all__` of `pynumbra` and its subpackages (`pynumbra.core`, `pynumbra.artifacts`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.studio`, `pynumbra.cli`, `pynumbra.errors`).
+- **Public API:** Symbols listed in `__all__` of `pynumbra` and its subpackages (`pynumbra.core`, `pynumbra.artifacts`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.viz`, `pynumbra.studio`, `pynumbra.cli`, `pynumbra.errors`).
 - **Internal implementation details:** Modules or helpers prefixed with `_` (such as `pynumbra.imaging._tags`). Optional configuration arguments use keyword-only parameters (`*, ...`).
 
-## Planned Architectural Extensions (Multi-Omics, Multi-Axis Fusion & PyNumbra Studio)
+## Architectural Extensions: Implemented vs. Planned
 
-To ensure PyNumbra scales seamlessly beyond single-modality 3D imaging without rewriting `core/`, planned modules will attach strictly inward onto `core/` contracts:
+Modules attach strictly inward onto `core/` contracts without rewriting `core/`:
 
-- **`core/` multi-omic & multi-modal contracts (`v0.3`):** `FeatureTable` and `MultimodalCase` dataclasses pairing `CaseRef`/timepoint identity with arbitrary named axes (volumetric `SpatialImage`, IBSI radiomics, clinical tabular covariates, RNA-seq/mutation/CNV/methylation matrices, or clinical text) while treating missing modalities as first-class (`None` / explicit missingness masks, never silent zeros).
-- **Extended `models/` & `tasks/` (`v0.3`–`v0.5`):** Optional lazy adapters for `scikit-learn`, `XGBoost`, survival estimators, `MONAI`, `nnU-Net v2`, `Transformers`/LLMs, and multi-head/multi-omic fusion architectures exposing per-head `TargetSpec` selectors and calibration semantics.
-- **Extended `evaluation/` & `analysis/` (`v0.3`–`v0.5`):** Classification (`AUROC`, `AUPRC`), censored survival (`C-index`, time-dependent AUC, IPCW Brier), regional dose/DVH error, longitudinal registration QC, LLM evidence-span auditing, `SHAP`, Grad-CAM, and representation geometry (`PCA`/`UMAP`/`CKA` fit strictly on reference cohorts) + stability-checked failure discovery.
-- **Deep model exploration & optional `PyNumbra Studio` (`v0.6` Implemented):** Executed computation graph builders (`trace_executed_graph` using runtime forward hooks + non-fatal `torch.fx` fallback handling control flow and reused modules), channel diagnostics/ablations (`diagnose_layer_channels`, `run_channel_ablation`), checkpoint comparison (`compare_model_adapters`), and the optional zero-dependency local `PyNumbra Studio` (`pynumbra studio`) consuming Python engine outputs and `RunManifest` artifacts without reimplementing any scientific computation in frontend code.
+- **Implemented (`v0.3`–`v0.5`, `ADR-0021`):** `FeatureTable` (incl. `combat_harmonize`), `MultimodalCase`, `radiobiology.py`, `nomenclature.py`, `radiomics.py`, `warp_image_dvf`, `CaseRecord.lesion_id`, `load_mr_series`/`load_pet_series`/`load_cbct_series`/`load_dicom_seg`, `align_rt_volume`, `export_for_slicer(..., extra_maps=...)`, `load_cbioportal_study_json`/`load_openkbp_case_csv`, `ScikitLearnModelAdapter`, `MonaiSlidingWindowAdapter`, `compute_gamma_index`, `added_path_length_mm`, `decision_curve_analysis`, `evaluate_competing_risks`, `compute_inter_rater_agreement`, `fit_reference_pca`, `linear_cka`/`rbf_cka`, `discover_failure_modes`, `evaluate_external_validation`, `evaluate_structured_extraction`, and lazy `[viz]` helpers.
+- **Implemented (`v0.6` + `m01`–`m04`, `ADR-0020`):** Executed computation graph tracing (`trace_executed_graph`), channel diagnostics/ablations (`diagnose_layer_channels`, `run_channel_ablation`), checkpoint comparison (`compare_model_adapters`), safe `weights_only=True` checkpoint loading (`load_torch_state_dict`, `PyTorchModelAdapter.from_state_dict`), external adapter registration (`StudioWorkspace.register_adapter`), live cohort evaluation (`evaluate_active_model`), DICOM `SEG`/multi-mask switching, multi-case DICOM cohort append, and callback-delegated 3D Slicer bundle export (`SlicerExportFn`, `pynumbra rt export-slicer`) in localhost `pynumbra studio` (with `save-session` and `export-slicer` write endpoints and no HTTP `torch.load` route).
+- **Still Planned:** `DICOM REG` loaders, `nnU-Net v2`, `XGBoost`, `PyRadiomics`, `SHAP`, survival framework adapters, `Transformers`/LLMs, `ONNX`/remote callables, UMAP, multi-head/multi-omic fusion training recipes, digital pathology (WSI), and physiological time series (EEG/ECG).
