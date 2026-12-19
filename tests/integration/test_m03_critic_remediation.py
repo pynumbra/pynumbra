@@ -843,7 +843,8 @@ def test_studio_html_wcag_aa_contrast_and_accessibility_contracts() -> None:
         "No imaging case-modality availability matrix in this session.",
         "drawNeutralDeltaCanvas",
         "copyWithFeedback",
-        "min-width:${totalW}px",
+        'id="exp-arch-shell"',
+        "min-width:${Math.min(totalW, 640)}px",
         "zero_fraction",
         "placedLabels",
     ):

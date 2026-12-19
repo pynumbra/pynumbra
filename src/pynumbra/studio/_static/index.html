@@ -224,11 +224,14 @@
     }
     .fmap-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(106px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
       gap: 8px;
-      max-height: 410px;
+      max-height: 460px;
       overflow-y: auto;
       padding-right: 4px;
+    }
+    .fmap-grid.fmap-grid-4 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .fmap-tile {
       background: var(--card-alt);
@@ -238,10 +241,11 @@
       cursor: pointer;
       text-align: center;
       font-size: 11px;
+      line-height: 1.3;
     }
     .fmap-tile:hover { border-color: var(--cyan); }
     .fmap-tile.selected { border-color: var(--rose); background: rgba(244, 63, 94, 0.14); }
-    .fmap-tile canvas { width: 100%; height: 74px; object-fit: contain; border-radius: 4px; margin-bottom: 4px; }
+    .fmap-tile canvas { width: 100%; height: 70px; object-fit: contain; border-radius: 4px; margin-bottom: 4px; }
     .bar-track {
       width: 100%;
       height: 10px;
@@ -278,11 +282,43 @@
     .colorbar-ticks { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; margin-top: 2px; }
     .exp-node.active rect { stroke: var(--rose) !important; stroke-width: 2.6 !important; fill: rgba(244, 63, 94, 0.22) !important; }
     .exp-maps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
-    .exp-workbench-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .exp-workbench-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; }
     .exp-workbench-grid > * { min-width: 0; }
     .legend-bar { height: 12px; width: 200px; border-radius: 6px; border: 1px solid var(--border); }
+    .svg-scroll-shell { position: relative; width: 100%; }
+    .svg-scroll-shell.has-overflow::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 36px;
+      pointer-events: none;
+      background: linear-gradient(90deg, rgba(0, 0, 0, 0), var(--card));
+    }
     .svg-wrap { width: 100%; overflow-x: auto; position: relative; }
     .svg-scroll-hint { font-size: 11px; color: var(--muted); margin-top: 4px; text-align: right; }
+    #btn-banner-load-real { white-space: nowrap; flex-shrink: 0; padding: 6px 12px; }
+    #cmp-controls {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: end;
+    }
+    #cmp-controls label {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    #cmp-controls select { width: 100%; min-width: 0; }
+    #btn-compare-models { white-space: nowrap; flex-shrink: 0; }
+    .row-actions { display: flex; gap: 4px; flex-wrap: nowrap; }
+    .row-actions .btn { flex: 1 1 0; min-width: 58px; text-align: center; white-space: nowrap; }
+    .metric-tags { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; line-height: 1.25; }
+    .spacing-cell { white-space: nowrap; }
     svg.chart { width: 100%; height: auto; display: block; }
     @media (max-width: 1100px) {
       .exp-workbench-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -292,6 +328,7 @@
       .exp-workbench-grid { grid-template-columns: minmax(0, 1fr); }
       .exp-maps-grid { grid-template-columns: minmax(0, 1fr); }
       .grid-3 { grid-template-columns: minmax(0, 1fr); }
+      #cmp-controls { grid-template-columns: minmax(0, 1fr); }
     }
     .plot-box { position: relative; width: 100%; }
     .plot-tooltip {
@@ -409,6 +446,7 @@
         <h3>Built-In Multimodal Research Workspaces</h3>
         <div id="preset-cards" class="grid-2"></div>
         <div id="workspace-status-msg" class="status-toast"></div>
+        <div id="workspace-adapter-banner" class="banner" style="display:none;margin-top:8px;margin-bottom:0;"></div>
       </div>
 
       <div class="card">
@@ -521,6 +559,7 @@ serve_studio(ws, open_browser=True)</pre>
         <span id="viewer-source-text"></span>
         <button id="btn-banner-load-real" class="btn btn-sm btn-primary" type="button">Load Real DICOM...</button>
       </div>
+      <div id="viewer-adapter-banner" class="banner" style="display:none;justify-content:space-between;align-items:center;gap:12px;"></div>
       <div class="card" id="viewer-main-card">
         <div class="controls">
           <label>Case: <select id="viewer-case"></select></label>
@@ -655,7 +694,7 @@ serve_studio(ws, open_browser=True)</pre>
         <div id="exp-demo-warning" class="banner" style="display:none;"></div>
         <div id="exp-mm-controls" class="card-muted" style="display:none;margin-bottom:12px;"></div>
         <h4>Architecture Flow &amp; Live Executed Layers (Click a layer block to inspect feature maps)</h4>
-        <div id="exp-arch-svg" class="svg-wrap"></div>
+        <div id="exp-arch-shell" class="svg-scroll-shell"><div id="exp-arch-svg" class="svg-wrap"></div></div>
         <div id="exp-arch-hint" class="svg-scroll-hint" style="display:none;">Scroll horizontally to view all layers →</div>
         <div id="graph-unexecuted" style="margin-top:10px;"></div>
       </div>
@@ -944,6 +983,9 @@ serve_studio(ws, open_browser=True)</pre>
       mutedChannels: new Set(),
       occCenter: null,
       manifestsText: "",
+      lastCmpPresetKey: null,
+      lastComparison: null,
+      lastAdapterSwitch: null,
     };
 
     try {
@@ -1054,9 +1096,38 @@ serve_studio(ws, open_browser=True)</pre>
       ari: "Adjusted Rand Index bootstrap stability [-1–1]; higher is better.",
       cka: "Debiased Linear Centered Kernel Alignment [0–1]; 1 = identical layer geometry.",
     };
+    const METRIC_LABELS = {
+      dice: "Dice",
+      surface_dice: "Surface Dice",
+      hd95_mm: "HD95 (mm)",
+      asd_mm: "ASD (mm)",
+      added_path_length_mm: "Added Path Length (mm)",
+      volume_error_ml: "Volume Error (mL)",
+      recurrence_prob: "P(Recurrence)",
+      n_slices: "Slices",
+      n_rois: "ROIs",
+      n_cases: "Cases",
+      n_patients: "Patients",
+      n_voxels: "Voxels",
+      auroc: "AUROC",
+      auprc: "AUPRC",
+      ece: "ECE",
+      brier: "Brier Score",
+      aurc: "AURC",
+      c_index: "C-Index",
+      ipcw_brier: "IPCW Brier",
+      ari: "Bootstrap ARI",
+      cka: "Linear CKA",
+    };
+    function metricDisplayLabel(key) {
+      const raw = String(key || "");
+      const low = raw.toLowerCase();
+      if (METRIC_LABELS[low]) return METRIC_LABELS[low];
+      return raw.replace(/_/g, " ").replace(/\b[a-z]/g, ch => ch.toUpperCase());
+    }
     function metricGlossaryTitle(key) {
       const low = String(key || "").toLowerCase();
-      return METRIC_GLOSSARY[low] || `${key} metric`;
+      return METRIC_GLOSSARY[low] || `${metricDisplayLabel(key)} metric`;
     }
 
     function activateTab(tabName) {
@@ -1834,10 +1905,109 @@ serve_studio(ws, open_browser=True)</pre>
       body.innerHTML = html;
     }
 
+    const _BRAIN_FUSION_BRANCHES = ["t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history"];
+
+    function getCompatibleSingleModalityAdapters(excludeKey = null) {
+      const models = state.wsStatus?.available_models || [];
+      const cands = models.filter(m =>
+        m.key !== excludeKey && !m.is_multimodal && !/fusion/i.test(m.key) && !/fusion/i.test(m.name)
+      );
+      cands.sort((a, b) => {
+        if (a.key === "pytorch_3d_cnn") return -1;
+        if (b.key === "pytorch_3d_cnn") return 1;
+        return String(a.key).localeCompare(String(b.key));
+      });
+      return cands;
+    }
+
+    function isActiveAdapterCompatibleWithCase(caseMeta) {
+      const activeKey = state.wsStatus?.active_model_key;
+      const activeMeta = (state.wsStatus?.available_models || []).find(m => m.key === activeKey);
+      if (!activeMeta?.is_multimodal || !caseMeta) return true;
+      const mp = caseMeta.modalities_present || {};
+      return _BRAIN_FUSION_BRANCHES.some(k => Boolean(mp[k]));
+    }
+
+    async function switchAdapterAndRefresh(modelKey, caseId = null, statusEl = null) {
+      const wMsg = statusEl || document.getElementById("workspace-status-msg");
+      const targetCid = caseId || document.getElementById("exp-case")?.value || state.overview?.cases?.[0]?.case_id || null;
+      state.lastAdapterSwitch = null;
+      setToast(wMsg, `Switching active adapter to ${modelKey}...`);
+      try {
+        if (targetCid) {
+          await postJson("/api/workspace/run-model", { model_key: modelKey, case_id: targetCid });
+        }
+        await refreshSessionViews(targetCid);
+        setToast(wMsg, `Switched active adapter to ${modelKey}.`);
+      } catch (err) {
+        setToast(wMsg, `Adapter switch failed: ${err.message}`, true);
+      }
+    }
+
+    function renderAdapterCompatibilityBanners() {
+      const wsBanner = document.getElementById("workspace-adapter-banner");
+      const vwBanner = document.getElementById("viewer-adapter-banner");
+      const cases = state.overview?.cases || [];
+      const activeCase = cases.find(c => c.case_id === state.activeCase?.case_id) || cases[0] || null;
+      const activeKey = state.wsStatus?.active_model_key;
+      const incompatible = cases.length > 0 && !isActiveAdapterCompatibleWithCase(activeCase);
+      const sw = state.lastAdapterSwitch;
+
+      if (incompatible) {
+        const compat = getCompatibleSingleModalityAdapters(activeKey);
+        const ctaHtml = compat.length
+          ? `<button class="btn btn-sm btn-primary btn-quick-switch-adapter" type="button" data-model-key="${esc(compat[0].key)}">Switch to ${esc(modelDisplayLabel(compat[0]))}</button>`
+          : "";
+        const msgHtml = `<span><strong>Incompatible Model Adapter:</strong> <code>${esc(activeKey)}</code> requires brain fusion modalities absent on case <code>${esc(activeCase?.case_id || "")}</code>.</span>`;
+        for (const el of [wsBanner, vwBanner]) {
+          if (!el) continue;
+          el.className = "banner";
+          el.style.display = "flex";
+          el.style.justifyContent = "space-between";
+          el.style.alignItems = "center";
+          el.style.gap = "12px";
+          el.innerHTML = `${msgHtml}${ctaHtml}`;
+          el.querySelectorAll(".btn-quick-switch-adapter").forEach(btn => {
+            btn.addEventListener("click", () => switchAdapterAndRefresh(btn.dataset.modelKey, activeCase?.case_id));
+          });
+        }
+      } else if (sw) {
+        const cls = sw.non_hu_warning ? "banner" : "banner banner-info";
+        const msgHtml = `<span><strong>Adapter Auto-Switched:</strong> ${esc(sw.reason)}</span>`;
+        for (const el of [wsBanner, vwBanner]) {
+          if (!el) continue;
+          el.className = cls;
+          el.style.display = "flex";
+          el.style.justifyContent = "space-between";
+          el.style.alignItems = "center";
+          el.style.gap = "12px";
+          el.innerHTML = msgHtml;
+        }
+      } else {
+        for (const el of [wsBanner, vwBanner]) {
+          if (!el) continue;
+          el.style.display = "none";
+          el.innerHTML = "";
+        }
+      }
+    }
+
+    function updateSvgOverflowCue(shellId = "exp-arch-shell", wrapId = "exp-arch-svg") {
+      const shell = document.getElementById(shellId);
+      const wrap = document.getElementById(wrapId);
+      const hint = document.getElementById("exp-arch-hint");
+      if (!shell || !wrap) return;
+      const overflowing = wrap.scrollWidth > wrap.clientWidth + 2;
+      shell.classList.toggle("has-overflow", overflowing);
+      if (hint) hint.style.display = overflowing ? "block" : "none";
+    }
+    window.addEventListener("resize", () => updateSvgOverflowCue());
+
     // ---- Neural Explorer (Tab 3) ----
     function renderExplorerArchSvg(exp) {
       const capDiv = document.getElementById("exp-cap-pills");
       const caps = new Set(exp.model_spec?.capabilities || []);
+      const isCompatible = exp.compatible_with_case !== false;
       capDiv.innerHTML = ["predict", "activations", "gradients"].map(c =>
         `<span class="pill ${caps.has(c) ? "pill-ok" : "pill-off"}">${c}:${caps.has(c) ? "YES" : "NO"}</span>`
       ).join("");
@@ -1862,41 +2032,71 @@ serve_studio(ws, open_browser=True)</pre>
 
       const graph = exp.executed_graph;
       const hasActivations = caps.has("activations");
+      if (!isCompatible && (!graph || !(graph.nodes || []).length)) {
+        document.getElementById("exp-arch-svg").innerHTML =
+          `<div class="banner" style="margin:0;"><strong>Executed Graph Unavailable — Incompatible Case:</strong> Zero compatible brain fusion branches are present on case <code>${esc(exp.case_id)}</code>. Switch to a compatible single-modality adapter above to inspect layer activations or run probing.</div>`;
+        document.getElementById("graph-unexecuted").innerHTML = "";
+        updateSvgOverflowCue();
+        return;
+      }
       if (!hasActivations) {
         const adapterLabel = exp.model_spec?.adapter || exp.model_spec?.framework || "adapter";
         document.getElementById("exp-arch-svg").innerHTML =
           `<div class="banner banner-info"><strong>Capability-Limited Adapter (${esc(exp.model_spec.name)} · ${esc(adapterLabel)}):</strong> Lacks <code>activations</code> capability (layer inspection and channel ablation return HTTP 422). Baseline probability maps and <strong>Spatial Occlusion</strong> remain usable below.</div>`;
         document.getElementById("graph-unexecuted").innerHTML = "";
+        updateSvgOverflowCue();
         return;
       }
       if (!graph) {
         document.getElementById("exp-arch-svg").innerHTML =
           `<div class="banner"><strong>Executed Graph Unavailable (${esc(exp.model_spec.name)}):</strong> Adapter declares <code>activations</code> capability, but no executed forward graph trace was captured for this case.</div>`;
         document.getElementById("graph-unexecuted").innerHTML = "";
+        updateSvgOverflowCue();
         return;
       }
 
       const nodes = graph.nodes || [];
       const reused = new Set(graph.reused_modules || []);
-      const boxW = 148, gapX = 28, startX = 18;
-      const totalW = Math.max(760, startX * 2 + nodes.length * (boxW + gapX));
-      const H = 128;
-      let svg = `<svg class="chart" style="min-width:${totalW}px;width:max(100%, ${totalW}px);" viewBox="0 0 ${totalW} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+      const wrapFlow = nodes.length > 5;
+      const cols = wrapFlow ? 4 : Math.max(1, nodes.length);
+      const rows = wrapFlow ? Math.ceil(nodes.length / cols) : 1;
+      const boxW = wrapFlow ? 168 : 148;
+      const hBox = 72;
+      const gapX = 28;
+      const gapY = 38;
+      const startX = 18;
+      const startY = 22;
+      const totalW = startX * 2 + cols * boxW + Math.max(0, cols - 1) * gapX;
+      const H = startY * 2 + rows * hBox + Math.max(0, rows - 1) * gapY;
+      let svg = `<svg class="chart" style="min-width:${Math.min(totalW, 640)}px;max-width:${totalW}px;width:100%;" viewBox="0 0 ${totalW} ${H}" xmlns="http://www.w3.org/2000/svg">`;
       svg += `<defs><marker id="arr-h" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L6,3 z" fill="var(--muted)"/></marker></defs>`;
 
+      const posOf = i => {
+        const rIdx = Math.floor(i / cols);
+        const cIdx = i % cols;
+        return { x: startX + cIdx * (boxW + gapX), y: startY + rIdx * (hBox + gapY), rIdx, cIdx };
+      };
+
       nodes.forEach((n, i) => {
-        const x = startX + i * (boxW + gapX);
-        const y = 26;
-        const hBox = 72;
+        const { x, y, rIdx, cIdx } = posOf(i);
         if (i > 0) {
-          const px = x - gapX;
-          svg += `<line x1="${px}" y1="${y + hBox / 2}" x2="${x}" y2="${y + hBox / 2}" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arr-h)"/>`;
+          const prev = posOf(i - 1);
+          if (prev.rIdx === rIdx) {
+            svg += `<line x1="${prev.x + boxW}" y1="${prev.y + hBox / 2}" x2="${x}" y2="${y + hBox / 2}" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arr-h)"/>`;
+          } else {
+            const midY = prev.y + hBox + gapY / 2;
+            const pathD = `M ${prev.x + boxW / 2} ${prev.y + hBox} L ${prev.x + boxW / 2} ${midY} L ${x + boxW / 2} ${midY} L ${x + boxW / 2} ${y - 2}`;
+            svg += `<path d="${pathD}" fill="none" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arr-h)"/>`;
+          }
         }
         const isReused = reused.has(n.module_name);
         const stroke = isReused ? "#f59e0b" : "var(--cyan)";
         const fill = isReused ? "rgba(245,158,11,0.18)" : "rgba(37,99,235,0.22)";
         const ch = (n.output_shapes[0] || [])[1] ?? "";
-        svg += `<g class="exp-node" data-layer="${esc(n.module_name)}" role="button" tabindex="0" aria-label="Inspect layer ${esc(n.node_id)}" style="cursor:pointer;">
+        const disAttrs = isCompatible
+          ? `role="button" tabindex="0" aria-label="Inspect layer ${esc(n.node_id)}" style="cursor:pointer;"`
+          : `aria-disabled="true" style="cursor:not-allowed;opacity:0.45;"`;
+        svg += `<g class="exp-node" data-layer="${esc(n.module_name)}" ${disAttrs}>
           <rect x="${x}" y="${y}" width="${boxW}" height="${hBox}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.7"/>
           <text x="${x + 8}" y="${y + 20}" fill="var(--text)" font-size="11.5" font-weight="700">${esc(n.node_id)}</text>
           <text x="${x + 8}" y="${y + 36}" fill="var(--muted)" font-size="10.5">${esc(n.module_type)} (${ch}ch)</text>
@@ -1905,22 +2105,24 @@ serve_studio(ws, open_browser=True)</pre>
       });
       svg += "</svg>";
       document.getElementById("exp-arch-svg").innerHTML = svg;
-      const hintEl = document.getElementById("exp-arch-hint");
-      if (hintEl) hintEl.style.display = nodes.length > 5 ? "block" : "none";
-      const activateNode = el => {
-        const lname = el.dataset.layer;
-        const sel = document.getElementById("exp-layer-select");
-        if ([...sel.options].some(o => o.value === lname)) {
-          sel.value = lname;
-          loadExplorerLayer(lname);
-        }
-      };
-      document.querySelectorAll(".exp-node").forEach(el => {
-        el.addEventListener("click", () => activateNode(el));
-        el.addEventListener("keydown", e => {
-          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activateNode(el); }
+      updateSvgOverflowCue();
+
+      if (isCompatible) {
+        const activateNode = el => {
+          const lname = el.dataset.layer;
+          const sel = document.getElementById("exp-layer-select");
+          if ([...sel.options].some(o => o.value === lname)) {
+            sel.value = lname;
+            loadExplorerLayer(lname);
+          }
+        };
+        document.querySelectorAll(".exp-node").forEach(el => {
+          el.addEventListener("click", () => activateNode(el));
+          el.addEventListener("keydown", e => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activateNode(el); }
+          });
         });
-      });
+      }
 
       const unex = graph.unexecuted_modules || [];
       document.getElementById("graph-unexecuted").innerHTML = unex.length
@@ -1942,14 +2144,15 @@ serve_studio(ws, open_browser=True)</pre>
       const hasAnyPresent = exp.compatible_with_case !== undefined
         ? Boolean(exp.compatible_with_case)
         : Object.values(exp.active_branches).some(Boolean);
-      const compatModels = (state.wsStatus?.available_models || [])
-        .filter(m => m.key !== exp.model_key && !/fusion/i.test(m.key) && !/fusion/i.test(m.name));
-      const compatHint = compatModels.length
-        ? compatModels.map(m => `<code>${esc(modelDisplayLabel(m))}</code>`).join(" or ")
-        : "a single-modality adapter";
+      const compatModels = getCompatibleSingleModalityAdapters(exp.model_key);
+      const switchBtns = compatModels.length
+        ? `<div class="controls" style="margin-top:6px;margin-bottom:0;">${compatModels.slice(0, 3).map(m =>
+            `<button class="btn btn-sm btn-primary btn-exp-switch-compat" type="button" data-model-key="${esc(m.key)}">Switch to ${esc(modelDisplayLabel(m))}</button>`
+          ).join("")}</div>`
+        : "";
       const incompatBanner = hasAnyPresent
         ? ""
-        : `<div class="banner" style="margin-bottom:8px;"><strong>Incompatible Case — Zero Fusion Branches Present:</strong> None of the required brain fusion modalities (<code>t1c_mri</code>, <code>flair_mri</code>, <code>rcbv_perfusion</code>, <code>clinical_history</code>) are present on case <code>${esc(exp.case_id)}</code>. Switch to a compatible single-modality adapter (e.g., ${compatHint}) in Tab 1 or the Model selector above. Probing and evaluation return HTTP 422.</div>`;
+        : `<div class="banner" style="margin-bottom:8px;"><div><strong>Incompatible Case — Zero Fusion Branches Present:</strong> None of the required brain fusion modalities (<code>t1c_mri</code>, <code>flair_mri</code>, <code>rcbv_perfusion</code>, <code>clinical_history</code>) are present on case <code>${esc(exp.case_id)}</code>. Probing, layer inspection, ablation, and evaluation return HTTP 422.</div>${switchBtns}</div>`;
       const checks = Object.entries(exp.active_branches).map(([k, on]) => {
         const isPresent = presentMap[k] !== undefined ? Boolean(presentMap[k]) : true;
         const isSimulated = Boolean(simMap[k]) || provMap[k] === "synthetic_broadcast_tensor";
@@ -1963,8 +2166,11 @@ serve_studio(ws, open_browser=True)</pre>
         return `<label style="margin-right:12px;opacity:${isPresent ? "1" : "0.75"};"><input type="checkbox" class="mm-branch-chk" data-mod="${esc(k)}" ${checkedAttr} ${disabledAttr}/> <strong>${esc(k)}</strong>${statusBadge} <span class="mono muted">(L2=${fmt(norms[k] ?? 0, 2)})</span></label>`;
       }).join("");
       box.innerHTML = `${incompatBanner}<div class="controls" style="margin:0;"><span><strong>Multimodal Fusion Branches (Toggle Live):</strong></span> ${checks} <button id="btn-run-mm-probe" class="btn btn-primary btn-sm" ${hasAnyPresent ? "" : "disabled"}>Apply Modalities</button></div>`;
+      box.querySelectorAll(".btn-exp-switch-compat").forEach(btn => {
+        btn.addEventListener("click", () => switchAdapterAndRefresh(btn.dataset.modelKey, exp.case_id));
+      });
       const applyBtn = document.getElementById("btn-run-mm-probe");
-      if (!applyBtn) return;
+      if (!applyBtn || !hasAnyPresent) return;
       applyBtn.addEventListener("click", async () => {
         const active_modalities = {};
         document.querySelectorAll(".mm-branch-chk").forEach(c => {
@@ -1984,23 +2190,52 @@ serve_studio(ws, open_browser=True)</pre>
             res.diff_slice,
             `Multimodal Branch Probe | Fusion L2 shift=${fmt(res.fusion_l2_shift, 4)} | Seg Δ=${fmt(res.seg_prob_delta, 4)} | P(Recurrence): ${fmt(res.baseline_recurrence_prob, 3)} -> ${fmt(res.intervened_recurrence_prob, 3)} (Δ=${fmt(res.recurrence_prob_delta, 4)})`
           );
-          updateClsHeadBox([1 - res.intervened_recurrence_prob, res.intervened_recurrence_prob]);
+          updateClsHeadBox([1 - res.intervened_recurrence_prob, res.intervened_recurrence_prob], true);
         } catch (err) {
           document.getElementById("exp-delta-summary").textContent = `Multimodal probe error (HTTP ${err.status ?? "err"}): ${err.message}`;
         } finally {
-          applyBtn.disabled = false;
+          applyBtn.disabled = !hasAnyPresent;
           applyBtn.textContent = origTxt;
         }
       });
     }
 
-    function updateClsHeadBox(clsProbs) {
+    function updateClsHeadBox(clsProbs, isCompatible = true) {
       const box = document.getElementById("exp-cls-head");
+      if (!isCompatible) {
+        box.style.display = "block";
+        box.innerHTML = `<strong>Joint Diagnosis Head:</strong> <span class="muted">Unavailable — zero compatible fusion branches present on this case.</span>`;
+        return;
+      }
       if (!clsProbs || clsProbs.length < 2) { box.style.display = "none"; return; }
       box.style.display = "block";
       const pRec = clsProbs[1], pNec = clsProbs[0];
       box.innerHTML = `<strong>Joint Diagnosis Head:</strong> Necrosis=${(pNec * 100).toFixed(1)}% vs Recurrence=${(pRec * 100).toFixed(1)}%
         <div class="bar-track" style="margin-top:4px;"><div class="bar-fill" style="width:${(pRec * 100).toFixed(1)}%;background:${pRec >= 0.5 ? "var(--rose)" : "var(--green)"};"></div></div>`;
+    }
+
+    function drawNeutralUnavailableCanvas(canvas, line1 = "Unavailable", line2 = "Incompatible case") {
+      if (!canvas) return;
+      canvas.width = 192;
+      canvas.height = 144;
+      const ctx = canvas.getContext("2d");
+      const styles = getComputedStyle(document.documentElement);
+      const bg = styles.getPropertyValue("--canvas-bg").trim() || "#0f172a";
+      const fg = styles.getPropertyValue("--muted").trim() || "#94a3b8";
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "600 12px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(line1, canvas.width / 2, canvas.height / 2 - 9);
+      ctx.font = "11px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fillText(line2, canvas.width / 2, canvas.height / 2 + 10);
     }
 
     function drawNeutralDeltaCanvas(canvas) {
@@ -2043,10 +2278,20 @@ serve_studio(ws, open_browser=True)</pre>
     }
 
     function updateExplorerOutputs(baseMat, intMat, diffMat, text) {
-      drawHeatmap2d(document.getElementById("cvs-exp-base"), baseMat, 0.0, 1.0, "viridis");
-      drawHeatmap2d(document.getElementById("cvs-exp-int"), intMat, 0.0, 1.0, "viridis");
-      const maxAbsRaw = diffMat ? Math.max(0, ...diffMat.flat().map(x => Math.abs(x))) : 0;
+      const baseCvs = document.getElementById("cvs-exp-base");
+      const intCvs = document.getElementById("cvs-exp-int");
       const diffCanvas = document.getElementById("cvs-exp-diff");
+      if (!baseMat || !baseMat.length) {
+        drawNeutralUnavailableCanvas(baseCvs, "Unavailable", "No prediction");
+      } else {
+        drawHeatmap2d(baseCvs, baseMat, 0.0, 1.0, "viridis");
+      }
+      if (!intMat || !intMat.length) {
+        drawNeutralUnavailableCanvas(intCvs, "Unavailable", "No prediction");
+      } else {
+        drawHeatmap2d(intCvs, intMat, 0.0, 1.0, "viridis");
+      }
+      const maxAbsRaw = diffMat ? Math.max(0, ...diffMat.flat().map(x => Math.abs(x))) : 0;
       state.lastDiffMat = diffMat && maxAbsRaw > 1e-12 ? diffMat : null;
       if (!diffMat || maxAbsRaw <= 1e-12) {
         drawNeutralDeltaCanvas(diffCanvas);
@@ -2061,18 +2306,20 @@ serve_studio(ws, open_browser=True)</pre>
 
     async function loadExplorerLayer(layerName) {
       const exp = state.explorer;
-      if (!exp || !layerName) return;
+      if (!exp || !layerName || exp.compatible_with_case === false) return;
       state.mutedChannels.clear();
       document.querySelectorAll(".exp-node").forEach(el => {
         el.classList.toggle("active", el.dataset.layer === layerName);
       });
       const grid = document.getElementById("exp-fmap-grid");
+      grid.classList.remove("fmap-grid-4");
       grid.innerHTML = "<p class='muted'>Capturing forward-hook feature maps...</p>";
       try {
         const data = await fetchJson(`/api/explorer/layer?case_id=${encodeURIComponent(exp.case_id)}&layer=${encodeURIComponent(layerName)}&slice=${exp.slice_index}`);
         state.expLayerData = data;
         document.getElementById("exp-layer-meta").textContent = `shape=${JSON.stringify(data.shape)}`;
         grid.innerHTML = "";
+        grid.classList.toggle("fmap-grid-4", data.channels.length >= 2 && data.channels.length <= 4);
         data.channels.forEach(ch => {
           const tile = document.createElement("div");
           tile.className = "fmap-tile";
@@ -2118,6 +2365,11 @@ serve_studio(ws, open_browser=True)</pre>
     async function runLiveChannelAblation() {
       const exp = state.explorer;
       if (!exp) return;
+      if (exp.compatible_with_case === false) {
+        document.getElementById("exp-delta-summary").textContent =
+          "Channel ablation unavailable: incompatible case with zero compatible fusion branches (HTTP 422).";
+        return;
+      }
       if (!(exp.model_spec?.capabilities || []).includes("activations")) {
         document.getElementById("exp-delta-summary").textContent =
           "Channel ablation unavailable: adapter lacks activations capability (HTTP 422). Use Spatial Occlusion.";
@@ -2164,14 +2416,18 @@ serve_studio(ws, open_browser=True)</pre>
         : `Full volume ${exp.crop_shape.join("x")}`;
       state.occCenter = { s: exp.slice_index, r: Math.floor(exp.input_slice.length / 2), c: Math.floor(exp.input_slice[0].length / 2) };
 
+      const isCompatible = exp.compatible_with_case !== false;
       renderExplorerArchSvg(exp);
       renderMultimodalSwitches(exp);
-      updateClsHeadBox(exp.cls_probs);
+      updateClsHeadBox(exp.cls_probs, isCompatible);
 
       const flatIn = exp.input_slice.flat();
       const caseMeta = (state.overview?.cases || []).find(c => c.case_id === exp.case_id);
       const unitStr = caseMeta?.intensity_unit || "unit";
       const occFillEl = document.getElementById("occ-fill");
+      const occRadEl = document.getElementById("occ-radius");
+      const occBtnEl = document.getElementById("btn-run-occ");
+      const copyMermaidBtn = document.getElementById("btn-copy-mermaid");
       const occUnitEl = document.getElementById("occ-unit-lbl");
       if (occUnitEl) occUnitEl.textContent = unitStr;
       if (occFillEl) {
@@ -2181,24 +2437,30 @@ serve_studio(ws, open_browser=True)</pre>
           const minIn = flatIn.length ? Math.min(...flatIn) : 0;
           occFillEl.value = String(Number(minIn.toFixed(3)));
         }
+        occFillEl.disabled = !isCompatible;
       }
+      if (occRadEl) occRadEl.disabled = !isCompatible;
+      if (occBtnEl) occBtnEl.disabled = !isCompatible;
+      if (copyMermaidBtn) copyMermaidBtn.disabled = !isCompatible || !exp.executed_graph?.mermaid;
       drawHeatmap2d(
         document.getElementById("cvs-exp-input"),
         exp.input_slice,
         Math.min(...flatIn),
         Math.max(...flatIn),
         "gray",
-        { r: state.occCenter.r, c: state.occCenter.c, radius: Number(document.getElementById("occ-radius").value) }
+        isCompatible ? { r: state.occCenter.r, c: state.occCenter.c, radius: Number(document.getElementById("occ-radius").value) } : null
       );
       const expCaps = new Set(exp.model_spec?.capabilities || []);
-      const canInspectLayers = expCaps.has("activations");
+      const canInspectLayers = isCompatible && expCaps.has("activations");
       updateExplorerOutputs(
-        exp.baseline_prob_slice,
-        exp.baseline_prob_slice,
+        isCompatible ? exp.baseline_prob_slice : null,
+        isCompatible ? exp.baseline_prob_slice : null,
         null,
-        canInspectLayers
-          ? `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Click a channel tile or Run Occlusion`
-          : `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Activations unavailable (HTTP 422); Spatial Occlusion remains usable`
+        !isCompatible
+          ? "Incompatible case — zero compatible fusion branches present (HTTP 422 on probing/evaluation). Switch to a compatible single-modality adapter above."
+          : canInspectLayers
+            ? `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Click a channel tile or Run Occlusion`
+            : `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Activations unavailable (HTTP 422); Spatial Occlusion remains usable`
       );
 
       const lSel = document.getElementById("exp-layer-select");
@@ -2210,6 +2472,7 @@ serve_studio(ws, open_browser=True)</pre>
       lSel.disabled = !canInspectLayers;
       modeSel.disabled = !canInspectLayers;
       clrBtn.disabled = !canInspectLayers;
+      fmapGrid.classList.remove("fmap-grid-4");
       const convLayers = (exp.layers || []).filter(l => l.output_shape && l.output_shape.length === 5);
       convLayers.forEach(l => {
         const o = document.createElement("option");
@@ -2217,7 +2480,14 @@ serve_studio(ws, open_browser=True)</pre>
         o.textContent = `${l.node_id} (${l.n_channels} ch)`;
         lSel.appendChild(o);
       });
-      if (canInspectLayers && convLayers.length > 0) {
+      if (!isCompatible) {
+        document.getElementById("exp-layer-meta").textContent = "incompatible (HTTP 422)";
+        if (fmapNotice) {
+          fmapNotice.style.display = "block";
+          fmapNotice.innerHTML = "<div class='banner' style='margin:0;'><strong>Unavailable on Incompatible Case:</strong> Layer feature maps and channel ablation require at least one compatible fusion modality branch (HTTP 422). Switch to a compatible single-modality adapter above.</div>";
+        }
+        fmapGrid.innerHTML = "<p class='muted' style='grid-column:1 / -1;margin:4px 0;'>No feature maps emitted for incompatible zero-branch input.</p>";
+      } else if (canInspectLayers && convLayers.length > 0) {
         if (fmapNotice) { fmapNotice.style.display = "none"; fmapNotice.innerHTML = ""; }
         await loadExplorerLayer(convLayers[0].layer_name);
       } else if (!canInspectLayers) {
@@ -2242,6 +2512,7 @@ serve_studio(ws, open_browser=True)</pre>
         const wMsg = document.getElementById("workspace-status-msg");
         sel.disabled = true;
         try {
+          state.lastAdapterSwitch = null;
           await postJson("/api/workspace/run-model", {
             model_key: sel.value,
             case_id: document.getElementById("exp-case").value,
@@ -2282,7 +2553,7 @@ serve_studio(ws, open_browser=True)</pre>
       });
 
       document.getElementById("cvs-exp-input").addEventListener("click", e => {
-        if (!state.explorer) return;
+        if (!state.explorer || state.explorer.compatible_with_case === false) return;
         const cvs = e.currentTarget;
         const rect = cvs.getBoundingClientRect();
         const h = state.explorer.input_slice.length, w = state.explorer.input_slice[0].length;
@@ -2295,7 +2566,7 @@ serve_studio(ws, open_browser=True)</pre>
       });
 
       document.getElementById("btn-run-occ").addEventListener("click", async () => {
-        if (!state.explorer || !state.occCenter) return;
+        if (!state.explorer || !state.occCenter || state.explorer.compatible_with_case === false) return;
         const btn = document.getElementById("btn-run-occ");
         const origTxt = btn.textContent;
         btn.disabled = true;
@@ -2321,7 +2592,7 @@ serve_studio(ws, open_browser=True)</pre>
         } catch (err) {
           document.getElementById("exp-delta-summary").textContent = `Occlusion error: ${err.message}`;
         } finally {
-          btn.disabled = false;
+          btn.disabled = state.explorer?.compatible_with_case === false;
           btn.textContent = origTxt;
         }
       });
@@ -2510,16 +2781,19 @@ serve_studio(ws, open_browser=True)</pre>
       });
       const opts = [];
       if (keys.has("dice")) {
-        opts.push(["dice:asc", "Worst Dice First (Triage)"], ["dice:desc", "Best Dice First"]);
+        const lbl = metricDisplayLabel("dice");
+        opts.push(["dice:asc", `${lbl} (Low → High)`], ["dice:desc", `${lbl} (High → Low)`]);
       }
       if (keys.has("hd95_mm")) {
-        opts.push(["hd95_mm:desc", "Highest HD95 First"], ["hd95_mm:asc", "Lowest HD95 First"]);
+        const lbl = metricDisplayLabel("hd95_mm");
+        opts.push(["hd95_mm:desc", `${lbl} (High → Low)`], ["hd95_mm:asc", `${lbl} (Low → High)`]);
       }
       [...keys].sort().forEach(k => {
         if (k === "dice" || k === "hd95_mm") return;
-        opts.push([`${k}:desc`, `${k} (High → Low)`], [`${k}:asc`, `${k} (Low → High)`]);
+        const lbl = metricDisplayLabel(k);
+        opts.push([`${k}:desc`, `${lbl} (High → Low)`], [`${k}:asc`, `${lbl} (Low → High)`]);
       });
-      opts.push(["case_id:asc", "Case ID (A-Z)"]);
+      opts.push(["case_id:asc", "Case ID (A → Z)"]);
       sel.innerHTML = opts.map(([v, lbl]) => `<option value="${esc(v)}">${esc(lbl)}</option>`).join("");
       if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
       else if (keys.has("dice")) sel.value = "dice:asc";
@@ -2546,17 +2820,19 @@ serve_studio(ws, open_browser=True)</pre>
       const tbody = document.getElementById("case-table");
       tbody.innerHTML = "";
       for (const c of rows) {
-        const mStr = Object.entries(c.metrics || {}).map(([k, v]) => {
-          if (v == null) return `${k}=NA`;
-          if (typeof v === "number" && Number.isFinite(v)) {
-            return `${k}=${_INT_METRIC_KEYS.has(k) ? String(Math.round(v)) : v.toFixed(3)}`;
-          }
-          return `${k}=${String(v)}`;
-        }).join(", ");
+        const mHtml = Object.entries(c.metrics || {}).map(([k, v]) => {
+          const lbl = metricDisplayLabel(k);
+          const valStr = v == null
+            ? "NA"
+            : (typeof v === "number" && Number.isFinite(v)
+              ? (_INT_METRIC_KEYS.has(k) ? String(Math.round(v)) : v.toFixed(3))
+              : String(v));
+          return `<div title="${esc(metricGlossaryTitle(k))}"><span class="muted">${esc(lbl)}:</span> ${esc(valStr)}</div>`;
+        }).join("");
         const mods = Object.entries(c.modalities_present || {}).map(([k, ok]) => `<span class="pill ${ok ? "pill-ok" : "pill-warn-sm"}">${esc(k)}: ${ok ? "PRESENT" : "MISSING"}</span>`).join("");
         const splitBadge = c.split ? ` <span class="pill pill-off" title="Dataset split assignment">${esc(c.split)}</span>` : "";
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td><strong>${esc(c.case_id)}</strong></td><td>${esc(c.subgroup || "-")}${splitBadge}</td><td class="mono">${c.shape.join("x")}</td><td class="mono">${c.spacing_mm.map(x => x.toFixed(1)).join(", ")}</td><td>${mods || "-"}</td><td class="mono">${esc(mStr)}</td><td class="muted">${esc(c.notes || "")}</td><td><button class="btn btn-sm btn-mpr" type="button">MPR</button> <button class="btn btn-sm btn-exp" type="button">Neural</button></td>`;
+        tr.innerHTML = `<td><strong>${esc(c.case_id)}</strong></td><td>${esc(c.subgroup || "-")}${splitBadge}</td><td class="mono">${c.shape.join("x")}</td><td class="mono spacing-cell">${c.spacing_mm.map(x => x.toFixed(1)).join(", ")}</td><td>${mods || "-"}</td><td class="mono"><div class="metric-tags">${mHtml || "—"}</div></td><td class="muted">${esc(c.notes || "")}</td><td><div class="row-actions"><button class="btn btn-sm btn-mpr" type="button">MPR</button><button class="btn btn-sm btn-exp" type="button">Neural</button></div></td>`;
         const mprBtn = tr.querySelector(".btn-mpr");
         const expBtn = tr.querySelector(".btn-exp");
         mprBtn.addEventListener("click", async () => {
@@ -3422,15 +3698,35 @@ serve_studio(ws, open_browser=True)</pre>
       const blocks = [];
       if (an.classification) {
         const cl = an.classification;
-        const calPill = cl.probabilities_calibrated
-          ? `<span class="pill pill-ok">CALIBRATED</span>`
-          : `<span class="pill pill-warn-sm">UNCALIBRATED SCORES</span>`;
+        const empEce = (an.calibration && typeof an.calibration.expected_calibration_error === "number" && Number.isFinite(an.calibration.expected_calibration_error))
+          ? an.calibration.expected_calibration_error
+          : null;
+        const empMce = (an.calibration && typeof an.calibration.max_calibration_error === "number" && Number.isFinite(an.calibration.max_calibration_error))
+          ? an.calibration.max_calibration_error
+          : null;
+        const calTipBase = "Caller-supplied probabilities_calibrated declares whether scores lie on a [0, 1] probability scale — it does NOT verify empirical calibration. Inspect the Calibration Reliability diagram above.";
+        const scalePill = cl.probabilities_calibrated
+          ? `<span class="pill pill-off" title="${esc(calTipBase)}">PROBABILITY SCALE (UNVERIFIED)</span>`
+          : `<span class="pill pill-warn-sm" title="Caller marked scores as uncalibrated (not verified probability scale). Inspect the Calibration Reliability diagram above.">UNCALIBRATED SCORES</span>`;
+        let empCalPill = "";
+        if (empEce !== null) {
+          const eceTip = `Observed ECE=${fmt(empEce, 4)}${empMce !== null ? `, MCE=${fmt(empMce, 4)}` : ""} from the Calibration Reliability diagram above (ECE >= 0.10 flagged as miscalibrated).`;
+          if (empEce >= 0.10) {
+            const cls = empEce >= 0.20 ? "pill-bad" : "pill-warn-sm";
+            empCalPill = ` <span class="pill ${cls}" title="${esc(eceTip)}">MISCALIBRATED (ECE=${fmt(empEce, 3)})</span>`;
+          } else {
+            empCalPill = ` <span class="pill pill-ok" title="${esc(eceTip)}">EMPIRICAL ECE=${fmt(empEce, 3)}</span>`;
+          }
+        }
         const clFindings = (cl.findings || []).map(f =>
           `<div class="muted" style="margin-top:3px;"><code>${esc(f.code)}</code>: ${esc(f.message)}</div>`
         ).join("");
+        const eceInline = empEce !== null
+          ? ` | ECE=${fmt(empEce, 3)}${empMce !== null ? ` (MCE=${fmt(empMce, 3)})` : ""}`
+          : "";
         blocks.push(
-          `<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong>${demoBadge} ${calPill}` +
-          `<div class="mono muted" style="margin-top:4px;">n=${cl.n_samples} (pos=${cl.n_positive}, neg=${cl.n_negative}, prev=${fmt((cl.prevalence ?? 0) * 100, 1)}%) | thr=${fmt(cl.threshold, 2)}</div>` +
+          `<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong>${demoBadge} ${scalePill}${empCalPill}` +
+          `<div class="mono muted" style="margin-top:4px;">n=${cl.n_samples} (pos=${cl.n_positive}, neg=${cl.n_negative}, prev=${fmt((cl.prevalence ?? 0) * 100, 1)}%) | thr=${fmt(cl.threshold, 2)}${eceInline}</div>` +
           `<div class="mono muted">AUROC=${fmt(cl.auroc, 3)}${aurocCiLabel} | AUPRC=${fmt(cl.auprc, 3)}${auprcCiLabel} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | PPV=${fmt(cl.ppv, 3)} | NPV=${fmt(cl.npv, 3)} | F1=${fmt(cl.f1, 3)} | BalAcc=${fmt(cl.balanced_accuracy, 3)}</div>` +
           `${clFindings}</div>`
         );
@@ -3672,6 +3968,7 @@ serve_studio(ws, open_browser=True)</pre>
         const msg = document.getElementById("workspace-status-msg");
         setToast(msg, `Loading preset workspace (${el.dataset.preset})...`);
         try {
+          state.lastAdapterSwitch = null;
           state.wsStatus = await postJson("/api/workspace/preset", { preset: el.dataset.preset });
           await refreshSessionViews();
           setToast(msg, `Active workspace: ${el.dataset.preset} (synthetic phantom). Switch to Tab 2 or Tab 3 to inspect.`);
@@ -3774,15 +4071,19 @@ serve_studio(ws, open_browser=True)</pre>
       expMod.value = ws.active_model_key;
       const cmpA = document.getElementById("cmp-model-a");
       const cmpB = document.getElementById("cmp-model-b");
+      const cmpMsg = document.getElementById("cmp-status-msg");
       if (cmpA && cmpB) {
-        const prevA = cmpA.value, prevB = cmpB.value;
+        const presetChanged = state.lastCmpPresetKey !== ws.preset_key;
+        state.lastCmpPresetKey = ws.preset_key;
+        const prevA = presetChanged ? "" : cmpA.value;
+        const prevB = presetChanged ? "" : cmpB.value;
         const optHtml = ws.available_models.map(m => `<option value="${esc(m.key)}">${esc(modelDisplayLabel(m))}</option>`).join("");
         cmpA.innerHTML = optHtml;
         cmpB.innerHTML = optHtml;
-        if ([...cmpA.options].some(o => o.value === prevA)) cmpA.value = prevA;
+        if (prevA && [...cmpA.options].some(o => o.value === prevA)) cmpA.value = prevA;
         else if (ws.active_model_key && [...cmpA.options].some(o => o.value === ws.active_model_key)) cmpA.value = ws.active_model_key;
         else if (ws.available_models[0]) cmpA.value = ws.available_models[0].key;
-        if ([...cmpB.options].some(o => o.value === prevB)) {
+        if (prevB && [...cmpB.options].some(o => o.value === prevB)) {
           cmpB.value = prevB;
         } else {
           const metaA = ws.available_models.find(m => m.key === cmpA.value);
@@ -3796,6 +4097,15 @@ serve_studio(ws, open_browser=True)</pre>
             (outsA.size === 0 || (m.output_names || []).some(n => outsA.has(n)))
           );
           cmpB.value = compatB ? compatB.key : cmpA.value;
+          if (!compatB && cmpMsg) {
+            setToast(
+              cmpMsg,
+              `No distinct compatible peer adapter found for '${cmpA.value}'. Register a second matching adapter (e.g., same input contract and output name) to compare variants live.`,
+              true
+            );
+          } else if (cmpMsg && presetChanged) {
+            setToast(cmpMsg, "");
+          }
         }
       }
     }
@@ -3909,6 +4219,7 @@ serve_studio(ws, open_browser=True)</pre>
         setToast(msg, `Loading tabular cohort ${folderBasename(pathVal)}...`);
         setToast(wMsg, "");
         try {
+          state.lastAdapterSwitch = null;
           await postJson("/api/workspace/load-tabular", payload);
           await refreshSessionViews();
           const t = state.tabular;
@@ -4037,7 +4348,7 @@ serve_studio(ws, open_browser=True)</pre>
             setToast(dMsg, appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...");
             setToast(wMsg, appendCohort ? "Appending DICOM volume to cohort..." : "Loading DICOM volume & RT overlays...");
             try {
-              await postJson("/api/workspace/load-dicom", {
+              const loadRes = await postJson("/api/workspace/load-dicom", {
                 path: folder,
                 ct_series: ctPicked,
                 rtstruct_series: rtPicked,
@@ -4048,12 +4359,21 @@ serve_studio(ws, open_browser=True)</pre>
                 append: appendCohort,
                 recursive,
               });
+              state.lastAdapterSwitch = loadRes.adapter_switch || null;
               await refreshSessionViews(cid);
-              const doneMsg = appendCohort
+              let doneMsg = appendCohort
                 ? `Appended DICOM study '${cid}' from ${folderBasename(folder)} (${state.overview.n_cases} cases in cohort).`
                 : `Loaded DICOM study '${cid}' from ${folderBasename(folder)}.`;
-              setToast(dMsg, doneMsg);
-              setToast(wMsg, doneMsg);
+              let isWarnToast = false;
+              if (loadRes.adapter_switch) {
+                doneMsg += ` Switched active adapter '${loadRes.adapter_switch.previous_model_key}' → '${loadRes.adapter_switch.active_model_key}' (incompatible fusion branches absent).`;
+                isWarnToast = Boolean(loadRes.adapter_switch.non_hu_warning);
+              } else if (loadRes.adapter_compatibility_warning) {
+                doneMsg += ` Warning: ${loadRes.adapter_compatibility_warning}`;
+                isWarnToast = true;
+              }
+              setToast(dMsg, doneMsg, isWarnToast);
+              setToast(wMsg, doneMsg, isWarnToast);
               activateTab("viewer");
             } catch (err) {
               setToast(dMsg, "Error: " + err.message, true);
@@ -4079,6 +4399,7 @@ serve_studio(ws, open_browser=True)</pre>
         btn.disabled = true;
         setToast(wMsg, `Running ${model_key} on ${case_id}...`);
         try {
+          state.lastAdapterSwitch = null;
           await postJson("/api/workspace/run-model", { model_key, case_id });
           state.wsStatus = await fetchJson("/api/workspace/status");
           renderWorkspaceControls();
@@ -4132,6 +4453,7 @@ serve_studio(ws, open_browser=True)</pre>
         btn.disabled = true;
         setToast(msg, "Loading session...");
         try {
+          state.lastAdapterSwitch = null;
           await postJson("/api/workspace/load-session", { path: p });
           await refreshSessionViews();
           setToast(msg, `Loaded session from ${p}.`);
@@ -4206,6 +4528,7 @@ serve_studio(ws, open_browser=True)</pre>
       state.tabular = await fetchJson("/api/tabular");
       document.getElementById("session-title").textContent = state.overview.title;
       updateModelBadge();
+      renderAdapterCompatibilityBanners();
 
       const hasImaging = Number(state.overview.n_cases || 0) > 0;
       const tabPreviewEl = document.getElementById("tabular-missingness-preview");
@@ -4265,7 +4588,7 @@ serve_studio(ws, open_browser=True)</pre>
             const el = document.createElement("div");
             el.className = "card";
             el.title = metricGlossaryTitle(k);
-            el.innerHTML = `<div class="muted">${esc(k)}</div><div class="kpi-val">${m.mean == null ? "NA" : m.mean.toFixed(3)}</div><div class="mono muted" style="color:var(--toast-fg);">95% CI [${fmt(m.ci_low, 3)}, ${fmt(m.ci_high, 3)}]</div>`;
+            el.innerHTML = `<div class="muted">${esc(metricDisplayLabel(k))}</div><div class="kpi-val">${m.mean == null ? "NA" : m.mean.toFixed(3)}</div><div class="mono muted" style="color:var(--toast-fg);">95% CI [${fmt(m.ci_low, 3)}, ${fmt(m.ci_high, 3)}]</div>`;
             statsDiv.appendChild(el);
           });
           const sgs = Object.entries(cohort.by_subgroup || {});
@@ -4273,7 +4596,7 @@ serve_studio(ws, open_browser=True)</pre>
             document.getElementById("subgroup-card").style.display = "block";
             let st = `<table><thead><tr><th>Subgroup</th><th>Metric</th><th>n</th><th>Mean</th><th>95% CI</th></tr></thead><tbody>`;
             sgs.forEach(([sg, mp]) => Object.entries(mp).forEach(([mk, mv]) => {
-              st += `<tr><td><strong>${esc(sg)}</strong></td><td>${esc(mk)}</td><td>${mv.n_cases}</td><td>${fmt(mv.mean, 3)}</td><td class="mono">[${fmt(mv.ci_low, 3)}, ${fmt(mv.ci_high, 3)}]</td></tr>`;
+              st += `<tr><td><strong>${esc(sg)}</strong></td><td title="${esc(metricGlossaryTitle(mk))}">${esc(metricDisplayLabel(mk))}</td><td>${mv.n_cases}</td><td>${fmt(mv.mean, 3)}</td><td class="mono">[${fmt(mv.ci_low, 3)}, ${fmt(mv.ci_high, 3)}]</td></tr>`;
             }));
             document.getElementById("subgroup-table").innerHTML = st + "</tbody></table>";
           } else {
@@ -4307,7 +4630,7 @@ serve_studio(ws, open_browser=True)</pre>
       renderDiscoveryAndNlp(disc, nlp, interv.modality_ablation, interv.modality_ablation_meta);
 
       const cmp = await fetchJson("/api/comparison");
-      renderComparisonBody(cmp);
+      renderComparisonBody(cmp, { isLive: false });
 
       const manifests = await fetchJson("/api/manifests");
       state.manifestsText = JSON.stringify(manifests, null, 2);
@@ -4322,12 +4645,44 @@ serve_studio(ws, open_browser=True)</pre>
       }
     }
 
-    function renderComparisonBody(cmp) {
+    function _comparisonMatchesSelectors(cmp) {
+      const selA = document.getElementById("cmp-model-a")?.value || "";
+      const selB = document.getElementById("cmp-model-b")?.value || "";
+      if (!cmp || !selA || !selB) return false;
+      const models = state.wsStatus?.available_models || [];
+      const metaA = models.find(m => m.key === selA);
+      const metaB = models.find(m => m.key === selB);
+      const matchA = cmp.model_a_key
+        ? cmp.model_a_key === selA
+        : (cmp.model_a_name === selA || (metaA && cmp.model_a_name === metaA.name));
+      const matchB = cmp.model_b_key
+        ? cmp.model_b_key === selB
+        : (cmp.model_b_name === selB || (metaB && cmp.model_b_name === metaB.name));
+      return Boolean(matchA && matchB);
+    }
+
+    function renderComparisonBody(cmp, { isLive = false } = {}) {
+      state.lastComparison = cmp ? { cmp, isLive } : null;
+      const body = document.getElementById("cmp-body");
       if (!cmp) {
-        document.getElementById("cmp-body").innerHTML = "<p class='muted'>No checkpoint comparison loaded in this session. Select Model A and Model B above and click Compare Adapters.</p>";
+        body.innerHTML = "<p class='muted'>No checkpoint comparison loaded in this session. Select Model A and Model B above and click Compare Adapters.</p>";
         return;
       }
-      let cHtml = `<p><strong>${esc(cmp.model_a_name)}</strong> vs <strong>${esc(cmp.model_b_name)}</strong> (${esc(cmp.output_name)})${cmp.case_id ? ` · case <code>${esc(cmp.case_id)}</code>` : ""}</p>`;
+      const matches = _comparisonMatchesSelectors(cmp);
+      const isDemo = Boolean(state.overview?.is_synthetic_demo);
+      let sourceBadge = "";
+      let mismatchNotice = "";
+      if (isLive && matches) {
+        sourceBadge = ` <span class="pill pill-ok">LIVE COMPARISON</span>`;
+      } else if (!isLive) {
+        sourceBadge = isDemo
+          ? ` <span class="pill pill-warn-sm">PRECOMPUTED DEMO COMPARISON</span>`
+          : ` <span class="pill pill-off">PRELOADED SESSION ARTIFACT</span>`;
+      }
+      if (!matches) {
+        mismatchNotice = `<div class="banner" style="margin-bottom:8px;"><strong>Preloaded session comparison — click Compare Adapters to run selected pair.</strong> Showing <code>${esc(cmp.model_a_name)}</code> vs <code>${esc(cmp.model_b_name)}</code> (does not match current Model A / Model B dropdowns).</div>`;
+      }
+      let cHtml = `${mismatchNotice}<p><strong>${esc(cmp.model_a_name)}</strong> vs <strong>${esc(cmp.model_b_name)}</strong> (${esc(cmp.output_name)})${cmp.case_id ? ` · case <code>${esc(cmp.case_id)}</code>` : ""}${sourceBadge}</p>`;
       cHtml += `<div class="grid-4"><div class="card-muted" title="Maximum absolute voxel-wise prediction difference between Model A and Model B; lower is closer."><div class="muted">Max |diff|</div><div class="kpi-val">${fmt(cmp.prediction_max_abs_diff, 4)}</div></div><div class="card-muted" title="Mean absolute voxel-wise prediction difference; lower is closer."><div class="muted">Mean |diff|</div><div class="kpi-val">${fmt(cmp.prediction_mean_abs_diff, 4)}</div></div><div class="card-muted" title="${esc(metricGlossaryTitle("dice"))}"><div class="muted">Agreement Dice</div><div class="kpi-val">${fmt(cmp.prediction_dice, 4)}</div></div><div class="card-muted" title="target_scalar_b minus target_scalar_a on the compared output."><div class="muted">Target Delta</div><div class="kpi-val">${fmt(cmp.target_delta, 4)}</div></div></div>`;
       if (Array.isArray(cmp.findings) && cmp.findings.length) {
         cHtml += _renderFindingsBanners(cmp.findings);
@@ -4336,7 +4691,7 @@ serve_studio(ws, open_browser=True)</pre>
       if (ckas.length) {
         cHtml += `<h4 title="${esc(metricGlossaryTitle("cka"))}">Per-Layer Debiased Linear CKA</h4>` + ckas.map(([k, v]) => `<div style="margin-bottom:6px;"><span class="mono">${esc(k)}: ${fmt(v, 4)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, v * 100))}%"></div></div></div>`).join("");
       }
-      document.getElementById("cmp-body").innerHTML = cHtml;
+      body.innerHTML = cHtml;
     }
 
     async function init() {
@@ -4349,25 +4704,51 @@ serve_studio(ws, open_browser=True)</pre>
       ["km-endpoint-select", "km-subgroup-select"].forEach(id => {
         document.getElementById(id)?.addEventListener("change", () => { if (state.lastAnalytics) renderAnalytics(state.lastAnalytics); });
       });
+      ["cmp-model-a", "cmp-model-b"].forEach(id => {
+        document.getElementById(id)?.addEventListener("change", () => {
+          if (state.lastComparison) {
+            renderComparisonBody(state.lastComparison.cmp, { isLive: state.lastComparison.isLive });
+          }
+        });
+      });
       document.getElementById("btn-copy-manifests").addEventListener("click", () => {
         copyWithFeedback(document.getElementById("btn-copy-manifests"), state.manifestsText);
       });
       document.getElementById("btn-compare-models")?.addEventListener("click", async () => {
         const btn = document.getElementById("btn-compare-models");
         const msg = document.getElementById("cmp-status-msg");
+        const body = document.getElementById("cmp-body");
         const modelA = document.getElementById("cmp-model-a")?.value;
         const modelB = document.getElementById("cmp-model-b")?.value;
         const caseId = document.getElementById("exp-case")?.value || null;
+        if (!modelA || !modelB) {
+          setToast(msg, "Select both Model A and Model B before running comparison.", true);
+          return;
+        }
+        const isSelf = modelA === modelB;
         btn.disabled = true;
         const origTxt = btn.textContent;
         btn.textContent = "Comparing...";
         setToast(msg, `Comparing ${modelA} vs ${modelB}...`);
         try {
           const res = await postJson("/api/workspace/compare-models", { model_a: modelA, model_b: modelB, case_id: caseId });
-          renderComparisonBody(res);
-          setToast(msg, `Compared ${res.model_a_name} vs ${res.model_b_name} on ${res.case_id}.`);
+          renderComparisonBody(res, { isLive: true });
+          if (isSelf) {
+            setToast(
+              msg,
+              `Self-comparison warning: Model A and Model B are both '${modelA}' (diff=0, Dice=1.0). Choose a distinct compatible adapter to compare variants.`,
+              true
+            );
+          } else {
+            setToast(msg, `Compared ${res.model_a_name} vs ${res.model_b_name} on ${res.case_id}.`);
+          }
         } catch (err) {
-          setToast(msg, `Comparison error (HTTP ${err.status ?? "err"}): ${err.message}`, true);
+          const errTxt = `Comparison error (HTTP ${err.status ?? "err"}): ${err.message}`;
+          setToast(msg, errTxt, true);
+          state.lastComparison = null;
+          if (body) {
+            body.innerHTML = `<div class="banner" style="margin:0;"><strong>Comparison Unavailable (HTTP ${esc(String(err.status ?? "err"))}):</strong> ${esc(err.message)}</div>`;
+          }
         } finally {
           btn.disabled = false;
           btn.textContent = origTxt;

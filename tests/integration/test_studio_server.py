@@ -2705,20 +2705,36 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
 
     ws_with_loader.explorer_multimodal_probe("BRAIN_03", active_modalities={"flair_mri": False})
     assert "BRAIN_03" in ws_with_loader._active_modalities_by_case
-    ws_with_loader.load_dicom_directory(str(ct_dir), case_id="CT_NEW_01", recursive=False)
+    ov_load = ws_with_loader.load_dicom_directory(str(ct_dir), case_id="CT_NEW_01", recursive=False)
     assert ws_with_loader._active_modalities_by_case == {}
     assert ws_with_loader.session.is_synthetic_demo is False
+    # UC-024: loading single-modality CT auto-switches away from incompatible multimodal_fusion.
+    assert ws_with_loader.status_dict()["active_model_key"] == "pytorch_3d_cnn"
+    assert ov_load["adapter_switch"]["previous_model_key"] == "multimodal_fusion"
+    assert ov_load["adapter_switch"]["active_model_key"] == "pytorch_3d_cnn"
 
+    # Explicitly switch back to multimodal_fusion to verify zero-branch guards (UC-022).
+    ct_ov = ws_with_loader.run_model_on_case("multimodal_fusion", case_id="CT_NEW_01")
     ct_case = ws_with_loader.session.cases["CT_NEW_01"]
     ct_in, *_ = ws_with_loader._model_input_with_slices(ct_case, ws_with_loader.active_adapter)
     assert isinstance(ct_in, np.ndarray)
     assert ct_in.shape == (4, 4, 16, 16)
     assert np.all(ct_in == 0.0)
-    ct_ov = ws_with_loader.explorer_overview(case_id="CT_NEW_01")
     assert ct_ov["compatible_with_case"] is False
+    assert ct_ov["cls_probs"] is None
+    assert ct_ov["baseline_mean_prob"] is None
+    assert ct_ov["baseline_prob_slice"] is None
+    assert ct_ov["executed_graph"] is None
+    assert ct_ov["layers"] == []
     assert all(v is False for v in ct_ov["branch_present"].values())
     assert all(v is False for v in ct_ov["active_branches"].values())
     assert all(v == 0.0 for v in ct_ov["branch_norms"].values())
+    with pytest.raises(CapabilityError):
+        ws_with_loader.explorer_layer_maps("CT_NEW_01", "fusion_conv")
+    with pytest.raises(CapabilityError):
+        ws_with_loader.explorer_ablate_channels("CT_NEW_01", layer_name="fusion_conv", channels=[0])
+    with pytest.raises(CapabilityError):
+        ws_with_loader.explorer_occlude_region("CT_NEW_01", s=2, r=8, c=8, radius=2, fill_value=0.0)
     with pytest.raises(CapabilityError):
         ws_with_loader.explorer_multimodal_probe("CT_NEW_01", active_modalities={"t1c_mri": False})
     with pytest.raises(CapabilityError):

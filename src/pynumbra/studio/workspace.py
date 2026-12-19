@@ -150,6 +150,7 @@ _BRAIN_FUSION_BRANCHES: tuple[str, ...] = (
 _DEMO_ADAPTER_WEIGHTS_STATUS: dict[str, str] = {
     "hu_threshold_blackbox": "rule_based_demo",
     "pytorch_3d_cnn": "synthetic_untrained",
+    "pytorch_3d_cnn_ckpt_05": "synthetic_untrained",
     "multimodal_fusion": "synthetic_untrained",
 }
 
@@ -386,7 +387,11 @@ def _extract_model_crop(
     return cropped_img, ref_crop, slices, target[0] // 2
 
 
-def _make_torch_seg_adapter(name: str = "studio_3d_segnet") -> Any:
+def _make_torch_seg_adapter(
+    name: str = "studio_3d_segnet",
+    *,
+    shift_bias: float = 0.0,
+) -> Any:
     torch = importlib.import_module("torch")
     nn = importlib.import_module("torch.nn")
     from pynumbra.models.pytorch import PyTorchModelAdapter
@@ -423,7 +428,7 @@ def _make_torch_seg_adapter(name: str = "studio_3d_segnet") -> Any:
 
     torch.manual_seed(0)
     return PyTorchModelAdapter(
-        _StudioSegNet3D(),
+        _StudioSegNet3D(shift_bias=shift_bias),
         name=name,
         task=ModelTask.SEGMENTATION,
         output_name="seg",
@@ -1084,6 +1089,7 @@ class StudioWorkspace:
         self._has_torch = importlib.util.find_spec("torch") is not None
         self._adapters: dict[str, ModelAdapter] = {}
         self._adapter_meta: dict[str, tuple[bool, str]] = {}
+        self._active_model_key: str = ""
         self._patient_ids_by_case: dict[str, str] = {}
         self._active_modalities_by_case: dict[str, dict[str, bool]] = {}
         self._sync_patient_ids(self._session, reset=True)
@@ -1132,10 +1138,19 @@ class StudioWorkspace:
             _DEMO_ADAPTER_WEIGHTS_STATUS["hu_threshold_blackbox"],
         )
         if self._has_torch:
-            self._adapters["pytorch_3d_cnn"] = _make_torch_seg_adapter()
+            self._adapters["pytorch_3d_cnn"] = _make_torch_seg_adapter(
+                name="studio_3d_segnet", shift_bias=0.0
+            )
             self._adapter_meta["pytorch_3d_cnn"] = (
                 True,
                 _DEMO_ADAPTER_WEIGHTS_STATUS["pytorch_3d_cnn"],
+            )
+            self._adapters["pytorch_3d_cnn_ckpt_05"] = _make_torch_seg_adapter(
+                name="studio_3d_segnet_ckpt_05", shift_bias=-0.12
+            )
+            self._adapter_meta["pytorch_3d_cnn_ckpt_05"] = (
+                True,
+                _DEMO_ADAPTER_WEIGHTS_STATUS["pytorch_3d_cnn_ckpt_05"],
             )
             self._adapters["multimodal_fusion"] = _make_torch_brain_fusion_adapter()
             self._adapter_meta["multimodal_fusion"] = (
@@ -1372,7 +1387,80 @@ class StudioWorkspace:
                     self._patient_ids_by_case[new_cid] = (
                         resolved_pid if resolved_pid is not None else new_cid
                     )
-                return self._session.overview_dict()
+                overview = self._session.overview_dict()
+                active_adp = self._adapters[self._active_model_key]
+                if _is_brain_fusion_adapter(active_adp):
+                    all_incompat = bool(new_sess.cases) and all(
+                        not any(_brain_branch_availability(b)[0].values())
+                        for b in new_sess.cases.values()
+                    )
+                    if all_incompat:
+                        prev_key = self._active_model_key
+                        first_bundle = next(iter(new_sess.cases.values()))
+                        mods_present = sorted(
+                            k for k, ok in first_bundle.modalities_present.items() if ok
+                        )
+                        is_non_hu = any(m in {"mr", "pt", "pet"} for m in mods_present) or (
+                            first_bundle.image.intensity_unit.upper() != "HU"
+                        )
+                        fallback_key: str | None = None
+                        if "pytorch_3d_cnn" in self._adapters:
+                            fallback_key = "pytorch_3d_cnn"
+                        elif "hu_threshold_blackbox" in self._adapters:
+                            fallback_key = "hu_threshold_blackbox"
+                        else:
+                            for cand_key in sorted(self._adapters):
+                                if not _is_brain_fusion_adapter(self._adapters[cand_key]):
+                                    fallback_key = cand_key
+                                    break
+                        mod_desc = ", ".join(m.upper() for m in mods_present) or (
+                            first_bundle.image.intensity_unit or "single-modality"
+                        )
+                        if fallback_key is not None:
+                            self._active_model_key = fallback_key
+                            hu_note = (
+                                " Note: hu_threshold_blackbox assumes CT HU units (>60 HU) "
+                                "and is for software-wiring verification only on non-HU scans."
+                                if fallback_key == "hu_threshold_blackbox" and is_non_hu
+                                else ""
+                            )
+                            reason = (
+                                f"Active adapter {prev_key!r} requires brain fusion branches "
+                                f"absent on {mod_desc} DICOM study; switched automatically to "
+                                f"{fallback_key!r}.{hu_note}"
+                            )
+                            overview["adapter_switch"] = {
+                                "previous_model_key": prev_key,
+                                "active_model_key": fallback_key,
+                                "reason": reason,
+                                "non_hu_warning": bool(
+                                    fallback_key == "hu_threshold_blackbox" and is_non_hu
+                                ),
+                            }
+                            overview["findings"] = [
+                                *overview.get("findings", []),
+                                Finding(
+                                    code="adapter_auto_switched_incompatible_modalities",
+                                    severity="warning" if is_non_hu else "info",
+                                    message=reason,
+                                ).to_dict(),
+                            ]
+                        else:
+                            warn_msg = (
+                                f"Active adapter {prev_key!r} requires brain fusion branches "
+                                f"absent on {mod_desc} DICOM study, and no compatible "
+                                "single-modality adapter is registered."
+                            )
+                            overview["adapter_compatibility_warning"] = warn_msg
+                            overview["findings"] = [
+                                *overview.get("findings", []),
+                                Finding(
+                                    code="adapter_incompatible_no_fallback",
+                                    severity="warning",
+                                    message=warn_msg,
+                                ).to_dict(),
+                            ]
+                return overview
 
             existing = self._session
             for new_cid in new_sess.cases:
@@ -1725,6 +1813,26 @@ class StudioWorkspace:
             "has_session_json": (target / "session.json").is_file(),
         }
 
+    def _require_multimodal_case_compatible(
+        self,
+        case_id: str,
+        bundle: StudioCaseBundle,
+        adapter: ModelAdapter,
+    ) -> dict[str, bool] | None:
+        """Raise :class:`CapabilityError` when a fusion adapter has zero present branches."""
+        if not _is_brain_fusion_adapter(adapter):
+            return None
+        branch_present, _ = _brain_branch_availability(bundle)
+        if not any(branch_present.values()):
+            raise CapabilityError(
+                "multimodal_branches",
+                adapter.spec.name,
+                f"Case {case_id!r} has zero compatible brain fusion modalities present "
+                f"({list(_BRAIN_FUSION_BRANCHES)}); switch to a compatible single-modality "
+                "adapter to run inference or probing.",
+            )
+        return branch_present
+
     def _effective_active_modalities(
         self, case_id: str, bundle: StudioCaseBundle
     ) -> dict[str, bool]:
@@ -1970,16 +2078,7 @@ class StudioWorkspace:
             for cid in target_ids:
                 bundle = s.cases[cid]
                 eff_mods: dict[str, bool] | None = None
-                if _is_brain_fusion_adapter(adapter):
-                    branch_present, _ = _brain_branch_availability(bundle)
-                    if not any(branch_present.values()):
-                        raise CapabilityError(
-                            "multimodal_branches",
-                            adapter.spec.name,
-                            f"Case {cid!r} has zero compatible brain fusion modalities present "
-                            f"({list(_BRAIN_FUSION_BRANCHES)}); switch to a compatible "
-                            "single-modality adapter before evaluating.",
-                        )
+                if self._require_multimodal_case_compatible(cid, bundle, adapter) is not None:
                     eff_mods = self._effective_active_modalities(cid, bundle)
                     effective_modalities_by_case[cid] = {
                         k: eff_mods[k] for k in _BRAIN_FUSION_BRANCHES
@@ -2470,6 +2569,45 @@ class StudioWorkspace:
             adapter = self.active_adapter
             is_mm = _is_brain_fusion_adapter(adapter)
             branch_present, branch_provenance = _brain_branch_availability(bundle)
+            compatible = any(branch_present.values()) if is_mm else True
+            if is_mm and not compatible:
+                crop_img, _ref, _crop_slices, mid_s = _extract_model_crop(bundle)
+                crop_shape = crop_img.geometry.shape
+                was_cropped = crop_shape != bundle.image.geometry.shape
+                self._replace_session_analysis(
+                    case_id=cid,
+                    model_spec=adapter.spec,
+                    executed_graph=None,
+                    ch_diag=None,
+                )
+                return {
+                    "case_id": cid,
+                    "model_key": self._active_model_key,
+                    "model_spec": adapter.spec.to_dict(),
+                    "is_multimodal": self._active_model_key == "multimodal_fusion" or is_mm,
+                    "modalities_present": dict(sorted(bundle.modalities_present.items())),
+                    "branch_present": branch_present,
+                    "branch_provenance": branch_provenance,
+                    "branch_simulated": {
+                        k: branch_provenance[k] == "synthetic_broadcast_tensor"
+                        for k in _BRAIN_FUSION_BRANCHES
+                    },
+                    "compatible_with_case": False,
+                    "active_branches": {k: False for k in _BRAIN_FUSION_BRANCHES},
+                    "branch_norms": {k: 0.0 for k in _BRAIN_FUSION_BRANCHES},
+                    "cls_probs": None,
+                    "crop_shape": list(crop_shape),
+                    "was_cropped": was_cropped,
+                    "slice_index": mid_s,
+                    "max_slice_index": crop_shape[0] - 1,
+                    "input_slice": _downsample_map_2d(
+                        np.asarray(crop_img.array[mid_s], dtype=np.float32)
+                    ),
+                    "baseline_prob_slice": None,
+                    "baseline_mean_prob": None,
+                    "executed_graph": None,
+                    "layers": [],
+                }
             eff_mods = self._effective_active_modalities(cid, bundle)
             model_in, _geom, _ref, mid_s, was_cropped, crop_shape = self._model_input_for_case(
                 bundle, adapter, active_modalities=eff_mods
@@ -2590,6 +2728,7 @@ class StudioWorkspace:
                     f"Model {adapter.spec.name!r} does not support layer activation inspection.",
                 )
             bundle = self._session.cases[case_id]
+            self._require_multimodal_case_compatible(case_id, bundle, adapter)
             eff_mods = self._effective_active_modalities(case_id, bundle)
             model_in, _geom, _ref, mid_s, _, crop_shape = self._model_input_for_case(
                 bundle, adapter, active_modalities=eff_mods
@@ -2660,6 +2799,7 @@ class StudioWorkspace:
             if not channels:
                 raise InputError("Select at least one channel to ablate.")
             bundle = self._session.cases[case_id]
+            self._require_multimodal_case_compatible(case_id, bundle, adapter)
             eff_mods = self._effective_active_modalities(case_id, bundle)
             model_in, _geom, _ref, mid_s, _, crop_shape = self._model_input_for_case(
                 bundle, adapter, active_modalities=eff_mods
@@ -2779,6 +2919,7 @@ class StudioWorkspace:
                 raise ContractViolationError(f"Occlusion radius must be in [1, 24], got {radius}.")
             bundle = self._session.cases[case_id]
             adapter = self.active_adapter
+            self._require_multimodal_case_compatible(case_id, bundle, adapter)
             eff_mods = self._effective_active_modalities(case_id, bundle)
             model_in, geom, _ref, _, _was_cropped, crop_shape = self._model_input_for_case(
                 bundle, adapter, active_modalities=eff_mods
@@ -2864,15 +3005,8 @@ class StudioWorkspace:
                     "Switch to `multimodal_fusion` model in Tab 1 to probe multimodal branches.",
                 )
             bundle = self._session.cases[case_id]
-            branch_present, _ = _brain_branch_availability(bundle)
-            if not any(branch_present.values()):
-                raise CapabilityError(
-                    "multimodal_branches",
-                    adapter.spec.name,
-                    f"Case {case_id!r} has zero compatible brain fusion modalities present "
-                    f"({list(_BRAIN_FUSION_BRANCHES)}); switch to a compatible single-modality "
-                    "adapter to run inference or probing.",
-                )
+            branch_present = self._require_multimodal_case_compatible(case_id, bundle, adapter)
+            assert branch_present is not None
 
             for raw_k, raw_v in cast(Mapping[Any, Any], active_modalities).items():
                 if not isinstance(raw_k, str):
