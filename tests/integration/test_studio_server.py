@@ -822,7 +822,11 @@ def test_studio_html_contract_and_ui_hardening() -> None:
         assert 'postJson("/api/workspace/evaluate"' in html
         assert "activeModel.is_demo_adapter === false" in html
         assert "Capability-Limited Adapter" in html
+        assert "Executed Graph Unavailable" in html
         assert '255: "UNEVALUATED"' in html
+        assert "ec === 255" in html
+        assert "res.target_source" in html
+        assert "slices: sigmoid(logits)" in html
     finally:
         server.shutdown()
         server.server_close()
@@ -1316,6 +1320,33 @@ def test_studio_foreground_extraction_and_adapter_registration_validation() -> N
     with pytest.raises(ContractViolationError, match="capabilities"):
         ws.register_adapter("no_caps", _NoCaps())  # type: ignore[arg-type]
 
+    # CA-005: capabilities() must contain ModelCapability enums matching spec.capabilities
+    class _BadCapType:
+        spec = valid_adp.spec
+
+        def predict(self, x: Any, **kw: Any) -> Any:
+            return x
+
+        def capabilities(self) -> frozenset[Any]:
+            return frozenset({"predict"})
+
+    with pytest.raises(ContractViolationError, match="ModelCapability"):
+        ws.register_adapter("bad_cap_type", _BadCapType())  # type: ignore[arg-type]
+
+    class _MismatchedCaps:
+        spec = valid_adp.spec
+
+        def predict(self, x: Any, **kw: Any) -> Any:
+            return x
+
+        def capabilities(self) -> frozenset[Any]:
+            from pynumbra.models import ModelCapability
+
+            return frozenset({ModelCapability.PREDICT, ModelCapability.ACTIVATIONS})
+
+    with pytest.raises(ContractViolationError, match=r"does not match spec\.capabilities"):
+        ws.register_adapter("mismatch_caps", _MismatchedCaps())  # type: ignore[arg-type]
+
     # _extract_foreground_volume contract checks
     cont_only = PredictionBundle(
         model_name="m",
@@ -1618,7 +1649,7 @@ def test_studio_external_adapters_pytorch_monai_and_live_evaluation(tmp_path: Pa
         assert code == 200
         assert "diff_slice" in json.loads(raw.decode("utf-8"))
 
-        # 5. Raw logits adapter (sigmoid conversion path) works end-to-end
+        # 5. Raw logits adapter (sigmoid conversion path) works end-to-end (CA-003)
         code, _, _ = _http_post(
             f"{base}/api/workspace/run-model",
             {"model_key": "pt_raw_logits", "case_id": "CASE_FULL"},
@@ -1626,9 +1657,26 @@ def test_studio_external_adapters_pytorch_monai_and_live_evaluation(tmp_path: Pa
         assert code == 200
         code, _, raw = _http_post(
             f"{base}/api/explorer/ablate-channels",
-            {"case_id": "CASE_FULL", "layer_name": "stem", "channels": [0], "mode": "zero"},
+            {
+                "case_id": "CASE_FULL",
+                "layer_name": "stem",
+                "channels": [0],
+                "mode": "zero",
+                "slice": 5,
+            },
         )
         assert code == 200
+        abl_raw = json.loads(raw.decode("utf-8"))
+        assert abl_raw["target_source"] == "logits"
+        assert abl_raw["slice_source"] == "probabilities"
+        direct_raw_logits = np.asarray(
+            pt_logits.predict(train_case.image).logits["output"], dtype=np.float64
+        )
+        assert abl_raw["baseline_scalar"] == pytest.approx(float(np.mean(direct_raw_logits)))
+        expected_slice_prob = 1.0 / (
+            1.0 + np.exp(-np.clip(direct_raw_logits[0, 0, 5], -60.0, 60.0))
+        )
+        assert np.allclose(abl_raw["baseline_prob_slice"], expected_slice_prob, atol=1e-3)
         code, _, raw = _http_post(
             f"{base}/api/workspace/evaluate",
             {"case_ids": ["CASE_FULL"], "threshold": 0.5},
@@ -1774,3 +1822,138 @@ def test_studio_external_adapters_pytorch_monai_and_live_evaluation(tmp_path: Pa
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None,
+    reason="Optional 'torch' extra is not installed.",
+)
+def test_studio_4d_channel_less_ablation_rejected_and_patient_clustering_preserved() -> None:
+    """CA-001: 4D (1,S,R,C) ablation fails loudly; CA-002: patient_id clustering persists."""
+    import torch
+    import torch.nn as nn
+
+    from pynumbra import CaseRef, SpatialGeometry, SpatialImage, StudioCaseBundle
+    from pynumbra.errors import UnsupportedInputError
+    from pynumbra.evaluation.cohort import CaseMetricRecord, aggregate_cohort_metrics
+    from pynumbra.models import CallableModelAdapter, ModelTask, PyTorchModelAdapter
+    from pynumbra.studio.workspace import _extract_foreground_volume
+
+    # --- CA-001: 4D (1, S, R, C) module where slice 0 differs sharply from slices 1..S-1 ---
+    class _Squeeze4DSeg(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv3d(1, 1, kernel_size=1)
+            with torch.no_grad():
+                self.conv.weight.fill_(1.0)
+                if self.conv.bias is not None:
+                    self.conv.bias.zero_()
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.conv(x).squeeze(1)
+
+    geom = SpatialGeometry(shape=(4, 6, 6), affine=np.eye(4), coordinate_system="LPS")
+    arr = np.full((4, 6, 6), 5.0, dtype=np.float32)
+    arr[0] = -5.0
+    img = SpatialImage(array=arr, geometry=geom, intensity_unit="HU")
+    ref = SpatialImage(
+        array=np.ones((4, 6, 6), dtype=np.bool_), geometry=geom, intensity_unit="mask"
+    )
+    sess_4d = StudioSession(
+        title="4D Output Probe",
+        cases={"C4D": StudioCaseBundle(case_id="C4D", image=img, reference_mask=ref)},
+    )
+    adp_4d = PyTorchModelAdapter(
+        _Squeeze4DSeg(),
+        name="squeeze_4d_net",
+        task=ModelTask.SEGMENTATION,
+        output_name="output",
+        output_kind="logits",
+        apply_sigmoid=True,
+    )
+    bundle_4d = adp_4d.predict(img)
+    _name, _src, cls_idx, vol_3d = _extract_foreground_volume(bundle_4d)
+    assert cls_idx is None
+    assert vol_3d.shape == (4, 6, 6)
+    assert float(np.mean(vol_3d[0])) < 0.05
+    assert float(np.mean(vol_3d[1:])) > 0.95
+
+    ws_4d = StudioWorkspace(
+        sess_4d,
+        adapters={"sq4d": adp_4d},
+        default_model_key="sq4d",
+        include_demo_adapters=False,
+    )
+    with pytest.raises(UnsupportedInputError, match="channel-less 4D"):
+        ws_4d.explorer_ablate_channels("C4D", layer_name="conv", channels=[0], slice_index=2)
+
+    server = create_studio_server(ws_4d, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        code, _, raw = _http_post(
+            f"http://127.0.0.1:{server.server_port}/api/explorer/ablate-channels",
+            {"case_id": "C4D", "layer_name": "conv", "channels": [0], "slice": 2},
+        )
+        assert code == 400
+        assert "channel-less 4d" in json.loads(raw.decode("utf-8"))["error"].lower()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    # --- CA-002: patient_id clustering persists across subset & missing-ref evaluations ---
+    c1 = StudioCaseBundle(case_id="C1", image=img, reference_mask=ref)
+    c2 = StudioCaseBundle(case_id="C2", image=img, reference_mask=ref)
+    c3 = StudioCaseBundle(case_id="C3", image=img, reference_mask=None)
+    init_cohort = aggregate_cohort_metrics(
+        [
+            CaseMetricRecord(
+                case_ref=CaseRef(case_id="C1"), patient_id="PAT_A", metrics={"dice": 0.8}
+            ),
+            CaseMetricRecord(
+                case_ref=CaseRef(case_id="C2"), patient_id="PAT_A", metrics={"dice": 0.7}
+            ),
+        ],
+        n_bootstrap=50,
+        seed=0,
+    )
+    assert init_cohort.to_dict()["n_included_patients"] == 1
+    sess_pat = StudioSession(
+        title="Multi-Case Patient Session",
+        cases={"C1": c1, "C2": c2, "C3": c3},
+        cohort=init_cohort,
+    )
+    mask_adp = CallableModelAdapter(
+        lambda a: (a > 0.0).astype(np.bool_),
+        name="thresh_mask",
+        task=ModelTask.SEGMENTATION,
+        output_name="output",
+        output_kind="masks",
+    )
+    ws_pat = StudioWorkspace(
+        sess_pat,
+        adapters={"m": mask_adp},
+        default_model_key="m",
+        include_demo_adapters=False,
+    )
+    # 1. Missing-reference-only evaluation sets session.cohort=None
+    res_c3 = ws_pat.evaluate_active_model(case_ids=["C3"])
+    assert res_c3["cohort"] is None
+    cohort_after_c3 = ws_pat.session.cohort
+    assert cohort_after_c3 is None
+
+    # 2. Full evaluation must STILL cluster C1 & C2 under PAT_A
+    res_all = ws_pat.evaluate_active_model()
+    assert res_all["cohort"]["n_included_patients"] == 1
+    assert res_all["cohort"]["overall"]["dice"]["ci_low"] is None
+    cohort_after = ws_pat.session.cohort
+    assert cohort_after is not None
+    assert {r.patient_id for r in cohort_after.records} == {"PAT_A"}
+    assert any(fd.code == "insufficient_patients_for_ci" for fd in cohort_after.findings)
+
+    # 3. Single-case subset evaluation followed by full evaluation also preserves PAT_A
+    ws_pat.evaluate_active_model(case_ids=["C1"])
+    res_all_2 = ws_pat.evaluate_active_model()
+    assert res_all_2["cohort"]["n_included_patients"] == 1
+    assert res_all_2["cohort"]["overall"]["dice"]["ci_low"] is None

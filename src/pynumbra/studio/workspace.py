@@ -170,7 +170,8 @@ def _extract_foreground_volume(
                 "(1, slice, row, column), (slice, row, column), "
                 "or (1, channel, slice, row, column)."
             )
-        class_idx = 0
+        # Axis 1 in 4D (1, slice, row, column) is spatial slice, not a class channel.
+        class_idx = None
         vol = raw[0]
     elif raw.ndim == 5:
         if raw.shape[0] != 1:
@@ -214,10 +215,27 @@ def _validate_adapter_conformance(key: str, adapter: ModelAdapter) -> None:
         raise ContractViolationError(
             f"Adapter {key!r} must implement a callable '.capabilities()'."
         )
-    caps = caps_fn()
-    if not isinstance(caps, frozenset | set) or ModelCapability.PREDICT not in caps:
+    raw_caps: Any = caps_fn()
+    if not isinstance(raw_caps, frozenset | set):
+        raise ContractViolationError(
+            f"Adapter {key!r} capabilities() must return a set/frozenset of ModelCapability."
+        )
+    caps_list: list[ModelCapability] = []
+    for cap in cast(set[Any] | frozenset[Any], raw_caps):
+        if not isinstance(cap, ModelCapability):
+            raise ContractViolationError(
+                f"Adapter {key!r} capabilities() must return a set/frozenset of ModelCapability."
+            )
+        caps_list.append(cap)
+    caps = frozenset(caps_list)
+    if ModelCapability.PREDICT not in caps:
         raise ContractViolationError(
             f"Adapter {key!r} capabilities() must include ModelCapability.PREDICT."
+        )
+    if caps != spec.capabilities:
+        raise ContractViolationError(
+            f"Adapter {key!r} capabilities() {sorted(c.value for c in caps)} does not match "
+            f"spec.capabilities {sorted(c.value for c in spec.capabilities)}."
         )
 
 
@@ -914,6 +932,8 @@ class StudioWorkspace:
         self._has_torch = importlib.util.find_spec("torch") is not None
         self._adapters: dict[str, ModelAdapter] = {}
         self._adapter_meta: dict[str, tuple[bool, str]] = {}
+        self._patient_ids_by_case: dict[str, str] = {}
+        self._sync_patient_ids(self._session, reset=True)
 
         if include_demo_adapters:
             self._init_adapters()
@@ -1017,6 +1037,14 @@ class StudioWorkspace:
                 "checkpoint_sha256": adapter.spec.checkpoint_sha256,
             }
 
+    def _sync_patient_ids(self, session: StudioSession, *, reset: bool = False) -> None:
+        """Synchronize workspace-level ``case_id -> patient_id`` clustering metadata."""
+        if reset:
+            self._patient_ids_by_case = {}
+        if session.cohort is not None:
+            for rec in (*session.cohort.records, *session.cohort.excluded_records):
+                self._patient_ids_by_case[rec.case_ref.case_id] = rec.patient_id
+
     @property
     def session(self) -> StudioSession:
         """Return the currently loaded ``StudioSession``."""
@@ -1082,11 +1110,13 @@ class StudioWorkspace:
             if preset_key == "rt_demo":
                 self._session = build_demo_session()
                 self._preset_key = "rt_demo"
+                self._sync_patient_ids(self._session, reset=True)
                 if "pytorch_3d_cnn" in self._adapters:
                     self._active_model_key = "pytorch_3d_cnn"
             elif preset_key == "brain_rn_multimodal":
                 self._session = build_brain_multimodal_session()
                 self._preset_key = "brain_rn_multimodal"
+                self._sync_patient_ids(self._session, reset=True)
                 if "multimodal_fusion" in self._adapters:
                     self._active_model_key = "multimodal_fusion"
             else:
@@ -1132,6 +1162,7 @@ class StudioWorkspace:
         with self._lock:
             self._session = new_sess
             self._preset_key = "dicom_study"
+            self._sync_patient_ids(self._session, reset=True)
             return self._session.overview_dict()
 
     def load_session_directory(self, path: str) -> dict[str, Any]:
@@ -1140,6 +1171,7 @@ class StudioWorkspace:
         with self._lock:
             self._session = loaded
             self._preset_key = "saved_session"
+            self._sync_patient_ids(self._session, reset=True)
             return self._session.overview_dict()
 
     def save_session_directory(self, path: str) -> str:
@@ -1388,10 +1420,7 @@ class StudioWorkspace:
                     raise InputError(f"Unknown case_id(s): {', '.join(unknown)}.")
                 target_ids = sorted(dict.fromkeys(case_ids))
 
-            existing_pids: dict[str, str] = {}
-            if s.cohort is not None:
-                for rec in (*s.cohort.records, *s.cohort.excluded_records):
-                    existing_pids[rec.case_ref.case_id] = rec.patient_id
+            self._sync_patient_ids(s, reset=False)
 
             updated_cases: dict[str, StudioCaseBundle] = dict(s.cases)
             cohort_records: list[CaseMetricRecord] = []
@@ -1531,7 +1560,7 @@ class StudioWorkspace:
                     cohort_records.append(
                         CaseMetricRecord(
                             case_ref=case_ref,
-                            patient_id=existing_pids.get(cid, cid),
+                            patient_id=self._patient_ids_by_case.get(cid, cid),
                             metrics=new_metrics,
                             subgroup=bundle.subgroup,
                         )
@@ -1878,6 +1907,12 @@ class StudioWorkspace:
                     f"Model {adapter.spec.name!r} exposes only boolean masks and cannot be "
                     "targeted by scalar channel ablation."
                 )
+            raw_out_arr = np.asarray(getattr(base_bundle, out_source)[out_name])
+            if raw_out_arr.ndim == 4 and class_idx is None:
+                raise UnsupportedInputError(
+                    f"Channel ablation requires an explicit channel axis; output {out_name!r} "
+                    f"has channel-less 4D shape {raw_out_arr.shape}."
+                )
 
             target = TargetSpec(
                 output_name=out_name,
@@ -1931,6 +1966,8 @@ class StudioWorkspace:
                 "channels": list(ch_group),
                 "mode": mode,
                 "slice_index": k,
+                "target_source": out_source,
+                "slice_source": "probabilities",
                 "baseline_scalar": entry.ablated_scalar - entry.target_delta,
                 "intervened_scalar": entry.ablated_scalar,
                 "target_delta": entry.target_delta,

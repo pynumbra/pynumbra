@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import importlib
 import pickle
+import struct
 import zipfile
+import zlib
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -96,14 +98,16 @@ def load_torch_state_dict(
 
     path = Path(checkpoint_path)
     if not path.is_file():
-        raise InputError(f"Checkpoint path does not exist or is not a regular file: {path.name!r}.")
+        raise InputError("Checkpoint path does not exist or is not a regular file.")
 
     digest = sha256_file(path)
     try:
         raw_state: Any = torch.load(path, map_location=map_location, weights_only=True)
     except (
         pickle.UnpicklingError,
+        struct.error,
         zipfile.BadZipFile,
+        zlib.error,
         EOFError,
         RuntimeError,
         ValueError,
@@ -113,29 +117,28 @@ def load_torch_state_dict(
         OSError,
     ) as exc:
         raise UnsupportedInputError(
-            f"Rejected checkpoint {path.name!r} under weights_only=True ({type(exc).__name__}). "
+            f"Rejected checkpoint payload under weights_only=True ({type(exc).__name__}). "
             "Only safe tensor state_dict payloads are permitted."
         ) from exc
 
     if not isinstance(raw_state, Mapping):
         raise UnsupportedInputError(
-            f"Checkpoint {path.name!r} must contain a mapping of str -> torch.Tensor, "
+            f"Checkpoint payload must contain a mapping of str -> torch.Tensor, "
             f"got {type(raw_state).__name__}."
         )
     raw_map = cast(Mapping[Any, Any], raw_state)
     if not raw_map:
-        raise UnsupportedInputError(f"Checkpoint {path.name!r} contains an empty state_dict.")
+        raise UnsupportedInputError("Checkpoint payload contains an empty state_dict.")
 
     clean_state: dict[str, Any] = {}
     for key, val in raw_map.items():
         if not isinstance(key, str) or not key.strip():
             raise UnsupportedInputError(
-                f"Checkpoint {path.name!r} state_dict keys must be non-empty strings, "
-                f"got {type(key).__name__}."
+                f"Checkpoint state_dict keys must be non-empty strings, got {type(key).__name__}."
             )
         if not isinstance(val, torch.Tensor):
             raise UnsupportedInputError(
-                f"Checkpoint {path.name!r} state_dict value for {key!r} must be a torch.Tensor, "
+                f"Checkpoint state_dict value for {key!r} must be a torch.Tensor, "
                 f"got {type(val).__name__}."
             )
         clean_state[key] = val
@@ -407,13 +410,9 @@ class PyTorchModelAdapter:
         PyTorchModelAdapter
             Initialized adapter with ``spec.checkpoint_sha256`` populated.
         """
-        digest = load_torch_state_dict(
-            module,
-            checkpoint_path,
-            map_location=map_location,
-            strict=strict,
-        )
-        return cls(
+        # Validate constructor arguments before loading weights so invalid inputs
+        # never mutate the caller's module state.
+        adapter = cls(
             module,
             name=name,
             task=task,
@@ -426,9 +425,29 @@ class PyTorchModelAdapter:
             preprocess=preprocess,
             apply_softmax=apply_softmax,
             apply_sigmoid=apply_sigmoid,
-            checkpoint_sha256=digest,
+            checkpoint_sha256=None,
             metadata=metadata,
         )
+        digest = load_torch_state_dict(
+            module,
+            checkpoint_path,
+            map_location=map_location,
+            strict=strict,
+        )
+        spec = adapter._spec
+        adapter._spec = ModelSpec(
+            name=spec.name,
+            adapter=spec.adapter,
+            framework=spec.framework,
+            task=spec.task,
+            input_axes=spec.input_axes,
+            output_names=spec.output_names,
+            capabilities=spec.capabilities,
+            class_names=spec.class_names,
+            checkpoint_sha256=digest,
+            metadata=dict(spec.metadata),
+        )
+        return adapter
 
     @property
     def spec(self) -> ModelSpec:

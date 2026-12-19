@@ -229,3 +229,30 @@ def test_invalid_checkpoint_payloads_and_paths_fail_loudly(tmp_path: Path) -> No
     torch.save({"conv1.weight": torch.zeros(1, 1, 1, 1, 1)}, wrong_shape_path)
     with pytest.raises(InputError, match="incompatible"):
         load_torch_state_dict(model, wrong_shape_path, strict=True)
+
+    # Corrupt ZIP-embedded truncated pickle (CA-004: must not leak struct.error)
+    import zipfile
+
+    bad_zip_path = tmp_path / "secret_bad_zip_name.pt"
+    with zipfile.ZipFile(bad_zip_path, "w") as zf:
+        zf.writestr("archive/data.pkl", b"\x80\x02X\x01\x00\x00")
+        zf.writestr("archive/version", b"3\n")
+    with pytest.raises(UnsupportedInputError, match="weights_only=True") as exc_info:
+        load_torch_state_dict(model, bad_zip_path)
+    assert "secret_bad_zip_name.pt" not in str(exc_info.value)
+
+    # Invalid constructor args must fail BEFORE mutating module weights (CA-006)
+    from pynumbra.errors import ContractViolationError
+
+    target_mod = _make_tiny_3d_seg_net()
+    before_weights = {k: v.detach().clone() for k, v in target_mod.state_dict().items()}
+    with pytest.raises(ContractViolationError, match="output_kind"):
+        PyTorchModelAdapter.from_state_dict(
+            target_mod,
+            valid_path,
+            name="bad_ctor",
+            task=ModelTask.SEGMENTATION,
+            output_kind="not_valid",  # type: ignore[arg-type]
+        )
+    for k, orig in before_weights.items():
+        assert torch.equal(target_mod.state_dict()[k], orig)
