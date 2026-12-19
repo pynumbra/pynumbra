@@ -2547,7 +2547,7 @@ requires-dist = [
     { name = "pydicom", specifier = ">=3.0" },
     { name = "scikit-learn", marker = "extra == 'sklearn'", specifier = ">=1.5" },
     { name = "tcia-data-retriever", marker = "extra == 'tcia'", specifier = ">=0.1" },
-    { name = "torch", marker = "extra == 'monai'", specifier = ">=2.4" },
+    { name = "torch", marker = "extra == 'monai'", specifier = ">=2.4,<2.16" },
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.4" },
 ]
 provides-extras = ["monai", "nifti", "sklearn", "tcia", "torch", "viz"]

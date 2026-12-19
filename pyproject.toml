@@ -39,7 +39,7 @@ dependencies = [
 [project.optional-dependencies]
 monai = [
     "monai>=1.4",
-    "torch>=2.4",
+    "torch>=2.4,<2.16",
 ]
 nifti = [
     "nibabel>=5.0",
