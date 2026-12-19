@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -293,3 +296,267 @@ def test_m04_studio_html_remediation_contracts() -> None:
     assert "const wrapFlow = nodes.length > 5;" in html
     assert "svg-scroll-shell.has-overflow::after" in html
     assert "updateSvgOverflowCue" in html
+
+    # CA-001: selectCase calls renderAdapterCompatibilityBanners; refreshSessionViews runs after
+    m_sel = re.search(r"async function selectCase\(caseId\)\s*\{.*?\n    \}", html, re.S)
+    assert m_sel is not None
+    assert "renderAdapterCompatibilityBanners();" in m_sel.group(0)
+    assert (
+        "if (targetCid) await selectCase(targetCid);\n        renderAdapterCompatibilityBanners();"
+        in html
+    )
+
+    # CA-002: stale live comparison wording distinct from preloaded comparison wording
+    assert "STALE LIVE COMPARISON" in html
+    assert (
+        "Displayed live comparison does not match current selectors — "
+        "click Compare Adapters to run selected pair." in html
+    )
+
+    # CA-003: Tab 3 switch CTA passes #exp-delta-summary as detailEl
+    assert 'document.getElementById("exp-delta-summary")' in html
+
+
+def test_ur003_load_dicom_no_fallback_warning_branch() -> None:
+    """When only a fusion adapter is registered, loading MR emits no-fallback warning."""
+    pytest.importorskip("torch")
+    mr_sess = _make_single_modality_session("MR_ONLY_01", "mr", "mr")
+
+    def _loader(
+        path: str,
+        ct_series: str | None,
+        rtstruct_series: str | None,
+        rtdose_series: str | None,
+        case_id: str,
+        recursive: bool,
+        seg_series: str | None = None,
+        /,
+    ) -> StudioSession:
+        _ = (path, ct_series, rtstruct_series, rtdose_series, case_id, recursive, seg_series)
+        return mr_sess
+
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="brain_rn_multimodal",
+        default_model_key="multimodal_fusion",
+        dicom_loader=_loader,
+    )
+    for key in list(ws._adapters):
+        if key != "multimodal_fusion":
+            ws._adapters.pop(key)
+
+    res = ws.load_dicom_directory("/fake/mr", case_id="MR_ONLY_01", append=False)
+    assert ws.status_dict()["active_model_key"] == "multimodal_fusion"
+    assert "adapter_switch" not in res
+    assert "adapter_compatibility_warning" in res
+    assert "no compatible" in res["adapter_compatibility_warning"].lower()
+    assert any(f["code"] == "adapter_incompatible_no_fallback" for f in res["findings"])
+
+
+def test_ca001_ca002_ca003_studio_js_behavior_via_node() -> None:
+    """Execute actual Studio JS helpers in Node to verify CA-001, CA-002, and CA-003."""
+    if shutil.which("node") is None:
+        pytest.skip("node runtime not available")
+
+    html = Path("src/pynumbra/studio/_static/index.html").read_text(encoding="utf-8")
+
+    def _extract(pattern: str, name: str) -> str:
+        m = re.search(pattern, html, re.S)
+        assert m is not None, f"Could not extract {name} from index.html"
+        return m.group(0)
+
+    js_snippets = [
+        _extract(r"const _BRAIN_FUSION_BRANCHES = \[.*?\];", "_BRAIN_FUSION_BRANCHES"),
+        _extract(
+            r"function getCompatibleSingleModalityAdapters\(.*?\n    \}",
+            "getCompatibleSingleModalityAdapters",
+        ),
+        _extract(
+            r"function isActiveAdapterCompatibleWithCase\(.*?\n    \}",
+            "isActiveAdapterCompatibleWithCase",
+        ),
+        _extract(
+            r"async function switchAdapterAndRefresh\(.*?\n    \}",
+            "switchAdapterAndRefresh",
+        ),
+        _extract(
+            r"function renderAdapterCompatibilityBanners\(.*?\n    \}",
+            "renderAdapterCompatibilityBanners",
+        ),
+        _extract(
+            r"function _comparisonMatchesSelectors\(.*?\n    \}",
+            "_comparisonMatchesSelectors",
+        ),
+        _extract(
+            r"function renderComparisonBody\(.*?\n    \}",
+            "renderComparisonBody",
+        ),
+    ]
+
+    harness = (
+        "\n".join(js_snippets)
+        + """
+const assert = require("assert");
+const escMap = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => escMap[c]);
+const fmt = (v, d = 3) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(d) : "—");
+const modelDisplayLabel = m => (m ? (m.name || m.key) : "");
+const metricGlossaryTitle = k => k;
+const _renderFindingsBanners = () => "";
+
+function makeEl(id = "") {
+  return {
+    id,
+    innerHTML: "",
+    textContent: "",
+    className: "",
+    value: "",
+    style: {},
+    querySelectorAll: () => [],
+  };
+}
+const els = {
+  "workspace-adapter-banner": makeEl("workspace-adapter-banner"),
+  "viewer-adapter-banner": makeEl("viewer-adapter-banner"),
+  "workspace-status-msg": makeEl("workspace-status-msg"),
+  "exp-delta-summary": makeEl("exp-delta-summary"),
+  "exp-case": makeEl("exp-case"),
+  "cmp-model-a": makeEl("cmp-model-a"),
+  "cmp-model-b": makeEl("cmp-model-b"),
+  "cmp-body": makeEl("cmp-body"),
+};
+const document = { getElementById: id => els[id] || null };
+const toastCalls = [];
+function setToast(el, msg, isError = false) {
+  toastCalls.push({ id: el?.id, msg, isError });
+  if (el) el.textContent = msg;
+}
+let postJsonImpl = async () => { throw new Error("boom 500"); };
+const postJson = (...args) => postJsonImpl(...args);
+const refreshSessionViews = async () => {};
+
+const state = {
+  wsStatus: {
+    active_model_key: "multimodal_fusion",
+    available_models: [
+      { key: "multimodal_fusion", name: "brain_multimodal_fusion", is_multimodal: true },
+      { key: "pytorch_3d_cnn", name: "studio_3d_segnet", is_multimodal: false },
+    ],
+  },
+  overview: {
+    is_synthetic_demo: false,
+    cases: [
+      {
+        case_id: "CASE_A",
+        modalities_present: { t1c_mri: true },
+        available_overlays: {},
+      },
+      {
+        case_id: "CASE_B",
+        modalities_present: { mr: true },
+        available_overlays: {},
+      },
+      {
+        case_id: "CASE_C_NO_OV",
+        modalities_present: { flair_mri: true, rcbv_perfusion: true },
+        available_overlays: {},
+      },
+      {
+        case_id: "CASE_D_WITH_OV",
+        modalities_present: { flair_mri: true },
+        available_overlays: { flair_mri: { label: "FLAIR" } },
+      },
+    ],
+  },
+  activeCase: "CASE_B",
+  lastAdapterSwitch: null,
+  lastComparison: null,
+};
+
+// CA-001: overlay requirement mirrors workspace._brain_branch_availability
+assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[0]), true);
+assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[1]), false);
+assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[2]), false);
+assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[3]), true);
+
+// CA-001: string state.activeCase="CASE_B" drives banner instead of cases[0]="CASE_A"
+renderAdapterCompatibilityBanners();
+assert.strictEqual(els["workspace-adapter-banner"].style.display, "flex");
+assert.ok(els["workspace-adapter-banner"].innerHTML.includes("CASE_B"));
+assert.strictEqual(els["viewer-adapter-banner"].style.display, "flex");
+assert.ok(els["viewer-adapter-banner"].innerHTML.includes("CASE_B"));
+
+// Switching activeCase back to compatible CASE_A hides the banners
+state.activeCase = "CASE_A";
+renderAdapterCompatibilityBanners();
+assert.strictEqual(els["workspace-adapter-banner"].style.display, "none");
+assert.strictEqual(els["viewer-adapter-banner"].style.display, "none");
+
+// Switching activeCase to CASE_C_NO_OV (flair_mri without overlay array) shows incompatible banner
+state.activeCase = "CASE_C_NO_OV";
+renderAdapterCompatibilityBanners();
+assert.strictEqual(els["viewer-adapter-banner"].style.display, "flex");
+assert.ok(els["viewer-adapter-banner"].innerHTML.includes("CASE_C_NO_OV"));
+
+// CA-002: distinguish stale live comparison from preloaded comparison
+const cmp = {
+  model_a_key: "model_x",
+  model_b_key: "model_y",
+  model_a_name: "Model X",
+  model_b_name: "Model Y",
+  output_name: "seg",
+  case_id: "CASE_A",
+  prediction_max_abs_diff: 0.1,
+  prediction_mean_abs_diff: 0.02,
+  prediction_dice: 0.9,
+  target_delta: 0.01,
+  layer_cka: {},
+};
+els["cmp-model-a"].value = "pytorch_3d_cnn";
+els["cmp-model-b"].value = "multimodal_fusion";
+
+renderComparisonBody(cmp, { isLive: true });
+assert.ok(els["cmp-body"].innerHTML.includes("STALE LIVE COMPARISON"));
+assert.ok(
+  els["cmp-body"].innerHTML.includes(
+    "Displayed live comparison does not match current selectors"
+  )
+);
+assert.ok(!els["cmp-body"].innerHTML.includes("Preloaded session comparison"));
+
+renderComparisonBody(cmp, { isLive: false });
+assert.ok(els["cmp-body"].innerHTML.includes("PRELOADED SESSION ARTIFACT"));
+assert.ok(
+  els["cmp-body"].innerHTML.includes(
+    "Preloaded session comparison — click Compare Adapters to run selected pair."
+  )
+);
+
+// CA-003: switchAdapterAndRefresh failure writes to Tab 3 detail element too
+(async () => {
+  await switchAdapterAndRefresh(
+    "pytorch_3d_cnn",
+    "CASE_B",
+    null,
+    els["exp-delta-summary"]
+  );
+  assert.ok(els["workspace-status-msg"].textContent.includes("boom 500"));
+  assert.ok(els["exp-delta-summary"].textContent.includes("boom 500"));
+  assert.strictEqual(toastCalls[toastCalls.length - 1].isError, true);
+  console.log("CA-001/002/003 JS regression tests OK");
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    )
+
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+        tf.write(harness)
+        js_path = Path(tf.name)
+    try:
+        proc = subprocess.run(["node", str(js_path)], capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 0, f"node failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"
+        assert "CA-001/002/003 JS regression tests OK" in proc.stdout
+    finally:
+        js_path.unlink(missing_ok=True)

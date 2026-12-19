@@ -1781,6 +1781,7 @@ serve_studio(ws, open_browser=True)</pre>
       document.getElementById("viewer-case").value = caseId;
       document.getElementById("exp-case").value = caseId;
       document.getElementById("ws-run-case").value = caseId;
+      renderAdapterCompatibilityBanners();
       const cMeta = state.overview.cases.find(c => c.case_id === caseId);
       const ovSel = document.getElementById("overlay-select");
       const prevOv = ovSel.value;
@@ -1925,10 +1926,15 @@ serve_studio(ws, open_browser=True)</pre>
       const activeMeta = (state.wsStatus?.available_models || []).find(m => m.key === activeKey);
       if (!activeMeta?.is_multimodal || !caseMeta) return true;
       const mp = caseMeta.modalities_present || {};
-      return _BRAIN_FUSION_BRANCHES.some(k => Boolean(mp[k]));
+      const ov = caseMeta.available_overlays || {};
+      return _BRAIN_FUSION_BRANCHES.some(k => {
+        if (!mp[k]) return false;
+        if (k === "flair_mri" || k === "rcbv_perfusion") return Boolean(ov[k]);
+        return true;
+      });
     }
 
-    async function switchAdapterAndRefresh(modelKey, caseId = null, statusEl = null) {
+    async function switchAdapterAndRefresh(modelKey, caseId = null, statusEl = null, detailEl = null) {
       const wMsg = statusEl || document.getElementById("workspace-status-msg");
       const targetCid = caseId || document.getElementById("exp-case")?.value || state.overview?.cases?.[0]?.case_id || null;
       state.lastAdapterSwitch = null;
@@ -1940,7 +1946,11 @@ serve_studio(ws, open_browser=True)</pre>
         await refreshSessionViews(targetCid);
         setToast(wMsg, `Switched active adapter to ${modelKey}.`);
       } catch (err) {
-        setToast(wMsg, `Adapter switch failed: ${err.message}`, true);
+        const errMsg = `Adapter switch failed: ${err.message}`;
+        setToast(wMsg, errMsg, true);
+        if (detailEl && detailEl !== wMsg) {
+          detailEl.textContent = errMsg;
+        }
       }
     }
 
@@ -1948,7 +1958,10 @@ serve_studio(ws, open_browser=True)</pre>
       const wsBanner = document.getElementById("workspace-adapter-banner");
       const vwBanner = document.getElementById("viewer-adapter-banner");
       const cases = state.overview?.cases || [];
-      const activeCase = cases.find(c => c.case_id === state.activeCase?.case_id) || cases[0] || null;
+      const activeCid = typeof state.activeCase === "string"
+        ? state.activeCase
+        : state.activeCase?.case_id;
+      const activeCase = cases.find(c => c.case_id === activeCid) || cases[0] || null;
       const activeKey = state.wsStatus?.active_model_key;
       const incompatible = cases.length > 0 && !isActiveAdapterCompatibleWithCase(activeCase);
       const sw = state.lastAdapterSwitch;
@@ -2167,7 +2180,14 @@ serve_studio(ws, open_browser=True)</pre>
       }).join("");
       box.innerHTML = `${incompatBanner}<div class="controls" style="margin:0;"><span><strong>Multimodal Fusion Branches (Toggle Live):</strong></span> ${checks} <button id="btn-run-mm-probe" class="btn btn-primary btn-sm" ${hasAnyPresent ? "" : "disabled"}>Apply Modalities</button></div>`;
       box.querySelectorAll(".btn-exp-switch-compat").forEach(btn => {
-        btn.addEventListener("click", () => switchAdapterAndRefresh(btn.dataset.modelKey, exp.case_id));
+        btn.addEventListener("click", () =>
+          switchAdapterAndRefresh(
+            btn.dataset.modelKey,
+            exp.case_id,
+            null,
+            document.getElementById("exp-delta-summary")
+          )
+        );
       });
       const applyBtn = document.getElementById("btn-run-mm-probe");
       if (!applyBtn || !hasAnyPresent) return;
@@ -4528,7 +4548,6 @@ serve_studio(ws, open_browser=True)</pre>
       state.tabular = await fetchJson("/api/tabular");
       document.getElementById("session-title").textContent = state.overview.title;
       updateModelBadge();
-      renderAdapterCompatibilityBanners();
 
       const hasImaging = Number(state.overview.n_cases || 0) > 0;
       const tabPreviewEl = document.getElementById("tabular-missingness-preview");
@@ -4578,6 +4597,7 @@ serve_studio(ws, open_browser=True)</pre>
         populateCaseSortOptions(state.overview.cases);
         renderCaseTable();
         if (targetCid) await selectCase(targetCid);
+        renderAdapterCompatibilityBanners();
 
         const cohort = await fetchJson("/api/cohort");
         const statsDiv = document.getElementById("cohort-stats");
@@ -4611,6 +4631,7 @@ serve_studio(ws, open_browser=True)</pre>
         state.activeCase = null;
         state.explorer = null;
         state.expLayerData = null;
+        renderAdapterCompatibilityBanners();
         imagingCard.style.display = "none";
         if (state.tabular) {
           tabularCard.style.display = "block";
@@ -4674,13 +4695,18 @@ serve_studio(ws, open_browser=True)</pre>
       let mismatchNotice = "";
       if (isLive && matches) {
         sourceBadge = ` <span class="pill pill-ok">LIVE COMPARISON</span>`;
+      } else if (isLive && !matches) {
+        sourceBadge = ` <span class="pill pill-off">STALE LIVE COMPARISON</span>`;
       } else if (!isLive) {
         sourceBadge = isDemo
           ? ` <span class="pill pill-warn-sm">PRECOMPUTED DEMO COMPARISON</span>`
           : ` <span class="pill pill-off">PRELOADED SESSION ARTIFACT</span>`;
       }
       if (!matches) {
-        mismatchNotice = `<div class="banner" style="margin-bottom:8px;"><strong>Preloaded session comparison — click Compare Adapters to run selected pair.</strong> Showing <code>${esc(cmp.model_a_name)}</code> vs <code>${esc(cmp.model_b_name)}</code> (does not match current Model A / Model B dropdowns).</div>`;
+        const mismatchLead = isLive
+          ? "Displayed live comparison does not match current selectors — click Compare Adapters to run selected pair."
+          : "Preloaded session comparison — click Compare Adapters to run selected pair.";
+        mismatchNotice = `<div class="banner" style="margin-bottom:8px;"><strong>${mismatchLead}</strong> Showing <code>${esc(cmp.model_a_name)}</code> vs <code>${esc(cmp.model_b_name)}</code> (does not match current Model A / Model B dropdowns).</div>`;
       }
       let cHtml = `${mismatchNotice}<p><strong>${esc(cmp.model_a_name)}</strong> vs <strong>${esc(cmp.model_b_name)}</strong> (${esc(cmp.output_name)})${cmp.case_id ? ` · case <code>${esc(cmp.case_id)}</code>` : ""}${sourceBadge}</p>`;
       cHtml += `<div class="grid-4"><div class="card-muted" title="Maximum absolute voxel-wise prediction difference between Model A and Model B; lower is closer."><div class="muted">Max |diff|</div><div class="kpi-val">${fmt(cmp.prediction_max_abs_diff, 4)}</div></div><div class="card-muted" title="Mean absolute voxel-wise prediction difference; lower is closer."><div class="muted">Mean |diff|</div><div class="kpi-val">${fmt(cmp.prediction_mean_abs_diff, 4)}</div></div><div class="card-muted" title="${esc(metricGlossaryTitle("dice"))}"><div class="muted">Agreement Dice</div><div class="kpi-val">${fmt(cmp.prediction_dice, 4)}</div></div><div class="card-muted" title="target_scalar_b minus target_scalar_a on the compared output."><div class="muted">Target Delta</div><div class="kpi-val">${fmt(cmp.target_delta, 4)}</div></div></div>`;
