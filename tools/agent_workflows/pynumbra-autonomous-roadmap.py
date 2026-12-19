@@ -5,9 +5,11 @@ Accepts high-level goals (``north_star``) and starting guidance artifacts
 (Notion exports, architecture HTML, chat transcripts, screenshots, or zip
 archives), iteratively selects one bounded milestone via a persistent read-only
 planner agent, executes each milestone through the sequential
-``pynumbra-developer`` <-> ``pynumbra-auditor`` verification gate, tracks
+``pynumbra-developer`` <-> ``pynumbra-auditor`` verification gate, runs an
+independent multi-persona domain-user critic (``pynumbra-critic``) backed by an
+ephemeral live PyNumbra Studio server and browser walkthrough, tracks
 cross-milestone state in ``.agent-state/``, and stops cleanly when goals are
-met, stagnation occurs, or human judgment is required.
+met, quality plateaus, stagnation occurs, or human judgment is required.
 
 Nothing in this workflow automatically pushes, merges, or releases changes.
 """
@@ -17,10 +19,24 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import socket
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+
+RUBRIC_DIMENSIONS: tuple[str, ...] = (
+    "onboarding_and_docs",
+    "real_data_and_multimodal_readiness",
+    "model_insight_and_reliability",
+    "rad_onc_clinical_trust",
+    "general_oncology_prognostic_utility",
+    "gui_usability_and_responsiveness",
+)
 
 
 def _load_engine(workspaces: tuple[str, ...]) -> Any:
@@ -55,24 +71,84 @@ Your role is strictly READ-ONLY planning and prioritization:
      recent `git log` commits.
    - All provided `guidance_files` (Notion roadmap docs, HTML architecture
      atlases, chat goal exports, and any Studio screenshot PNGs).
-   - Previously completed milestones, open/deferred findings, and seed findings.
+   - Previously completed milestones, open/deferred findings, seed findings,
+     and the latest `pynumbra-critic` multi-persona user critique (if present).
 3. Choose AT MOST ONE bounded, coherent, high-value milestone per turn that
    meaningfully advances `north_star` without speculative scope expansion:
    - Priority 1: Confirmed correctness, scientific integrity, privacy, or UI/data
-     fidelity defects (e.g., visible in screenshots, seed findings, or tests).
-   - Priority 2: Concrete vertical slices linking existing contracts to real
-     public datasets, model adapters, or documented `ROADMAP.md` capabilities.
-   - Priority 3: End-to-end verification, documentation/ADR alignment, or
-     reproducibility hardening on active subsystems.
+     fidelity defects — including `U0` critic findings (broken/misleading UI or
+     workflow outputs) and unresolved technical/audit defects.
+   - Priority 2: High-leverage `U1` critic findings and concrete vertical slices
+     connecting existing contracts to real public datasets, real/external model
+     adapters, pan-oncology diagnostic/prognostic workflows, and `ROADMAP.md`
+     capabilities.
+   - Priority 3: Material `U2` friction/documentation/onboarding clarity gaps,
+     end-to-end verification, or reproducibility hardening on active subsystems.
+   - NEVER create a milestone solely for minor `U3` cosmetic polish.
 4. Provide explicit, testable `acceptance_criteria` so the downstream developer
    and independent `pynumbra-auditor` can verify every criterion objectively.
    Include `AGENTS.md` and relevant `docs/adr/` references in `project_context`.
-5. If no justified in-scope milestone remains under `north_star`, return
+5. If no justified in-scope milestone remains under `north_star` (especially
+   when zero `U0`/`U1` critic findings remain and scores have plateaued), return
    `decision="ROADMAP_COMPLETE"`. If a critical scientific, architectural, or
    product tradeoff cannot be resolved from the repo and guidance files, return
    `decision="HUMAN_DECISION_REQUIRED"` and explain why in `reason`.
 6. Never repeat a `milestone_id` or task already listed in `completed_milestones`
    or `attempted_milestone_ids`. Always conclude by calling `finish`.
+"""
+
+BROWSER_WALKTHROUGH_STANDING_PROMPT = """\
+You are an interactive browser QA walkthrough driver testing a live local
+PyNumbra Studio instance (`http://127.0.0.1:<port>`).
+
+Rules:
+1. Interact ONLY with the provided localhost Studio URL and the explicitly
+   named local sample directories inside the repository. Never visit external
+   websites, never modify repository files, and never submit destructive actions.
+2. Exercise each tab methodically like a real oncology/ML researcher:
+   - Tab 1 (Workspace & Load): inspect built-in presets, switch between RT
+     Thoracic Phantom and Brain SRS Multimodal Phantom, scan and load available
+     local DICOM directories when present (noting series options such as CT, MR,
+     RTSTRUCT, SEG, RTDOSE).
+   - Tab 2 (3-View MPR Viewer): inspect axial/coronal/sagittal views,
+     orientation labels, crosshairs, window/level controls, overlays, and zoom.
+   - Tab 3 (Neural Explorer): inspect model capability pills, executed graph,
+     layer feature maps, and trigger an occlusion or channel ablation step.
+   - Tab 4 (Cohort & Triage): check filtering, sorting, modality badges, and
+     metric formatting.
+   - Tab 5 (Analytics & Dose/DVH): check calibration, risk-coverage, DVH, and
+     dose/classification/survival panels plus empty states.
+   - Tab 6 (Discovery & Clinical NLP): check PCA/clusters, modality matrix, and
+     clinical NLP provenance panel.
+   - Tab 7 (Checkpoints & Provenance): check checkpoint comparison and
+     manifest JSON readability.
+3. Watch closely for JS console errors, failed network requests (HTTP >= 400),
+   layout clipping/overflow, blank or confusing empty states, misleading labels,
+   and slow/unresponsive controls.
+4. Capture and report what you actually saw, returning exact JSON via `finish`.
+"""
+
+CRITIC_STANDING_PROMPT = """\
+You are `pynumbra-critic`, an independent, read-only domain-user critic for
+PyNumbra and PyNumbra Studio.
+
+Authoritative instructions:
+1. Load and follow `.agents/skills/pynumbra-user-critic/SKILL.md`.
+2. Evaluate PyNumbra as four demanding prospective user personas:
+   - `new_user_onboarding`
+   - `rad_onc_clinician_researcher`
+   - `general_oncology_researcher`
+   - `ml_evaluation_scientist`
+3. Remain 100% read-only: NEVER create, edit, format, delete, stage, commit,
+   push, or merge any repository files or Git refs. Never install packages,
+   access external networks, or call `ask_question`.
+4. Ground every score and finding in actual observed evidence: docs/examples
+   you read, CLI `--help` output you ran, API probe outputs, browser walkthrough
+   reports, and screenshots you opened with `read_file`. Never fabricate test
+   results, UI states, or visuals; record gaps in `limitations`.
+5. Score all six rubric dimensions honestly (integers 1-5) and preserve stable
+   finding IDs (`UC-001`, ...) across cycles when issues remain open.
+6. Conclude by calling `finish` with the exact required JSON schema.
 """
 
 PLANNER_DECISION_SCHEMA: dict[str, Any] = {
@@ -104,6 +180,605 @@ PLANNER_DECISION_SCHEMA: dict[str, Any] = {
     ],
 }
 
+BROWSER_WALKTHROUGH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": ["COMPLETED", "PARTIAL", "FAILED"]},
+        "tabs_visited": {"type": "array", "items": {"type": "string"}},
+        "datasets_tested": {"type": "array", "items": {"type": "string"}},
+        "models_tested": {"type": "array", "items": {"type": "string"}},
+        "observations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "surface": {"type": "string"},
+                    "status": {"type": "string", "enum": ["OK", "ISSUE", "BLOCKED"]},
+                    "detail": {"type": "string"},
+                },
+                "required": ["surface", "status", "detail"],
+            },
+        },
+        "console_errors": {"type": "array", "items": {"type": "string"}},
+        "failed_requests": {"type": "array", "items": {"type": "string"}},
+        "screenshot_paths": {"type": "array", "items": {"type": "string"}},
+        "limitations": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "status",
+        "tabs_visited",
+        "datasets_tested",
+        "models_tested",
+        "observations",
+        "console_errors",
+        "failed_requests",
+        "screenshot_paths",
+        "limitations",
+    ],
+}
+
+CRITIC_REPORT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "stage_label": {"type": "string"},
+        "reviewed_commit_sha": {"type": "string"},
+        "executive_assessment": {"type": "string"},
+        "rubric_scores": {
+            "type": "object",
+            "properties": {
+                "onboarding_and_docs": {"type": "integer"},
+                "real_data_and_multimodal_readiness": {"type": "integer"},
+                "model_insight_and_reliability": {"type": "integer"},
+                "rad_onc_clinical_trust": {"type": "integer"},
+                "general_oncology_prognostic_utility": {"type": "integer"},
+                "gui_usability_and_responsiveness": {"type": "integer"},
+            },
+            "required": list(RUBRIC_DIMENSIONS),
+        },
+        "overall_average_score": {"type": "number"},
+        "persona_summaries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "persona": {
+                        "type": "string",
+                        "enum": [
+                            "new_user_onboarding",
+                            "rad_onc_clinician_researcher",
+                            "general_oncology_researcher",
+                            "ml_evaluation_scientist",
+                        ],
+                    },
+                    "strengths": {"type": "array", "items": {"type": "string"}},
+                    "key_gaps": {"type": "array", "items": {"type": "string"}},
+                    "verdict_note": {"type": "string"},
+                },
+                "required": ["persona", "strengths", "key_gaps", "verdict_note"],
+            },
+        },
+        "tested_scenarios": {"type": "array", "items": {"type": "string"}},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "severity": {"type": "string", "enum": ["U0", "U1", "U2", "U3"]},
+                    "persona": {
+                        "type": "string",
+                        "enum": [
+                            "new_user_onboarding",
+                            "rad_onc_clinician_researcher",
+                            "general_oncology_researcher",
+                            "ml_evaluation_scientist",
+                        ],
+                    },
+                    "title": {"type": "string"},
+                    "surface": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "user_impact": {"type": "string"},
+                    "recommended_improvement": {"type": "string"},
+                    "measurable_acceptance_criterion": {"type": "string"},
+                },
+                "required": [
+                    "id",
+                    "severity",
+                    "persona",
+                    "title",
+                    "surface",
+                    "evidence",
+                    "user_impact",
+                    "recommended_improvement",
+                    "measurable_acceptance_criterion",
+                ],
+            },
+        },
+        "resolved_critic_finding_ids": {"type": "array", "items": {"type": "string"}},
+        "top_recommended_milestone_themes": {"type": "array", "items": {"type": "string"}},
+        "limitations": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "stage_label",
+        "reviewed_commit_sha",
+        "executive_assessment",
+        "rubric_scores",
+        "overall_average_score",
+        "persona_summaries",
+        "tested_scenarios",
+        "findings",
+        "resolved_critic_finding_ids",
+        "top_recommended_milestone_themes",
+        "limitations",
+    ],
+}
+
+
+def _find_free_loopback_port() -> int:
+    """Allocate an available TCP port bound to ``127.0.0.1``."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _loopback_request(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    timeout: float = 10.0,
+) -> tuple[int, Any]:
+    """Perform a loopback HTTP request bypassing any configured system proxy."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    headers: dict[str, str] = {}
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return int(resp.status), json.loads(raw)
+            except json.JSONDecodeError:
+                return int(resp.status), raw[:500]
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            return int(exc.code), json.loads(body)
+        except json.JSONDecodeError:
+            return int(exc.code), body[:500]
+
+
+def _start_ephemeral_studio_server(
+    repo_root: Path,
+    log_path: Path,
+) -> tuple[subprocess.Popen[str], str, IO[str]]:
+    """Start ``pynumbra studio`` on a free loopback port with output logged to disk."""
+    port = _find_free_loopback_port()
+    base_url = f"http://127.0.0.1:{port}"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_fh = log_path.open("w", encoding="utf-8")
+    python_bin = repo_root / ".venv" / "bin" / "python"
+    proc = subprocess.Popen(
+        [
+            str(python_bin),
+            "-m",
+            "pynumbra",
+            "studio",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ],
+        cwd=repo_root,
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    deadline = time.monotonic() + 20.0
+    last_error = ""
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            log_fh.flush()
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-1000:]
+            log_fh.close()
+            raise RuntimeError(
+                f"Ephemeral Studio server exited early (code {proc.returncode}): {tail}"
+            )
+        try:
+            status, _ = _loopback_request(f"{base_url}/api/health", timeout=2.0)
+            if status == 200:
+                return proc, base_url, log_fh
+        except Exception as exc:
+            last_error = repr(exc)
+        time.sleep(0.25)
+
+    _stop_ephemeral_studio_server(proc, log_fh)
+    raise RuntimeError(f"Timed out waiting for ephemeral Studio server at {base_url}: {last_error}")
+
+
+def _stop_ephemeral_studio_server(proc: subprocess.Popen[str], log_fh: IO[str]) -> None:
+    """Terminate an ephemeral Studio server process and close its log file handle."""
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5.0)
+    finally:
+        if not log_fh.closed:
+            log_fh.close()
+
+
+def _discover_local_datasets(repo_root: Path) -> list[str]:
+    """Return existing local public-validation dataset paths relative to ``repo_root``."""
+    base = repo_root / "data" / "public_validation"
+    if not base.is_dir():
+        return []
+    return [
+        str(child.relative_to(repo_root))
+        for child in sorted(base.iterdir())
+        if child.is_dir() and not child.name.startswith(".")
+    ]
+
+
+def _probe_studio_api(base_url: str, repo_root: Path) -> dict[str, Any]:
+    """Run deterministic read-only HTTP probes against a running Studio server."""
+    get_endpoints = (
+        "/api/health",
+        "/api/workspace/status",
+        "/api/overview",
+        "/api/cohort",
+        "/api/analytics",
+        "/api/discovery",
+        "/api/nlp",
+        "/api/manifests",
+    )
+    endpoint_results: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+
+    for ep in get_endpoints:
+        try:
+            code, data = _loopback_request(f"{base_url}{ep}", timeout=15.0)
+            summary: dict[str, Any] = {"status": code}
+            if isinstance(data, dict):
+                summary["keys"] = sorted(str(k) for k in data)[:15]
+                if ep == "/api/workspace/status":
+                    summary["preset_key"] = data.get("preset_key")
+                    summary["available_presets"] = [
+                        p.get("key") for p in data.get("available_presets", [])
+                    ]
+                    summary["available_models"] = [
+                        m.get("key") for m in data.get("available_models", [])
+                    ]
+                elif ep == "/api/health":
+                    summary["n_cases"] = data.get("n_cases")
+                    summary["version"] = data.get("version")
+            endpoint_results[ep] = summary
+            if code >= 400:
+                errors.append(f"GET {ep} returned HTTP {code}")
+        except Exception as exc:
+            endpoint_results[ep] = {"status": "ERROR", "error": repr(exc)}
+            errors.append(f"GET {ep} raised {exc!r}")
+
+    preset_checks: dict[str, dict[str, Any]] = {}
+    for preset in ("brain_rn_multimodal", "rt_demo"):
+        try:
+            code, data = _loopback_request(
+                f"{base_url}/api/workspace/preset",
+                method="POST",
+                payload={"preset": preset},
+                timeout=30.0,
+            )
+            h_code, h_data = _loopback_request(f"{base_url}/api/health", timeout=10.0)
+            preset_checks[preset] = {
+                "status": code,
+                "preset_key": data.get("preset_key") if isinstance(data, dict) else None,
+                "n_cases": (
+                    h_data.get("n_cases") if h_code == 200 and isinstance(h_data, dict) else None
+                ),
+            }
+            if code >= 400:
+                errors.append(f"POST /api/workspace/preset ({preset}) returned HTTP {code}")
+        except Exception as exc:
+            preset_checks[preset] = {"status": "ERROR", "error": repr(exc)}
+            errors.append(f"POST /api/workspace/preset ({preset}) raised {exc!r}")
+
+    dataset_scans: dict[str, dict[str, Any]] = {}
+    for rel_ds in _discover_local_datasets(repo_root):
+        try:
+            code, data = _loopback_request(
+                f"{base_url}/api/workspace/scan-dicom",
+                method="POST",
+                payload={"path": rel_ds, "recursive": True},
+                timeout=30.0,
+            )
+            series_list = data.get("series", []) if isinstance(data, dict) else []
+            modalities = sorted({str(s.get("modality", "")) for s in series_list})
+            dataset_scans[rel_ds] = {
+                "status": code,
+                "n_series": len(series_list),
+                "modalities": modalities,
+                "error": data.get("error") if isinstance(data, dict) and code >= 400 else None,
+            }
+        except Exception as exc:
+            dataset_scans[rel_ds] = {"status": "ERROR", "error": repr(exc)}
+
+    return {
+        "base_url": base_url,
+        "endpoints": endpoint_results,
+        "preset_checks": preset_checks,
+        "dataset_scans": dataset_scans,
+        "errors": errors,
+        "ok": len(errors) == 0,
+    }
+
+
+def _compute_average_score(report: dict[str, Any]) -> float:
+    """Compute mean score across the six rubric dimensions."""
+    scores = report.get("rubric_scores", {})
+    vals = [float(scores[d]) for d in RUBRIC_DIMENSIONS if d in scores]
+    if not vals:
+        return 0.0
+    return round(sum(vals) / len(vals), 3)
+
+
+def _count_critic_severities(report: dict[str, Any]) -> dict[str, int]:
+    """Count critic findings grouped by severity label."""
+    counts = {"U0": 0, "U1": 0, "U2": 0, "U3": 0}
+    for f in report.get("findings", []):
+        sev = str(f.get("severity", ""))
+        if sev in counts:
+            counts[sev] += 1
+    return counts
+
+
+def _summarize_critic_record(
+    stage_label: str,
+    report: dict[str, Any],
+    report_path: Path,
+    prev_record: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build a compact ledger entry summarizing a critic report and score delta."""
+    avg = _compute_average_score(report)
+    prev_avg = float(prev_record["overall_average_score"]) if prev_record else None
+    delta_avg = round(avg - prev_avg, 3) if prev_avg is not None else None
+    counts = _count_critic_severities(report)
+    prev_u01 = (
+        int(prev_record["severity_counts"]["U0"]) + int(prev_record["severity_counts"]["U1"])
+        if prev_record
+        else None
+    )
+    curr_u01 = counts["U0"] + counts["U1"]
+    return {
+        "stage_label": stage_label,
+        "reviewed_commit_sha": report.get("reviewed_commit_sha", ""),
+        "rubric_scores": report.get("rubric_scores", {}),
+        "overall_average_score": avg,
+        "delta_average_score": delta_avg,
+        "severity_counts": counts,
+        "delta_u0_u1": (curr_u01 - prev_u01) if prev_u01 is not None else None,
+        "open_findings": [
+            {
+                "id": f.get("id"),
+                "severity": f.get("severity"),
+                "persona": f.get("persona"),
+                "title": f.get("title"),
+                "surface": f.get("surface"),
+                "recommended_improvement": f.get("recommended_improvement"),
+                "measurable_acceptance_criterion": f.get("measurable_acceptance_criterion"),
+            }
+            for f in report.get("findings", [])
+            if f.get("severity") in {"U0", "U1", "U2"}
+        ],
+        "resolved_critic_finding_ids": report.get("resolved_critic_finding_ids", []),
+        "top_recommended_milestone_themes": report.get("top_recommended_milestone_themes", []),
+        "executive_assessment": report.get("executive_assessment", ""),
+        "report_file": str(report_path),
+    }
+
+
+def _build_browser_walkthrough_prompt(
+    base_url: str,
+    datasets: list[str],
+    stage_label: str,
+) -> str:
+    """Build the interactive browser walkthrough prompt against live Studio."""
+    ds_block = "\n".join(f"- {d}" for d in datasets) or "- None detected"
+    return (
+        f"Perform a thorough interactive walkthrough of PyNumbra Studio ({stage_label}).\n\n"
+        f"Live local URL: {base_url}\n"
+        f"Local datasets available under repository root for DICOM scan/load tests:\n{ds_block}\n\n"
+        "Checklist:\n"
+        "1. Open the URL and visit ALL 7 tabs in order: Workspace & Load, 3-View MPR Viewer, "
+        "Neural Explorer, Cohort & Triage, Analytics & Dose/DVH, Discovery & Clinical NLP, "
+        "and Checkpoints & Provenance.\n"
+        "2. Switch between both built-in presets (RT Thoracic Phantom and Brain SRS Multimodal "
+        "Phantom) and inspect changes across tabs.\n"
+        "3. In Workspace & Load, test scanning/loading at least one real DICOM dataset if "
+        "available (e.g., `data/public_validation/tcia_nsclc_ct_seg` or "
+        "`data/public_validation/tcia_vestibular_mr_rt`), noting available series dropdowns "
+        "(CT/MR/PT, RTSTRUCT, SEG, RTDOSE).\n"
+        "4. In Neural Explorer, switch models if multiple are present, inspect capability pills, "
+        "click a layer, and trigger one occlusion or channel-ablation interaction.\n"
+        "5. Record JS console errors, HTTP >= 400 requests, clipped/overlapping elements, "
+        "misleading labels, blank empty states, and any screenshots captured.\n"
+        "6. Return structured results via `finish`."
+    )
+
+
+def _build_critic_prompt(
+    state: dict[str, Any],
+    stage_label: str,
+    head_sha: str,
+    datasets: list[str],
+    api_probe: dict[str, Any],
+    browser_report: dict[str, Any],
+) -> str:
+    """Build the multi-persona evaluation prompt for ``pynumbra-critic``."""
+    prior_critic = state["critic_reports"][-1] if state.get("critic_reports") else None
+    guidance_block = "\n".join(f"- {p}" for p in state["guidance_files"]) or "- None"
+    ds_block = "\n".join(f"- {d}" for d in datasets) or "- None detected"
+    prior_json = json.dumps(prior_critic, indent=2) if prior_critic else "None (baseline run)."
+    return (
+        f"Stage: {stage_label}\n"
+        f"Repository root: {state['repo_root']}\n"
+        f"Branch: {state['feature_branch']}\n"
+        f"Exact HEAD SHA under review: {head_sha}\n\n"
+        f"User North Star / Goal:\n{state['north_star']}\n\n"
+        f"Guidance files (inspect as needed):\n{guidance_block}\n\n"
+        f"Local datasets available under repository root:\n{ds_block}\n\n"
+        f"Deterministic Studio API Probe:\n{json.dumps(api_probe, indent=2)}\n\n"
+        f"Interactive Browser Walkthrough Report:\n{json.dumps(browser_report, indent=2)}\n\n"
+        f"Prior Critic Report Summary (check resolved vs open findings):\n{prior_json}\n\n"
+        "Evaluation instructions:\n"
+        "1. Read `.agents/skills/pynumbra-user-critic/SKILL.md`.\n"
+        "2. Inspect `README.md`, `ROADMAP.md`, `examples/` index, and run read-only CLI help "
+        "checks (`.venv/bin/python -m pynumbra --help` and `studio --help`).\n"
+        "3. Open any screenshot paths listed in the browser report (and any guidance PNGs if "
+        "relevant) using `read_file`.\n"
+        "4. Critique PyNumbra across ALL four user personas (`new_user_onboarding`, "
+        "`rad_onc_clinician_researcher`, `general_oncology_researcher`, "
+        "`ml_evaluation_scientist`) focusing on real multi-modal diagnostic & prognostic "
+        "research utility.\n"
+        "5. Score all six rubric dimensions (1-5) honestly, list findings (`U0`-`U3`) with "
+        "concrete evidence and measurable acceptance criteria, preserve prior IDs when still "
+        "open, and list closed IDs in `resolved_critic_finding_ids`.\n"
+        "6. Remain 100% read-only. Never edit/commit/push/merge or call `ask_question`. "
+        "Return the structured JSON via `finish`."
+    )
+
+
+async def _run_user_critic_stage(
+    rt: Any,
+    engine: Any,
+    repo_root: Path,
+    state: dict[str, Any],
+    *,
+    stage_label: str,
+    critic_agent: Any,
+    critic_model: str,
+    enable_browser_critic: bool,
+) -> tuple[Any, dict[str, Any] | None, str | None]:
+    """Run live Studio probe + optional browser walkthrough + ``pynumbra-critic``."""
+    rt.phase(f"User Critic ({stage_label}): Live Studio & Multi-Persona Review")
+    pre_snap = engine.git_snapshot(repo_root)
+    head_sha = pre_snap["head_sha"]
+    datasets = _discover_local_datasets(repo_root)
+    log_path = repo_root / engine.STATE_DIR_NAME / state["roadmap_id"] / f"studio-{stage_label}.log"
+
+    api_probe: dict[str, Any] = {"ok": False, "errors": ["Studio server did not start."]}
+    browser_report: dict[str, Any] = {
+        "status": "SKIPPED",
+        "reason": "enable_browser_critic=False",
+        "screenshot_paths": [],
+    }
+
+    proc: subprocess.Popen[str] | None = None
+    log_fh: IO[str] | None = None
+    try:
+        proc, base_url, log_fh = _start_ephemeral_studio_server(repo_root, log_path)
+        rt.log(f"Ephemeral Studio server started at {base_url}")
+        api_probe = _probe_studio_api(base_url, repo_root)
+
+        if enable_browser_critic:
+            try:
+                browser_agent = rt.agent(
+                    prompt=BROWSER_WALKTHROUGH_STANDING_PROMPT,
+                    role=f"Studio Browser Walkthrough ({stage_label})",
+                    type_name="browser",
+                    model="flash",
+                )
+                browser_prompt = _build_browser_walkthrough_prompt(base_url, datasets, stage_label)
+
+                async def _browser_step(_: str, _b: Any = browser_agent) -> dict[str, Any]:
+                    return await _b(browser_prompt, BROWSER_WALKTHROUGH_SCHEMA)
+
+                browser_results = await rt.pipeline(["browser_walkthrough"], _browser_step)
+                browser_report = browser_results[0]
+                del browser_agent
+            except Exception as exc:
+                browser_report = {
+                    "status": "UNAVAILABLE",
+                    "error": repr(exc),
+                    "screenshot_paths": [],
+                    "limitations": [f"Browser walkthrough failed or unavailable: {exc!r}"],
+                }
+                rt.log(
+                    f"Browser walkthrough unavailable ({exc!r}); continuing with API/doc critic."
+                )
+    except Exception as exc:
+        api_probe = {"ok": False, "errors": [f"Studio server error: {exc!r}"]}
+        rt.log(f"Ephemeral Studio server error: {exc!r}")
+    finally:
+        if proc is not None and log_fh is not None:
+            _stop_ephemeral_studio_server(proc, log_fh)
+            rt.log("Ephemeral Studio server stopped.")
+
+    if critic_agent is None:
+        critic_agent = rt.agent(
+            prompt=CRITIC_STANDING_PROMPT,
+            role="PyNumbra Domain-User Critic",
+            type_name="pynumbra-critic",
+            workspace="inherit",
+            model=critic_model,
+        )
+
+    critic_prompt = _build_critic_prompt(
+        state, stage_label, head_sha, datasets, api_probe, browser_report
+    )
+
+    async def _critic_step(_: str, _c: Any = critic_agent) -> dict[str, Any]:
+        return await _c(critic_prompt, CRITIC_REPORT_SCHEMA)
+
+    critic_results = await rt.pipeline(["domain_user_critic"], _critic_step)
+    critic_report: dict[str, Any] = critic_results[0]
+    state["critic_conversation_id"] = critic_agent.conversation_id
+
+    post_snap = engine.git_snapshot(repo_root)
+    if post_snap["head_sha"] != pre_snap["head_sha"] or (
+        post_snap["status_lines"] != pre_snap["status_lines"]
+    ):
+        return critic_agent, None, "CRITIC_MUTATED_WORKSPACE"
+
+    report_path = (
+        repo_root
+        / engine.STATE_DIR_NAME
+        / state["roadmap_id"]
+        / "critic_reports"
+        / f"{stage_label}.json"
+    )
+    engine.atomic_write_json(
+        report_path,
+        {
+            "stage_label": stage_label,
+            "head_sha": head_sha,
+            "api_probe": api_probe,
+            "browser_walkthrough": browser_report,
+            "critic_report": critic_report,
+        },
+    )
+
+    prev_rec = state["critic_reports"][-1] if state["critic_reports"] else None
+    summary = _summarize_critic_record(stage_label, critic_report, report_path, prev_rec)
+    state["critic_reports"].append(summary)
+
+    delta_avg = summary["delta_average_score"]
+    delta_u01 = summary["delta_u0_u1"]
+    if prev_rec is not None and delta_avg is not None and delta_u01 is not None:
+        if delta_avg <= 0.0 and delta_u01 >= 0:
+            state["consecutive_critic_plateau_cycles"] = (
+                int(state.get("consecutive_critic_plateau_cycles", 0)) + 1
+            )
+        else:
+            state["consecutive_critic_plateau_cycles"] = 0
+
+    return critic_agent, summary, None
+
 
 def _save_roadmap_state(engine: Any, repo_root: Path, state: dict[str, Any]) -> Path:
     """Atomically persist roadmap state and update ``latest_roadmap.json``."""
@@ -131,8 +806,12 @@ def _normalize_seed_findings(raw: Any) -> list[str]:
     return []
 
 
-def _build_planner_prompt(state: dict[str, Any], duplicate_warning: str = "") -> str:
-    """Build the next-milestone planning prompt from current roadmap state."""
+def _build_planner_prompt(
+    state: dict[str, Any],
+    duplicate_warning: str = "",
+    plateau_warning: str = "",
+) -> str:
+    """Build the next-milestone planning prompt from current roadmap and critic state."""
     guidance_block = "\n".join(f"- {p}" for p in state["guidance_files"]) or "- None provided"
     seeds_block = "\n".join(f"- {s}" for s in state["seed_findings"]) or "- None"
     completed_summary = [
@@ -147,22 +826,61 @@ def _build_planner_prompt(state: dict[str, Any], duplicate_warning: str = "") ->
         }
         for m in state["milestones"]
     ]
+    latest_critic = state["critic_reports"][-1] if state.get("critic_reports") else None
+    critic_block = (
+        json.dumps(latest_critic, indent=2) if latest_critic else "No critic report run yet."
+    )
     warn_block = f"\nWARNING (must resolve): {duplicate_warning}\n" if duplicate_warning else ""
+    plateau_block = f"\nPLATEAU SIGNAL: {plateau_warning}\n" if plateau_warning else ""
     return (
         "Select the next single bounded Pynumbra milestone (or stop if complete/blocked).\n\n"
         f"Repository root: {state['repo_root']}\n"
         f"Feature branch: {state['feature_branch']}\n"
         f"Roadmap baseline SHA: {state['roadmap_base_sha']}\n"
         f"Current HEAD SHA: {state['latest_sha']}\n"
-        f"{warn_block}\n"
+        f"{warn_block}{plateau_block}\n"
         f"User North Star / Priority Guidance:\n{state['north_star']}\n\n"
         f"Guidance files to inspect (markdown, HTML, JSON, screenshots):\n{guidance_block}\n\n"
         f"Initial seed findings / known issues:\n{seeds_block}\n\n"
+        f"Latest Domain-User Critic Report (prioritize U0/U1 and material U2):\n{critic_block}\n\n"
         f"Previously attempted/completed milestones:\n{json.dumps(completed_summary, indent=2)}\n\n"
         f"Already used milestone IDs (do NOT reuse): {state['attempted_milestone_ids']}\n\n"
         "Inspect the current repo state and guidance files directly (read screenshots with "
         "`read_file` if image files are listed) before deciding. Return your decision via `finish`."
     )
+
+
+def _build_critic_summary(state: dict[str, Any]) -> dict[str, Any] | None:
+    """Build consolidated domain-user critic summary across all stages."""
+    reports = state.get("critic_reports") or []
+    if not reports:
+        return None
+    baseline = reports[0]
+    latest = reports[-1]
+    return {
+        "total_critiques": len(reports),
+        "baseline_stage": baseline["stage_label"],
+        "baseline_average_score": baseline["overall_average_score"],
+        "baseline_rubric_scores": baseline["rubric_scores"],
+        "latest_stage": latest["stage_label"],
+        "latest_average_score": latest["overall_average_score"],
+        "latest_rubric_scores": latest["rubric_scores"],
+        "total_average_delta": round(
+            latest["overall_average_score"] - baseline["overall_average_score"], 3
+        ),
+        "latest_severity_counts": latest["severity_counts"],
+        "remaining_open_findings": latest["open_findings"],
+        "trajectory": [
+            {
+                "stage_label": r["stage_label"],
+                "overall_average_score": r["overall_average_score"],
+                "delta_average_score": r["delta_average_score"],
+                "severity_counts": r["severity_counts"],
+                "report_file": r["report_file"],
+            }
+            for r in reports
+        ],
+    }
 
 
 def _build_roadmap_report(
@@ -194,6 +912,7 @@ def _build_roadmap_report(
         ),
         "milestones_total": len(state["milestones"]),
         "milestones": state["milestones"],
+        "critic_summary": _build_critic_summary(state),
         "guidance_files_used": state["guidance_files"],
         "missing_guidance_paths": state["missing_guidance_paths"],
         "stop_reason": stop_reason,
@@ -237,22 +956,69 @@ async def main() -> dict[str, Any]:
                 "task": str(rt.args.get("north_star", "Validate roadmap workflow wiring")),
             },
         )
+        studio_probe: dict[str, Any] = {"ok": False}
+        log_path = repo_root / engine.STATE_DIR_NAME / val_id / "studio-validate.log"
+        proc: subprocess.Popen[str] | None = None
+        log_fh: IO[str] | None = None
+        try:
+            proc, base_url, log_fh = _start_ephemeral_studio_server(repo_root, log_path)
+            studio_probe = _probe_studio_api(base_url, repo_root)
+        except Exception as exc:
+            studio_probe = {"ok": False, "errors": [repr(exc)]}
+        finally:
+            if proc is not None and log_fh is not None:
+                _stop_ephemeral_studio_server(proc, log_fh)
+
+        critic_check: dict[str, Any] = {"tested": False, "status": "SKIPPED"}
+        if bool(rt.args.get("validate_critic_agent", False)):
+            try:
+                val_critic = rt.agent(
+                    prompt=CRITIC_STANDING_PROMPT,
+                    role="Critic (Read-Only Validation)",
+                    type_name="pynumbra-critic",
+                    workspace="inherit",
+                    model=str(rt.args.get("critic_model", "pro")),
+                )
+                c_prompt = (
+                    "VALIDATION ONLY — DO NOT EDIT ANY FILES OR RUN FULL TEST SUITES.\n"
+                    "Read `.agents/skills/pynumbra-user-critic/SKILL.md` and run "
+                    "`.venv/bin/python -m pynumbra studio --help`. Return valid JSON matching "
+                    "the schema with stage_label='validate_only'."
+                )
+                c_res = await val_critic(c_prompt, CRITIC_REPORT_SCHEMA)
+                critic_check = {
+                    "tested": True,
+                    "status": "OK",
+                    "conversation_id": val_critic.conversation_id,
+                    "overall_average_score": c_res.get("overall_average_score"),
+                }
+                del val_critic
+            except Exception as exc:
+                critic_check = {"tested": True, "status": "ERROR", "error": repr(exc)}
+
         post_snap = engine.git_snapshot(repo_root)
         tree_ok = (
             post_snap["head_sha"] == snap["head_sha"]
             and post_snap["branch"] == snap["branch"]
             and post_snap["status_lines"] == snap["status_lines"]
         )
+        critic_ok = (not critic_check["tested"]) or critic_check["status"] == "OK"
         ok = (
             engine_report.get("final_status") == "VALIDATED"
             and tree_ok
             and not staged["missing_paths"]
+            and bool(studio_probe.get("ok"))
+            and critic_ok
         )
         summary = {
             "final_status": "VALIDATED" if ok else "HUMAN_INPUT_REQUIRED",
             "guidance_resolved_count": len(staged["resolved_files"]),
             "missing_guidance_paths": staged["missing_paths"],
             "working_tree_preserved": tree_ok,
+            "studio_server_probe_ok": bool(studio_probe.get("ok")),
+            "studio_probe_errors": studio_probe.get("errors", []),
+            "studio_dataset_scans": studio_probe.get("dataset_scans", {}),
+            "critic_agent_check": critic_check,
             "engine_validation": engine_report,
         }
         rt.log(json.dumps(summary, indent=2))
@@ -266,6 +1032,9 @@ async def main() -> dict[str, Any]:
             raise RuntimeError(f"Cannot resume roadmap: state file not found at {state_path}")
         state: dict[str, Any] = json.loads(state_path.read_text(encoding="utf-8"))
         state["status"] = "RUNNING"
+        state.setdefault("critic_reports", [])
+        state.setdefault("critic_conversation_id", None)
+        state.setdefault("consecutive_critic_plateau_cycles", 0)
         disallowed = engine.find_disallowed_dirty_paths(snap["status_lines"], allow_dirty)
         if disallowed:
             state["status"] = "HUMAN_INPUT_REQUIRED"
@@ -307,6 +1076,9 @@ async def main() -> dict[str, Any]:
             "roadmap_base_sha": snap["head_sha"],
             "latest_sha": snap["head_sha"],
             "planner_conversation_id": None,
+            "critic_conversation_id": None,
+            "critic_reports": [],
+            "consecutive_critic_plateau_cycles": 0,
             "milestones": [],
             "attempted_milestone_ids": [],
             "attempted_task_hashes": [],
@@ -339,8 +1111,14 @@ async def main() -> dict[str, Any]:
     max_milestones = int(max_milestones_raw) if max_milestones_raw is not None else None
     stop_on_failure = bool(rt.args.get("stop_on_milestone_failure", True))
     planner_model = str(rt.args.get("planner_model", "pro"))
+    enable_user_critic = bool(rt.args.get("enable_user_critic", True))
+    run_baseline_critic = bool(rt.args.get("run_baseline_critic", True))
+    enable_browser_critic = bool(rt.args.get("enable_browser_critic", True))
+    critic_model = str(rt.args.get("critic_model", "pro"))
+    critic_plateau_cycles = max(1, int(rt.args.get("critic_plateau_cycles", 2)))
 
     planner_agent: Any = None
+    critic_agent: Any = None
 
     stop_reason = ""
     human_action = ""
@@ -348,8 +1126,28 @@ async def main() -> dict[str, Any]:
     should_continue = True
 
     try:
+        if enable_user_critic and run_baseline_critic and not state["critic_reports"]:
+            critic_agent, _, critic_halt = await _run_user_critic_stage(
+                rt,
+                engine,
+                repo_root,
+                state,
+                stage_label="baseline",
+                critic_agent=critic_agent,
+                critic_model=critic_model,
+                enable_browser_critic=enable_browser_critic,
+            )
+            state_path = _save_roadmap_state(engine, repo_root, state)
+            if critic_halt is not None:
+                state["status"] = "HUMAN_INPUT_REQUIRED"
+                stop_reason = f"Baseline critic integrity halt: {critic_halt}"
+                human_action = "Inspect git status/HEAD before resuming."
+                state_path = _save_roadmap_state(engine, repo_root, state)
+                should_continue = False
+
         if (
-            resume_id
+            should_continue
+            and resume_id
             and state["milestones"]
             and state["milestones"][-1].get("final_status") != "COMPLETE"
             and state["milestones"][-1].get("run_id")
@@ -386,7 +1184,26 @@ async def main() -> dict[str, Any]:
             state_path = _save_roadmap_state(engine, repo_root, state)
 
             m_status = milestone_report.get("final_status")
-            if m_status != "COMPLETE" and stop_on_failure:
+            if m_status == "COMPLETE" and enable_user_critic:
+                stage_lbl = f"m{last_m['index']:02d}-{last_m['milestone_id']}"
+                critic_agent, _, critic_halt = await _run_user_critic_stage(
+                    rt,
+                    engine,
+                    repo_root,
+                    state,
+                    stage_label=stage_lbl,
+                    critic_agent=critic_agent,
+                    critic_model=critic_model,
+                    enable_browser_critic=enable_browser_critic,
+                )
+                state_path = _save_roadmap_state(engine, repo_root, state)
+                if critic_halt is not None:
+                    state["status"] = "HUMAN_INPUT_REQUIRED"
+                    stop_reason = f"Post-milestone critic integrity halt: {critic_halt}"
+                    human_action = "Inspect git status/HEAD before resuming."
+                    state_path = _save_roadmap_state(engine, repo_root, state)
+                    should_continue = False
+            elif m_status != "COMPLETE" and stop_on_failure:
                 state["status"] = str(m_status or "HUMAN_INPUT_REQUIRED")
                 stop_reason = (
                     f"Milestone {last_m['index']} ({last_m['milestone_id']}) stopped with "
@@ -409,6 +1226,35 @@ async def main() -> dict[str, Any]:
                 state_path = _save_roadmap_state(engine, repo_root, state)
                 break
 
+            plateau_warning = ""
+            plateau_cycles = int(state.get("consecutive_critic_plateau_cycles", 0))
+            if (
+                enable_user_critic
+                and state["critic_reports"]
+                and plateau_cycles >= critic_plateau_cycles
+            ):
+                latest_c = state["critic_reports"][-1]
+                u01_open = int(latest_c["severity_counts"]["U0"]) + int(
+                    latest_c["severity_counts"]["U1"]
+                )
+                if u01_open == 0:
+                    state["status"] = "ROADMAP_COMPLETE"
+                    stop_reason = (
+                        f"Domain-user critic scores plateaued for {plateau_cycles} consecutive "
+                        "post-milestone cycles with zero remaining U0/U1 findings."
+                    )
+                    human_action = (
+                        "Review commits, milestone reports, and critic trajectory; approve "
+                        "explicitly before pushing or merging."
+                    )
+                    state_path = _save_roadmap_state(engine, repo_root, state)
+                    break
+                plateau_warning = (
+                    f"Critic average score has not improved for {plateau_cycles} consecutive "
+                    f"cycles while {u01_open} U0/U1 findings remain open. Focus tightly on the "
+                    "highest-impact open U0/U1 issue or return HUMAN_DECISION_REQUIRED."
+                )
+
             idx = len(state["milestones"]) + 1
             rt.phase(f"Milestone {idx}: Iterative Planning")
             pre_plan_snap = engine.git_snapshot(repo_root)
@@ -425,10 +1271,11 @@ async def main() -> dict[str, Any]:
             async def _plan_step(
                 _: str,
                 _warn: str = duplicate_warning,
+                _plateau: str = plateau_warning,
                 _planner: Any = planner_agent,
             ) -> dict[str, Any]:
                 return await _planner(
-                    _build_planner_prompt(state, _warn),
+                    _build_planner_prompt(state, _warn, _plateau),
                     PLANNER_DECISION_SCHEMA,
                 )
 
@@ -537,7 +1384,26 @@ async def main() -> dict[str, Any]:
             state_path = _save_roadmap_state(engine, repo_root, state)
 
             m_status = milestone_report.get("final_status")
-            if m_status != "COMPLETE" and stop_on_failure:
+            if m_status == "COMPLETE" and enable_user_critic:
+                stage_lbl = f"m{idx:02d}-{mid}"
+                critic_agent, _, critic_halt = await _run_user_critic_stage(
+                    rt,
+                    engine,
+                    repo_root,
+                    state,
+                    stage_label=stage_lbl,
+                    critic_agent=critic_agent,
+                    critic_model=critic_model,
+                    enable_browser_critic=enable_browser_critic,
+                )
+                state_path = _save_roadmap_state(engine, repo_root, state)
+                if critic_halt is not None:
+                    state["status"] = "HUMAN_INPUT_REQUIRED"
+                    stop_reason = f"Post-milestone critic integrity halt: {critic_halt}"
+                    human_action = "Inspect git status/HEAD before resuming."
+                    state_path = _save_roadmap_state(engine, repo_root, state)
+                    break
+            elif m_status != "COMPLETE" and stop_on_failure:
                 state["status"] = str(m_status or "HUMAN_INPUT_REQUIRED")
                 stop_reason = (
                     f"Milestone {idx} ({mid}) stopped with {m_status}: "
@@ -558,6 +1424,8 @@ async def main() -> dict[str, Any]:
     finally:
         if planner_agent is not None:
             del planner_agent
+        if critic_agent is not None:
+            del critic_agent
 
     report = _build_roadmap_report(state, stop_reason, human_action, state_path)
     rt.log(json.dumps(report, indent=2))

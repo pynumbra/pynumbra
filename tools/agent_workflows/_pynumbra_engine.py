@@ -528,6 +528,8 @@ def inspect_agent_configuration(repo_root: Path) -> dict[str, bool]:
             / "pynumbra-assessment-profile.md"
         ),
         "developer_skill": repo_root / ".agents" / "skills" / "pynumbra-development" / "SKILL.md",
+        "critic_agent": repo_root / ".agents" / "agents" / "pynumbra-critic.md",
+        "critic_skill": repo_root / ".agents" / "skills" / "pynumbra-user-critic" / "SKILL.md",
     }
     return {name: path.exists() for name, path in required_paths.items()}
 
