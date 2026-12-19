@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +32,11 @@ MAX_REGRESSION_CYCLES = 2
 MAX_DISAGREEMENT_CYCLES = 2
 
 _SAFE_GUIDANCE_EXTS = frozenset({".md", ".txt", ".html", ".json", ".png", ".jpg", ".jpeg", ".webp"})
+BROWSER_ONLY_ID_RE = re.compile(r"\b(?:UI|UR)-\d{3}\b")
+_BROWSER_TEXT_RE = re.compile(
+    r"browser|screenshot|viewport|\bDOM\b|headless|playwright|selenium|chrom",
+    re.I,
+)
 
 DEVELOPER_STANDING_PROMPT = """\
 You are `pynumbra-developer`, the primary implementation owner for Pynumbra.
@@ -123,6 +130,7 @@ DEVELOPER_HANDOFF_SCHEMA: dict[str, Any] = {
         "known_limitations": {"type": "array", "items": {"type": "string"}},
         "decisions_needed": {"type": "array", "items": {"type": "string"}},
         "blocker_reason": {"type": "string"},
+        "browser_only_pending_criteria": {"type": "array", "items": {"type": "string"}},
     },
     "required": [
         "status",
@@ -136,6 +144,7 @@ DEVELOPER_HANDOFF_SCHEMA: dict[str, Any] = {
         "known_limitations",
         "decisions_needed",
         "blocker_reason",
+        "browser_only_pending_criteria",
     ],
 }
 
@@ -337,6 +346,186 @@ def slugify(text: str, max_len: int = 36) -> str:
     if not slug:
         slug = "task"
     return slug[:max_len].strip("-") or "task"
+
+
+def discover_chrome_executable(
+    *,
+    env: Mapping[str, str] | None = None,
+    platform: str | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    is_file: Callable[[str], bool] = os.path.isfile,
+) -> str | None:
+    """Locate a local Chrome or Chromium executable for optional CDP verification.
+
+    Parameters
+    ----------
+    env : Mapping[str, str] | None, optional
+        Environment variable mapping to inspect. Defaults to ``os.environ``.
+    platform : str | None, optional
+        Platform identifier (e.g., ``"darwin"``, ``"linux"``). Defaults to
+        ``sys.platform``.
+    which : Callable[[str], str | None], optional
+        Executable lookup helper matching :func:`shutil.which`.
+    is_file : Callable[[str], bool], optional
+        File existence predicate matching :func:`os.path.isfile`.
+
+    Returns
+    -------
+    str | None
+        Absolute or resolved path to the first discovered browser executable,
+        or ``None`` if no matching executable is present.
+    """
+    env_map = os.environ if env is None else env
+    plat = sys.platform if platform is None else platform
+
+    for var in ("PYNUMBRA_CHROME_PATH", "CHROME_PATH", "CHROME_BIN"):
+        candidate = str(env_map.get(var, "")).strip()
+        if candidate and is_file(candidate):
+            return candidate
+
+    for name in (
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "chrome",
+    ):
+        found = which(name)
+        if found:
+            return found
+
+    if plat == "darwin":
+        mac_candidates = (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            os.path.expanduser("~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+        )
+        for path in mac_candidates:
+            if is_file(path):
+                return path
+
+    return None
+
+
+def strip_milestone_prefixes(label: str) -> str:
+    """Strip repeated leading ``mNN-`` and trailing ``(-critic)?-fix`` tokens."""
+    original = label.strip()
+    cleaned = original
+    while True:
+        updated = re.sub(r"^m\d+-", "", cleaned)
+        updated = re.sub(r"(?:-critic)?-fix$", "", updated)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = cleaned.strip("-")
+    return cleaned or original
+
+
+def remediation_milestone_id(stage_label: str, max_len: int = 32) -> str:
+    """Build a non-nested slug for a critic remediation milestone."""
+    return slugify(f"{strip_milestone_prefixes(stage_label)}-fix", max_len)
+
+
+def stage_label_for(idx: int, milestone_id: str) -> str:
+    """Build a single-prefix ``mNN-<base>`` critic stage label."""
+    return f"m{idx:02d}-{strip_milestone_prefixes(milestone_id)}"
+
+
+def is_critic_remediation_milestone(milestone: Mapping[str, Any]) -> bool:
+    """Return True if a milestone record represents a post-critic remediation pass."""
+    if milestone.get("kind") == "critic_remediation":
+        return True
+    title = str(milestone.get("title", ""))
+    return title.startswith("Remediate ") and "critic findings" in title
+
+
+def trailing_remediation_chain_depth(milestones: list[dict[str, Any]]) -> int:
+    """Count consecutive critic-remediation milestones at the end of ``milestones``."""
+    depth = 0
+    for item in reversed(milestones):
+        if is_critic_remediation_milestone(item):
+            depth += 1
+        else:
+            break
+    return depth
+
+
+def extract_browser_only_ids(text: str) -> list[str]:
+    """Return sorted unique ``UI-NNN`` and ``UR-NNN`` identifiers mentioned in ``text``."""
+    return sorted(set(BROWSER_ONLY_ID_RE.findall(text)))
+
+
+def is_browser_only_criterion(item: Mapping[str, Any]) -> bool:
+    """Return True if an acceptance criterion entry is Unverified and browser-only."""
+    return item.get("status") == "Unverified" and bool(
+        BROWSER_ONLY_ID_RE.search(str(item.get("criterion", "")))
+    )
+
+
+def is_browser_only_risk(risk: Mapping[str, Any]) -> bool:
+    """Return True if an auditor unverified risk concerns live-browser verification."""
+    combined = " ".join(
+        str(risk.get(key, "")) for key in ("title", "concern", "verification_needed")
+    )
+    return bool(_BROWSER_TEXT_RE.search(combined))
+
+
+def is_browser_only_developer_block(
+    dev_handoff: Mapping[str, Any],
+    last_triage: Mapping[str, Any] | None,
+) -> bool:
+    """Return True when a developer ``BLOCKED`` handoff reflects only browser-only checks."""
+    if dev_handoff.get("status") != "BLOCKED":
+        return False
+    if last_triage is not None and last_triage.get("actionable_defects"):
+        return False
+    pending = dev_handoff.get("browser_only_pending_criteria")
+    if isinstance(pending, list) and len(pending) > 0:
+        return True
+    reason = str(dev_handoff.get("blocker_reason", ""))
+    return "triaged_actionable_defects=[]" in reason and bool(_BROWSER_TEXT_RE.search(reason))
+
+
+def is_browser_pending_milestone(milestone: Mapping[str, Any]) -> bool:
+    """Return True when a milestone awaits handoff to the browser-enabled critic stage."""
+    status = milestone.get("final_status")
+    if status == "BROWSER_VERIFICATION_PENDING":
+        return True
+    if status != "RESOURCE_OR_PLATFORM_LIMIT":
+        return False
+    if milestone.get("open_findings"):
+        return False
+    stop_reason = str(milestone.get("stop_reason", ""))
+    return (
+        "Developer blocked" in stop_reason
+        and "triaged_actionable_defects=[]" in stop_reason
+        and bool(_BROWSER_TEXT_RE.search(stop_reason))
+    )
+
+
+def _browser_guidance_block(state: Mapping[str, Any], role: str) -> str:
+    """Return shared Chrome discovery and browser-critic ownership guidance for prompts."""
+    chrome = state.get("chrome_executable") or "not found — set PYNUMBRA_CHROME_PATH"
+    lines = [
+        f"Headless Chrome for optional CDP/DOM checks: {chrome}. "
+        "Do not rely on `which google-chrome`; on macOS Chrome is an app bundle."
+    ]
+    if bool(state.get("browser_critic_follows")):
+        if role == "developer":
+            lines.append(
+                "Live-browser screenshot/visual and end-to-end DOM-flow verification of "
+                "UI-*/UR-* items is owned by the downstream browser-enabled critic stage. "
+                "Never return status='BLOCKED' solely for that; list those IDs in "
+                "`browser_only_pending_criteria` and return COMMITTED or INVESTIGATED_NO_CHANGES."
+            )
+        elif role == "auditor":
+            lines.append(
+                "Mark such criteria 'Unverified' with notes 'deferred to browser critic'; "
+                "never use PLATFORM_BLOCKED, REQUEST CHANGES, or EVIDENCE_GATHERING solely "
+                "for them."
+            )
+    return "\n".join(lines)
 
 
 def run_git(
@@ -575,7 +764,8 @@ def _build_initial_dev_prompt(state: dict[str, Any]) -> str:
         "changes locally on the feature branch and leave the working tree clean (except any "
         "explicitly excluded baseline dirty files). NEVER push, merge, tag, release, or call "
         "`ask_question`.\n"
-        "6. Return the exact structured handoff via `finish`."
+        "6. Return the exact structured handoff via `finish`.\n\n"
+        f"{_browser_guidance_block(state, 'developer')}"
     )
 
 
@@ -628,7 +818,8 @@ def _build_remediation_dev_prompt(
         f"Triaged actionable defects:\n{defects_json}\n\n"
         f"Unmet or partial acceptance criteria:\n{unmet_json}\n\n"
         f"Unverified risks to investigate:\n{risks_json}\n\n"
-        "NEVER push, merge, or call `ask_question`. Return the structured handoff via `finish`."
+        "NEVER push, merge, or call `ask_question`. Return the structured handoff via `finish`.\n\n"
+        f"{_browser_guidance_block(state, 'developer')}"
     )
 
 
@@ -677,7 +868,8 @@ def _build_auditor_prompt(
         "criteria, or Pynumbra correctness/safety invariants on touched code.\n"
         "6. Remain 100% read-only: NEVER modify files, stage, commit, push, merge, or call "
         "`ask_question`. Provide at most ONE `prioritized_next_run_prompt` when remediation or "
-        "evidence gathering is needed, and return the structured JSON via `finish`."
+        "evidence gathering is needed, and return the structured JSON via `finish`.\n\n"
+        f"{_browser_guidance_block(state, 'auditor')}"
     )
 
 
@@ -793,9 +985,29 @@ def _triage_audit_result(
             entry["status"] = "resolved"
             entry["resolved_sha"] = head_sha
 
+    browser_critic_follows = bool(state.get("browser_critic_follows"))
     current_risk_keys: set[str] = set()
+    non_browser_risks: list[dict[str, Any]] = []
+    browser_deferred_criteria: list[str] = []
     for risk in audit.get("unverified_risks", []):
         rid = risk.get("id") or risk.get("title", "risk")
+        if browser_critic_follows and is_browser_only_risk(risk):
+            ledger[rid] = {
+                "id": rid,
+                "root_cause_key": rid,
+                "severity": "RISK",
+                "title": risk.get("title", ""),
+                "location": risk.get("location", ""),
+                "in_scope": True,
+                "is_regression": False,
+                "status": "deferred_to_browser_critic",
+                "remediation_attempts": ledger.get(rid, {}).get("remediation_attempts", 0),
+                "targeted_in_last_iteration": False,
+                "last_seen_sha": head_sha,
+            }
+            browser_deferred_criteria.append(str(rid))
+            continue
+        non_browser_risks.append(risk)
         current_risk_keys.add(rid)
         ledger[rid] = {
             "id": rid,
@@ -816,11 +1028,29 @@ def _triage_audit_result(
             entry["status"] = "resolved"
             entry["resolved_sha"] = head_sha
 
-    unmet_criteria = [
+    raw_unmet_criteria = [
         item
         for item in audit.get("acceptance_criteria_coverage", [])
         if item.get("status") != "Met"
     ]
+    if browser_critic_follows:
+        unmet_criteria: list[dict[str, Any]] = []
+        for item in raw_unmet_criteria:
+            if is_browser_only_criterion(item):
+                crit_text = str(item.get("criterion", ""))
+                if crit_text:
+                    browser_deferred_criteria.append(crit_text)
+            else:
+                unmet_criteria.append(item)
+    else:
+        unmet_criteria = raw_unmet_criteria
+
+    if browser_deferred_criteria:
+        existing_deferred = state.setdefault("browser_deferred_criteria", [])
+        for entry_text in browser_deferred_criteria:
+            if entry_text not in existing_deferred:
+                existing_deferred.append(entry_text)
+
     verified_passes = [
         chk for chk in audit.get("verified_checks", []) if chk.get("result") == "PASS"
     ]
@@ -851,8 +1081,8 @@ def _triage_audit_result(
         next_phase = "stop_complete"
     elif actionable_defects or unmet_criteria:
         next_phase = "remediation"
-    elif audit.get("unverified_risks") or verdict == "INSUFFICIENT EVIDENCE":
-        if verdict == "INSUFFICIENT EVIDENCE" and not audit.get("unverified_risks"):
+    elif non_browser_risks or verdict == "INSUFFICIENT EVIDENCE":
+        if verdict == "INSUFFICIENT EVIDENCE" and not non_browser_risks:
             next_phase = "stop_human_input"
         else:
             next_phase = "evidence_gathering"
@@ -871,6 +1101,7 @@ def _triage_audit_result(
         "deferred_out_of_scope": deferred_out_of_scope,
         "non_blocking_notes": non_blocking_notes,
         "unmet_criteria": unmet_criteria,
+        "browser_deferred_criteria": browser_deferred_criteria,
         "verified_passes_count": len(verified_passes),
         "newly_resolved_count": len(newly_resolved_open) + len(newly_resolved_risks),
         "open_p0_p1_p2_count": len(current_open_keys),
@@ -1031,6 +1262,7 @@ def _build_final_report(
             for it in state["iterations"]
         ],
         "findings_summary": findings_summary,
+        "browser_deferred_criteria": state.get("browser_deferred_criteria", []),
         "independently_verified_checks": verified_checks,
         "remaining_risks_and_limitations": {
             "unverified_risks": remaining_risks,
@@ -1221,6 +1453,11 @@ async def run_single_task(
             raise RuntimeError(f"Cannot resume: state file not found at {state_path}")
         state: dict[str, Any] = json.loads(state_path.read_text(encoding="utf-8"))
         state["status"] = "RUNNING"
+        state["browser_critic_follows"] = bool(
+            merged_args.get("browser_critic_follows", state.get("browser_critic_follows", False))
+        )
+        state["chrome_executable"] = discover_chrome_executable()
+        state.setdefault("browser_deferred_criteria", [])
         disallowed = find_disallowed_dirty_paths(snap["status_lines"], allow_dirty)
         if disallowed:
             state["status"] = "HUMAN_INPUT_REQUIRED"
@@ -1269,6 +1506,9 @@ async def run_single_task(
             "consecutive_no_improvement_cycles": 0,
             "consecutive_regression_cycles": 0,
             "consecutive_disagreement_cycles": 0,
+            "browser_critic_follows": bool(merged_args.get("browser_critic_follows", False)),
+            "chrome_executable": discover_chrome_executable(),
+            "browser_deferred_criteria": [],
             "next_action": "Run initial developer implementation",
         }
         if disallowed:
@@ -1462,9 +1702,28 @@ async def run_single_task(
                     }
                 )
                 if halt_code == "BLOCKED":
-                    state["status"] = "RESOURCE_OR_PLATFORM_LIMIT"
-                    stop_reason = f"Developer blocked: {dev_handoff.get('blocker_reason', '')}"
-                    human_action = "Resolve the platform/environment blocker and resume."
+                    if state.get("browser_critic_follows") and is_browser_only_developer_block(
+                        dev_handoff, last_triage
+                    ):
+                        pending_ids = dev_handoff.get("browser_only_pending_criteria") or (
+                            extract_browser_only_ids(str(dev_handoff.get("blocker_reason", "")))
+                        )
+                        existing_deferred = state.setdefault("browser_deferred_criteria", [])
+                        for item in pending_ids:
+                            item_str = str(item)
+                            if item_str and item_str not in existing_deferred:
+                                existing_deferred.append(item_str)
+                        state["status"] = "BROWSER_VERIFICATION_PENDING"
+                        pending_label = ", ".join(str(x) for x in pending_ids) or "browser-only"
+                        stop_reason = (
+                            f"Only browser-only criteria remain ({pending_label}); "
+                            "handing off to browser-enabled critic stage."
+                        )
+                        human_action = "None — roadmap proceeds to browser critic."
+                    else:
+                        state["status"] = "RESOURCE_OR_PLATFORM_LIMIT"
+                        stop_reason = f"Developer blocked: {dev_handoff.get('blocker_reason', '')}"
+                        human_action = "Resolve the platform/environment blocker and resume."
                 elif halt_code == "HUMAN_INPUT_REQUIRED":
                     state["status"] = "HUMAN_INPUT_REQUIRED"
                     decisions = dev_handoff.get("decisions_needed", [])

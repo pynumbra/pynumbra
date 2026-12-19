@@ -12,6 +12,12 @@ cross-milestone state in ``.agent-state/``, and stops cleanly when goals are
 met, quality plateaus, stagnation occurs, or human judgment is required.
 
 Nothing in this workflow automatically pushes, merges, or releases changes.
+
+Optional workflow args include ``max_remediation_chains`` (default ``2``) to
+cap consecutive post-critic remediation milestones before pausing for human
+review. On macOS or custom environments, set ``PYNUMBRA_CHROME_PATH`` to tell
+CLI developer/auditor agents which Chrome/Chromium binary to use for optional
+CDP checks.
 """
 
 from __future__ import annotations
@@ -236,6 +242,18 @@ BROWSER_WALKTHROUGH_SCHEMA: dict[str, Any] = {
         "failed_requests": {"type": "array", "items": {"type": "string"}},
         "screenshot_paths": {"type": "array", "items": {"type": "string"}},
         "limitations": {"type": "array", "items": {"type": "string"}},
+        "pending_criteria_results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "result": {"type": "string", "enum": ["PASS", "FAIL", "UNVERIFIED"]},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["id", "result", "evidence"],
+            },
+        },
     },
     "required": [
         "status",
@@ -247,6 +265,7 @@ BROWSER_WALKTHROUGH_SCHEMA: dict[str, Any] = {
         "failed_requests",
         "screenshot_paths",
         "limitations",
+        "pending_criteria_results",
     ],
 }
 
@@ -712,9 +731,18 @@ def _build_browser_walkthrough_prompt(
     base_url: str,
     datasets: list[str],
     stage_label: str,
+    pending_browser_criteria: list[str] | None = None,
 ) -> str:
     """Build the interactive browser walkthrough prompt against live Studio."""
     ds_block = "\n".join(f"- {d}" for d in datasets) or "- None detected"
+    pending_section = ""
+    if pending_browser_criteria:
+        items = "\n".join(f"- {c}" for c in pending_browser_criteria)
+        pending_section = (
+            "\n\nExplicitly deferred browser-only criteria to verify with screenshots "
+            "and report in `pending_criteria_results` (PASS/FAIL/UNVERIFIED):\n"
+            f"{items}"
+        )
     return (
         f"Perform a thorough interactive walkthrough of PyNumbra Studio ({stage_label}).\n\n"
         f"Live local URL: {base_url}\n"
@@ -734,6 +762,7 @@ def _build_browser_walkthrough_prompt(
         "5. Record JS console errors, HTTP >= 400 requests, clipped/overlapping elements, "
         "misleading labels, blank empty states, and any screenshots captured.\n"
         "6. Return structured results via `finish`."
+        f"{pending_section}"
     )
 
 
@@ -744,12 +773,20 @@ def _build_critic_prompt(
     datasets: list[str],
     api_probe: dict[str, Any],
     browser_report: dict[str, Any],
+    pending_browser_criteria: list[str] | None = None,
 ) -> str:
     """Build the multi-persona evaluation prompt for ``pynumbra-critic``."""
     prior_critic = state["critic_reports"][-1] if state.get("critic_reports") else None
     guidance_block = "\n".join(f"- {p}" for p in state["guidance_files"]) or "- None"
     ds_block = "\n".join(f"- {d}" for d in datasets) or "- None detected"
     prior_json = json.dumps(prior_critic, indent=2) if prior_critic else "None (baseline run)."
+    pending_section = ""
+    if pending_browser_criteria:
+        items = "\n".join(f"- {c}" for c in pending_browser_criteria)
+        pending_section = (
+            "\n\nDeferred Browser-Only Criteria to Explicitly Verify Using Captured "
+            f"Screenshots:\n{items}"
+        )
     return (
         f"Stage: {stage_label}\n"
         f"Repository root: {state['repo_root']}\n"
@@ -760,7 +797,8 @@ def _build_critic_prompt(
         f"Local datasets available under repository root:\n{ds_block}\n\n"
         f"Deterministic Studio API Probe:\n{json.dumps(api_probe, indent=2)}\n\n"
         f"Interactive Browser Walkthrough Report:\n{json.dumps(browser_report, indent=2)}\n\n"
-        f"Prior Critic Report Summary (check resolved vs open findings):\n{prior_json}\n\n"
+        f"Prior Critic Report Summary (check resolved vs open findings):\n{prior_json}"
+        f"{pending_section}\n\n"
         "Evaluation instructions:\n"
         "1. Read `.agents/skills/pynumbra-user-critic/SKILL.md`.\n"
         "2. Inspect `README.md`, `ROADMAP.md`, `examples/` index, and run read-only CLI help "
@@ -865,6 +903,8 @@ async def _run_critic_remediation_pass(
     *,
     stage_label: str,
     critic_summary: dict[str, Any],
+    max_remediation_chains: int,
+    browser_critic_follows: bool,
 ) -> dict[str, Any] | None:
     """Run one consolidated Dev-Audit pass targeting all open U0/U1/U2 critic findings."""
     actionable_count = len(critic_summary.get("open_findings", [])) + len(
@@ -872,8 +912,22 @@ async def _run_critic_remediation_pass(
     )
     if actionable_count == 0:
         return None
+    chain_depth = engine.trailing_remediation_chain_depth(state["milestones"])
+    if chain_depth >= max_remediation_chains:
+        return {
+            "final_status": "REMEDIATION_CHAIN_LIMIT",
+            "stop_reason": (
+                f"Reached max_remediation_chains={max_remediation_chains} consecutive "
+                f"critic-remediation milestones; pausing for human review of critic report "
+                f"{critic_summary.get('report_file', '')}."
+            ),
+            "human_action_required": (
+                "Review the latest critic report and remaining findings; resume with a higher "
+                "max_remediation_chains or let the planner continue."
+            ),
+        }
     idx = len(state["milestones"]) + 1
-    mid = engine.slugify(f"m{idx:02d}-{stage_label}-critic-fix", 32)
+    mid = engine.remediation_milestone_id(stage_label)
     task_text, criteria = _build_critic_remediation_task(stage_label, critic_summary)
     milestone_run_id = f"{state['roadmap_id']}-m{idx:02d}-{mid[:16]}"
     rt.phase(
@@ -897,6 +951,7 @@ async def _run_critic_remediation_pass(
             ),
             "feature_branch": state["feature_branch"],
             "allow_dirty_paths": state["allow_dirty_paths"],
+            "browser_critic_follows": browser_critic_follows,
             "validate_only": False,
             "resume_run_id": None,
         },
@@ -904,10 +959,13 @@ async def _run_critic_remediation_pass(
     post_snap = engine.git_snapshot(repo_root)
     state["latest_sha"] = post_snap["head_sha"]
     findings = milestone_report.get("findings_summary", {})
+    deferred = milestone_report.get("browser_deferred_criteria", [])
     state["milestones"].append(
         {
             "index": idx,
             "milestone_id": mid,
+            "kind": "critic_remediation",
+            "source_stage": stage_label,
             "title": f"Remediate {actionable_count} critic findings from {stage_label}",
             "rationale": (
                 "Consolidated post-critic Dev-Audit remediation pass addressing all open "
@@ -921,12 +979,171 @@ async def _run_critic_remediation_pass(
             "open_findings": findings.get("open_ids", []),
             "resolved_findings": findings.get("resolved_ids", []),
             "deferred_out_of_scope": findings.get("deferred_out_of_scope_ids", []),
+            "browser_deferred_criteria": deferred,
             "stop_reason": milestone_report.get("stop_reason"),
             "state_file": milestone_report.get("state_file"),
         }
     )
     _save_roadmap_state(engine, repo_root, state)
     return milestone_report
+
+
+async def _run_post_milestone_critic_cycle(
+    rt: Any,
+    engine: Any,
+    repo_root: Path,
+    state: dict[str, Any],
+    *,
+    stage_label: str,
+    critic_agent: Any,
+    design_critic_agent: Any,
+    critic_model: str,
+    enable_browser_critic: bool,
+    enable_design_critic: bool,
+    auto_remediate_critic: bool,
+    stop_on_failure: bool,
+    max_remediation_chains: int,
+    browser_critic_follows: bool,
+    pending_browser_criteria: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run critic evaluation and bounded post-critic remediation with browser handoff."""
+    current_label = stage_label
+    current_pending = list(pending_browser_criteria) if pending_browser_criteria else None
+    max_passes = max_remediation_chains + 2
+
+    for _ in range(max_passes):
+        (
+            critic_agent,
+            design_critic_agent,
+            critic_sum,
+            critic_halt,
+        ) = await _run_user_critic_stage(
+            rt,
+            engine,
+            repo_root,
+            state,
+            stage_label=current_label,
+            critic_agent=critic_agent,
+            design_critic_agent=design_critic_agent,
+            critic_model=critic_model,
+            enable_browser_critic=enable_browser_critic,
+            enable_design_critic=enable_design_critic,
+            pending_browser_criteria=current_pending,
+        )
+        _save_roadmap_state(engine, repo_root, state)
+        if critic_halt is not None:
+            halt_prefix = (
+                "Baseline critic integrity halt"
+                if current_label == "baseline"
+                else "Post-milestone critic integrity halt"
+            )
+            return {
+                "critic_agent": critic_agent,
+                "design_critic_agent": design_critic_agent,
+                "halt": True,
+                "status": "HUMAN_INPUT_REQUIRED",
+                "stop_reason": f"{halt_prefix}: {critic_halt}",
+                "human_action": "Inspect git status/HEAD before resuming.",
+            }
+        if not auto_remediate_critic or critic_sum is None:
+            return {
+                "critic_agent": critic_agent,
+                "design_critic_agent": design_critic_agent,
+                "halt": False,
+                "status": "",
+                "stop_reason": "",
+                "human_action": "",
+            }
+        rem_rep = await _run_critic_remediation_pass(
+            rt,
+            engine,
+            repo_root,
+            state,
+            stage_label=current_label,
+            critic_summary=critic_sum,
+            max_remediation_chains=max_remediation_chains,
+            browser_critic_follows=browser_critic_follows,
+        )
+        if rem_rep is None:
+            return {
+                "critic_agent": critic_agent,
+                "design_critic_agent": design_critic_agent,
+                "halt": False,
+                "status": "",
+                "stop_reason": "",
+                "human_action": "",
+            }
+        rem_status = str(rem_rep.get("final_status") or "")
+        if rem_status == "REMEDIATION_CHAIN_LIMIT":
+            return {
+                "critic_agent": critic_agent,
+                "design_critic_agent": design_critic_agent,
+                "halt": True,
+                "status": "HUMAN_INPUT_REQUIRED",
+                "stop_reason": str(rem_rep.get("stop_reason", "")),
+                "human_action": str(
+                    rem_rep.get("human_action_required") or "Review critic report before resuming."
+                ),
+            }
+        rem_deferred = list(rem_rep.get("browser_deferred_criteria") or [])
+        if browser_critic_follows and (
+            rem_status == "BROWSER_VERIFICATION_PENDING"
+            or (rem_status == "COMPLETE" and rem_deferred)
+        ):
+            last_m = state["milestones"][-1]
+            current_label = engine.stage_label_for(last_m["index"], last_m["milestone_id"])
+            current_pending = rem_deferred or None
+            rt.log(
+                f"Handing off browser-only criteria ({current_pending or 'pending'}) "
+                f"to browser critic stage '{current_label}'."
+            )
+            continue
+        if rem_status == "COMPLETE":
+            return {
+                "critic_agent": critic_agent,
+                "design_critic_agent": design_critic_agent,
+                "halt": False,
+                "status": "",
+                "stop_reason": "",
+                "human_action": "",
+            }
+        if stop_on_failure:
+            stop_prefix = (
+                "Baseline critic remediation stopped"
+                if current_label == "baseline"
+                else f"Post-critic remediation ({current_label}) stopped"
+            )
+            return {
+                "critic_agent": critic_agent,
+                "design_critic_agent": design_critic_agent,
+                "halt": True,
+                "status": rem_status or "HUMAN_INPUT_REQUIRED",
+                "stop_reason": f"{stop_prefix}: {rem_rep.get('stop_reason', '')}",
+                "human_action": str(
+                    rem_rep.get("human_action_required")
+                    or "Inspect milestone state_file and resume roadmap."
+                ),
+            }
+        return {
+            "critic_agent": critic_agent,
+            "design_critic_agent": design_critic_agent,
+            "halt": False,
+            "status": "",
+            "stop_reason": "",
+            "human_action": "",
+        }
+
+    return {
+        "critic_agent": critic_agent,
+        "design_critic_agent": design_critic_agent,
+        "halt": True,
+        "status": "HUMAN_INPUT_REQUIRED",
+        "stop_reason": (
+            f"Exceeded bounded post-milestone critic cycle ({max_passes} passes) "
+            f"at stage '{current_label}'."
+        ),
+        "human_action": "Review latest critic report and resume roadmap.",
+    }
 
 
 async def _run_user_critic_stage(
@@ -941,6 +1158,7 @@ async def _run_user_critic_stage(
     critic_model: str,
     enable_browser_critic: bool,
     enable_design_critic: bool = True,
+    pending_browser_criteria: list[str] | None = None,
 ) -> tuple[Any, Any, dict[str, Any] | None, str | None]:
     """Run live Studio probe + browser walkthrough + domain & design/HCI critics."""
     rt.phase(f"User Critic ({stage_label}): Live Studio, Domain Utility & Design/HCI Review")
@@ -971,7 +1189,9 @@ async def _run_user_critic_stage(
                     type_name="browser",
                     model="flash",
                 )
-                browser_prompt = _build_browser_walkthrough_prompt(base_url, datasets, stage_label)
+                browser_prompt = _build_browser_walkthrough_prompt(
+                    base_url, datasets, stage_label, pending_browser_criteria
+                )
 
                 async def _browser_step(_: str, _b: Any = browser_agent) -> dict[str, Any]:
                     return await _b(browser_prompt, BROWSER_WALKTHROUGH_SCHEMA)
@@ -1007,7 +1227,13 @@ async def _run_user_critic_stage(
         )
 
     critic_prompt = _build_critic_prompt(
-        state, stage_label, head_sha, datasets, api_probe, browser_report
+        state,
+        stage_label,
+        head_sha,
+        datasets,
+        api_probe,
+        browser_report,
+        pending_browser_criteria,
     )
 
     async def _critic_step(_: str, _c: Any = critic_agent) -> dict[str, Any]:
@@ -1424,6 +1650,8 @@ async def main() -> dict[str, Any]:
     auto_remediate_critic = bool(rt.args.get("auto_remediate_critic", True))
     critic_model = str(rt.args.get("critic_model", "pro"))
     critic_plateau_cycles = max(1, int(rt.args.get("critic_plateau_cycles", 2)))
+    max_remediation_chains = max(0, int(rt.args.get("max_remediation_chains", 2)))
+    browser_critic_follows = enable_user_critic and enable_browser_critic
 
     planner_agent: Any = None
     critic_agent: Any = None
@@ -1436,12 +1664,7 @@ async def main() -> dict[str, Any]:
 
     try:
         if enable_user_critic and run_baseline_critic and not state["critic_reports"]:
-            (
-                critic_agent,
-                design_critic_agent,
-                base_critic_sum,
-                critic_halt,
-            ) = await _run_user_critic_stage(
+            cycle = await _run_post_milestone_critic_cycle(
                 rt,
                 engine,
                 repo_root,
@@ -1452,38 +1675,19 @@ async def main() -> dict[str, Any]:
                 critic_model=critic_model,
                 enable_browser_critic=enable_browser_critic,
                 enable_design_critic=enable_design_critic,
+                auto_remediate_critic=auto_remediate_critic,
+                stop_on_failure=stop_on_failure,
+                max_remediation_chains=max_remediation_chains,
+                browser_critic_follows=browser_critic_follows,
             )
-            state_path = _save_roadmap_state(engine, repo_root, state)
-            if critic_halt is not None:
-                state["status"] = "HUMAN_INPUT_REQUIRED"
-                stop_reason = f"Baseline critic integrity halt: {critic_halt}"
-                human_action = "Inspect git status/HEAD before resuming."
+            critic_agent = cycle["critic_agent"]
+            design_critic_agent = cycle["design_critic_agent"]
+            if cycle["halt"]:
+                state["status"] = cycle["status"]
+                stop_reason = cycle["stop_reason"]
+                human_action = cycle["human_action"]
                 state_path = _save_roadmap_state(engine, repo_root, state)
                 should_continue = False
-            elif auto_remediate_critic and base_critic_sum is not None:
-                rem_rep = await _run_critic_remediation_pass(
-                    rt,
-                    engine,
-                    repo_root,
-                    state,
-                    stage_label="baseline",
-                    critic_summary=base_critic_sum,
-                )
-                if (
-                    rem_rep is not None
-                    and rem_rep.get("final_status") != "COMPLETE"
-                    and stop_on_failure
-                ):
-                    state["status"] = str(rem_rep.get("final_status") or "HUMAN_INPUT_REQUIRED")
-                    stop_reason = (
-                        f"Baseline critic remediation stopped: {rem_rep.get('stop_reason', '')}"
-                    )
-                    human_action = str(
-                        rem_rep.get("human_action_required")
-                        or "Inspect milestone state_file and resume roadmap."
-                    )
-                    state_path = _save_roadmap_state(engine, repo_root, state)
-                    should_continue = False
 
         if (
             should_continue
@@ -1493,100 +1697,126 @@ async def main() -> dict[str, Any]:
             and state["milestones"][-1].get("run_id")
         ):
             last_m = state["milestones"][-1]
-            rt.phase(
-                f"Milestone {last_m['index']} ({last_m['milestone_id']}): "
-                "Resume Dev & Independent Audit"
-            )
-            milestone_report = await engine.run_single_task(
-                rt,
-                overrides={
-                    "resume_run_id": last_m["run_id"],
-                    "allow_dirty_paths": state["allow_dirty_paths"],
-                    "validate_only": False,
-                },
-            )
-            post_m_snap = engine.git_snapshot(repo_root)
-            state["latest_sha"] = post_m_snap["head_sha"]
-            findings = milestone_report.get("findings_summary", {})
-            last_m.update(
-                {
-                    "final_status": milestone_report.get("final_status"),
-                    "base_sha": milestone_report.get("base_sha"),
-                    "final_sha": milestone_report.get("final_sha"),
-                    "iterations_count": milestone_report.get("iterations_count"),
-                    "open_findings": findings.get("open_ids", []),
-                    "resolved_findings": findings.get("resolved_ids", []),
-                    "deferred_out_of_scope": findings.get("deferred_out_of_scope_ids", []),
-                    "stop_reason": milestone_report.get("stop_reason"),
-                    "state_file": milestone_report.get("state_file"),
-                }
-            )
-            state_path = _save_roadmap_state(engine, repo_root, state)
-
-            m_status = milestone_report.get("final_status")
-            if m_status == "COMPLETE" and enable_user_critic:
-                stage_lbl = f"m{last_m['index']:02d}-{last_m['milestone_id']}"
-                (
-                    critic_agent,
-                    design_critic_agent,
-                    critic_sum,
-                    critic_halt,
-                ) = await _run_user_critic_stage(
-                    rt,
-                    engine,
-                    repo_root,
-                    state,
-                    stage_label=stage_lbl,
-                    critic_agent=critic_agent,
-                    design_critic_agent=design_critic_agent,
-                    critic_model=critic_model,
-                    enable_browser_critic=enable_browser_critic,
-                    enable_design_critic=enable_design_critic,
+            if engine.is_browser_pending_milestone(last_m):
+                last_m["final_status"] = "BROWSER_VERIFICATION_PENDING"
+                pending_ids = last_m.get("browser_deferred_criteria") or (
+                    engine.extract_browser_only_ids(str(last_m.get("stop_reason", "")))
                 )
+                last_m["browser_deferred_criteria"] = pending_ids
                 state_path = _save_roadmap_state(engine, repo_root, state)
-                if critic_halt is not None:
-                    state["status"] = "HUMAN_INPUT_REQUIRED"
-                    stop_reason = f"Post-milestone critic integrity halt: {critic_halt}"
-                    human_action = "Inspect git status/HEAD before resuming."
-                    state_path = _save_roadmap_state(engine, repo_root, state)
-                    should_continue = False
-                elif auto_remediate_critic and critic_sum is not None:
-                    rem_rep = await _run_critic_remediation_pass(
+                if enable_user_critic:
+                    stage_lbl = engine.stage_label_for(last_m["index"], last_m["milestone_id"])
+                    cycle = await _run_post_milestone_critic_cycle(
                         rt,
                         engine,
                         repo_root,
                         state,
                         stage_label=stage_lbl,
-                        critic_summary=critic_sum,
+                        critic_agent=critic_agent,
+                        design_critic_agent=design_critic_agent,
+                        critic_model=critic_model,
+                        enable_browser_critic=enable_browser_critic,
+                        enable_design_critic=enable_design_critic,
+                        auto_remediate_critic=auto_remediate_critic,
+                        stop_on_failure=stop_on_failure,
+                        max_remediation_chains=max_remediation_chains,
+                        browser_critic_follows=browser_critic_follows,
+                        pending_browser_criteria=pending_ids or None,
                     )
-                    if (
-                        rem_rep is not None
-                        and rem_rep.get("final_status") != "COMPLETE"
-                        and stop_on_failure
-                    ):
-                        state["status"] = str(rem_rep.get("final_status") or "HUMAN_INPUT_REQUIRED")
-                        stop_reason = (
-                            f"Post-critic remediation ({stage_lbl}) stopped: "
-                            f"{rem_rep.get('stop_reason', '')}"
-                        )
-                        human_action = str(
-                            rem_rep.get("human_action_required")
-                            or "Inspect milestone state_file and resume roadmap."
-                        )
+                    critic_agent = cycle["critic_agent"]
+                    design_critic_agent = cycle["design_critic_agent"]
+                    if cycle["halt"]:
+                        state["status"] = cycle["status"]
+                        stop_reason = cycle["stop_reason"]
+                        human_action = cycle["human_action"]
                         state_path = _save_roadmap_state(engine, repo_root, state)
                         should_continue = False
-            elif m_status != "COMPLETE" and stop_on_failure:
-                state["status"] = str(m_status or "HUMAN_INPUT_REQUIRED")
-                stop_reason = (
-                    f"Milestone {last_m['index']} ({last_m['milestone_id']}) stopped with "
-                    f"{m_status}: {milestone_report.get('stop_reason', '')}"
+                else:
+                    state["status"] = "HUMAN_INPUT_REQUIRED"
+                    stop_reason = (
+                        f"Milestone {last_m['index']} ({last_m['milestone_id']}) is awaiting "
+                        "browser verification, but enable_user_critic is False."
+                    )
+                    human_action = (
+                        "Re-run with enable_user_critic=True and enable_browser_critic=True "
+                        "or verify the pending browser criteria manually."
+                    )
+                    state_path = _save_roadmap_state(engine, repo_root, state)
+                    should_continue = False
+            else:
+                rt.phase(
+                    f"Milestone {last_m['index']} ({last_m['milestone_id']}): "
+                    "Resume Dev & Independent Audit"
                 )
-                human_action = str(
-                    milestone_report.get("human_action_required")
-                    or "Inspect milestone state_file and resume roadmap."
+                milestone_report = await engine.run_single_task(
+                    rt,
+                    overrides={
+                        "resume_run_id": last_m["run_id"],
+                        "allow_dirty_paths": state["allow_dirty_paths"],
+                        "browser_critic_follows": browser_critic_follows,
+                        "validate_only": False,
+                    },
+                )
+                post_m_snap = engine.git_snapshot(repo_root)
+                state["latest_sha"] = post_m_snap["head_sha"]
+                findings = milestone_report.get("findings_summary", {})
+                deferred = milestone_report.get("browser_deferred_criteria", [])
+                last_m.update(
+                    {
+                        "final_status": milestone_report.get("final_status"),
+                        "base_sha": milestone_report.get("base_sha"),
+                        "final_sha": milestone_report.get("final_sha"),
+                        "iterations_count": milestone_report.get("iterations_count"),
+                        "open_findings": findings.get("open_ids", []),
+                        "resolved_findings": findings.get("resolved_ids", []),
+                        "deferred_out_of_scope": findings.get("deferred_out_of_scope_ids", []),
+                        "browser_deferred_criteria": deferred,
+                        "stop_reason": milestone_report.get("stop_reason"),
+                        "state_file": milestone_report.get("state_file"),
+                    }
                 )
                 state_path = _save_roadmap_state(engine, repo_root, state)
-                should_continue = False
+
+                m_status = milestone_report.get("final_status")
+                if m_status in {"COMPLETE", "BROWSER_VERIFICATION_PENDING"} and enable_user_critic:
+                    stage_lbl = engine.stage_label_for(last_m["index"], last_m["milestone_id"])
+                    cycle = await _run_post_milestone_critic_cycle(
+                        rt,
+                        engine,
+                        repo_root,
+                        state,
+                        stage_label=stage_lbl,
+                        critic_agent=critic_agent,
+                        design_critic_agent=design_critic_agent,
+                        critic_model=critic_model,
+                        enable_browser_critic=enable_browser_critic,
+                        enable_design_critic=enable_design_critic,
+                        auto_remediate_critic=auto_remediate_critic,
+                        stop_on_failure=stop_on_failure,
+                        max_remediation_chains=max_remediation_chains,
+                        browser_critic_follows=browser_critic_follows,
+                        pending_browser_criteria=deferred or None,
+                    )
+                    critic_agent = cycle["critic_agent"]
+                    design_critic_agent = cycle["design_critic_agent"]
+                    if cycle["halt"]:
+                        state["status"] = cycle["status"]
+                        stop_reason = cycle["stop_reason"]
+                        human_action = cycle["human_action"]
+                        state_path = _save_roadmap_state(engine, repo_root, state)
+                        should_continue = False
+                elif m_status != "COMPLETE" and stop_on_failure:
+                    state["status"] = str(m_status or "HUMAN_INPUT_REQUIRED")
+                    stop_reason = (
+                        f"Milestone {last_m['index']} ({last_m['milestone_id']}) stopped with "
+                        f"{m_status}: {milestone_report.get('stop_reason', '')}"
+                    )
+                    human_action = str(
+                        milestone_report.get("human_action_required")
+                        or "Inspect milestone state_file and resume roadmap."
+                    )
+                    state_path = _save_roadmap_state(engine, repo_root, state)
+                    should_continue = False
 
         while should_continue:
             if max_milestones is not None and len(state["milestones"]) >= max_milestones:
@@ -1727,6 +1957,7 @@ async def main() -> dict[str, Any]:
                     "project_context": combined_context,
                     "feature_branch": state["feature_branch"],
                     "allow_dirty_paths": state["allow_dirty_paths"],
+                    "browser_critic_follows": browser_critic_follows,
                     "validate_only": False,
                     "resume_run_id": None,
                 },
@@ -1735,6 +1966,7 @@ async def main() -> dict[str, Any]:
             post_m_snap = engine.git_snapshot(repo_root)
             state["latest_sha"] = post_m_snap["head_sha"]
             findings = milestone_report.get("findings_summary", {})
+            deferred = milestone_report.get("browser_deferred_criteria", [])
             state["milestones"].append(
                 {
                     "index": idx,
@@ -1749,6 +1981,7 @@ async def main() -> dict[str, Any]:
                     "open_findings": findings.get("open_ids", []),
                     "resolved_findings": findings.get("resolved_ids", []),
                     "deferred_out_of_scope": findings.get("deferred_out_of_scope_ids", []),
+                    "browser_deferred_criteria": deferred,
                     "stop_reason": milestone_report.get("stop_reason"),
                     "state_file": milestone_report.get("state_file"),
                 }
@@ -1756,14 +1989,9 @@ async def main() -> dict[str, Any]:
             state_path = _save_roadmap_state(engine, repo_root, state)
 
             m_status = milestone_report.get("final_status")
-            if m_status == "COMPLETE" and enable_user_critic:
-                stage_lbl = f"m{idx:02d}-{mid}"
-                (
-                    critic_agent,
-                    design_critic_agent,
-                    critic_sum,
-                    critic_halt,
-                ) = await _run_user_critic_stage(
+            if m_status in {"COMPLETE", "BROWSER_VERIFICATION_PENDING"} and enable_user_critic:
+                stage_lbl = engine.stage_label_for(idx, mid)
+                cycle = await _run_post_milestone_critic_cycle(
                     rt,
                     engine,
                     repo_root,
@@ -1774,39 +2002,20 @@ async def main() -> dict[str, Any]:
                     critic_model=critic_model,
                     enable_browser_critic=enable_browser_critic,
                     enable_design_critic=enable_design_critic,
+                    auto_remediate_critic=auto_remediate_critic,
+                    stop_on_failure=stop_on_failure,
+                    max_remediation_chains=max_remediation_chains,
+                    browser_critic_follows=browser_critic_follows,
+                    pending_browser_criteria=deferred or None,
                 )
-                state_path = _save_roadmap_state(engine, repo_root, state)
-                if critic_halt is not None:
-                    state["status"] = "HUMAN_INPUT_REQUIRED"
-                    stop_reason = f"Post-milestone critic integrity halt: {critic_halt}"
-                    human_action = "Inspect git status/HEAD before resuming."
+                critic_agent = cycle["critic_agent"]
+                design_critic_agent = cycle["design_critic_agent"]
+                if cycle["halt"]:
+                    state["status"] = cycle["status"]
+                    stop_reason = cycle["stop_reason"]
+                    human_action = cycle["human_action"]
                     state_path = _save_roadmap_state(engine, repo_root, state)
                     break
-                if auto_remediate_critic and critic_sum is not None:
-                    rem_rep = await _run_critic_remediation_pass(
-                        rt,
-                        engine,
-                        repo_root,
-                        state,
-                        stage_label=stage_lbl,
-                        critic_summary=critic_sum,
-                    )
-                    if (
-                        rem_rep is not None
-                        and rem_rep.get("final_status") != "COMPLETE"
-                        and stop_on_failure
-                    ):
-                        state["status"] = str(rem_rep.get("final_status") or "HUMAN_INPUT_REQUIRED")
-                        stop_reason = (
-                            f"Post-critic remediation ({stage_lbl}) stopped: "
-                            f"{rem_rep.get('stop_reason', '')}"
-                        )
-                        human_action = str(
-                            rem_rep.get("human_action_required")
-                            or "Inspect milestone state_file and resume roadmap."
-                        )
-                        state_path = _save_roadmap_state(engine, repo_root, state)
-                        break
             elif m_status != "COMPLETE" and stop_on_failure:
                 state["status"] = str(m_status or "HUMAN_INPUT_REQUIRED")
                 stop_reason = (

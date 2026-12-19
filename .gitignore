@@ -62,3 +62,5 @@ outputs/
 # Personal residency-preparation learning notebooks (not part of PyNumbra software)
 residency_prep/
 .agents/
+./agent_state/
+AGENTS.md
