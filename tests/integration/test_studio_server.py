@@ -812,6 +812,17 @@ def test_studio_html_contract_and_ui_hardening() -> None:
         assert "function effectiveMaskKey()" in html
         assert 'function sliceCacheKey(caseId, plane, index, ovKey, maskKey = "")' in html
         assert "&mask=${encodeURIComponent(maskKey)}" in html
+
+        # m03: External adapter metadata, SHA-256 badge, Evaluate button, and 422 guidance
+        assert "checkpoint_sha256" in html
+        assert "m.checkpoint_sha256.slice(0, 12)" in html
+        assert 'title="checkpoint_sha256:' in html
+        assert 'id="btn-evaluate-cohort"' in html
+        assert "Evaluate Cohort &amp; Update Provenance" in html
+        assert 'postJson("/api/workspace/evaluate"' in html
+        assert "activeModel.is_demo_adapter === false" in html
+        assert "Capability-Limited Adapter" in html
+        assert '255: "UNEVALUATED"' in html
     finally:
         server.shutdown()
         server.server_close()
@@ -1242,6 +1253,523 @@ def test_studio_dicom_seg_selection_mismatch_and_http_mask_switching(
         )
         assert code == 200
         assert json.loads(raw.decode("utf-8"))["cases"][0]["modalities_present"]["seg"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_studio_foreground_extraction_and_adapter_registration_validation() -> None:
+    """Validate _extract_foreground_volume and StudioWorkspace registration error paths."""
+    from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
+    from pynumbra.errors import ContractViolationError, InputError, UnsupportedInputError
+    from pynumbra.models import CallableModelAdapter, ModelTask, PredictionBundle
+    from pynumbra.studio.workspace import _extract_foreground_volume
+
+    geom = SpatialGeometry(shape=(4, 8, 8), affine=np.eye(4), coordinate_system="LPS")
+    img = SpatialImage(
+        array=np.zeros((4, 8, 8), dtype=np.float32), geometry=geom, intensity_unit="HU"
+    )
+    sess = StudioSession(title="Val Sess", cases={"C1": StudioCaseBundle(case_id="C1", image=img)})
+
+    # include_demo_adapters=False with no adapters -> InputError
+    with pytest.raises(InputError, match="at least one registered model adapter"):
+        StudioWorkspace(sess, include_demo_adapters=False)
+
+    # Unknown default_model_key -> InputError
+    with pytest.raises(InputError, match="Unknown default_model_key"):
+        StudioWorkspace(sess, default_model_key="nonexistent_key")
+
+    ws = StudioWorkspace(sess, include_demo_adapters=True)
+    # Invalid keys, blank weights_status, and non-conforming adapters
+    valid_adp = CallableModelAdapter(
+        lambda a: (a > 0.0).astype(np.bool_),
+        name="custom_mask",
+        task=ModelTask.SEGMENTATION,
+        output_name="output",
+        output_kind="masks",
+    )
+    with pytest.raises(InputError, match="non-empty string"):
+        ws.register_adapter(123, valid_adp)  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError):
+        ws.register_adapter("bad key!", valid_adp)
+    with pytest.raises(ContractViolationError, match="weights_status"):
+        ws.register_adapter("good_key", valid_adp, weights_status="   ")
+    with pytest.raises(ContractViolationError, match="ModelSpec"):
+        ws.register_adapter("no_spec", object())  # type: ignore[arg-type]
+
+    class _NoPredict:
+        spec = valid_adp.spec
+
+        def capabilities(self) -> frozenset[Any]:
+            return valid_adp.capabilities()
+
+    with pytest.raises(ContractViolationError, match="predict"):
+        ws.register_adapter("no_pred", _NoPredict())  # type: ignore[arg-type]
+
+    class _NoCaps:
+        spec = valid_adp.spec
+
+        def predict(self, x: Any, **kw: Any) -> Any:
+            return x
+
+    with pytest.raises(ContractViolationError, match="capabilities"):
+        ws.register_adapter("no_caps", _NoCaps())  # type: ignore[arg-type]
+
+    # _extract_foreground_volume contract checks
+    cont_only = PredictionBundle(
+        model_name="m",
+        task=ModelTask.REGRESSION,
+        continuous_maps={"dose": np.zeros((4, 8, 8), dtype=np.float32)},
+    )
+    with pytest.raises(UnsupportedInputError, match="no probabilities, masks, or logits"):
+        _extract_foreground_volume(cont_only)
+
+    empty_prob = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        probabilities={"output": np.zeros((1, 0, 4, 8, 8), dtype=np.float32)},
+    )
+    with pytest.raises(ContractViolationError, match="must not be empty"):
+        _extract_foreground_volume(empty_prob)
+
+    nan_logits = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        logits={"output": np.array([[[np.nan]]], dtype=np.float32)},
+    )
+    with pytest.raises(ContractViolationError, match="non-finite"):
+        _extract_foreground_volume(nan_logits)
+
+    bad_rank = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        probabilities={"output": np.full((8, 8), 0.5, dtype=np.float32)},
+    )
+    with pytest.raises(UnsupportedInputError, match="Unsupported output rank"):
+        _extract_foreground_volume(bad_rank)
+
+    ambig_4d = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        probabilities={"output": np.full((2, 4, 8, 8), 0.5, dtype=np.float32)},
+    )
+    with pytest.raises(UnsupportedInputError, match="Ambiguous 4D"):
+        _extract_foreground_volume(ambig_4d)
+
+    bad_batch = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        probabilities={"output": np.full((2, 1, 4, 8, 8), 0.5, dtype=np.float32)},
+    )
+    with pytest.raises(ContractViolationError, match="Expected batch size 1"):
+        _extract_foreground_volume(bad_batch)
+
+    # Single-channel 5D selects class_index=0; 3D mask selects class_index=None
+    one_ch = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        probabilities={"output": np.full((1, 1, 4, 8, 8), 0.7, dtype=np.float32)},
+    )
+    name, src, cls_idx, vol = _extract_foreground_volume(one_ch)
+    assert (name, src, cls_idx) == ("output", "probabilities", 0)
+    assert vol.shape == (4, 8, 8)
+
+    mask_3d = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        masks={"pred": np.ones((4, 8, 8), dtype=np.bool_)},
+    )
+    name_m, src_m, cls_m, vol_m = _extract_foreground_volume(mask_3d)
+    assert (name_m, src_m, cls_m) == ("pred", "masks", None)
+    assert vol_m.shape == (4, 8, 8)
+
+    # Sigmoid conversion for raw logits
+    logits_bundle = PredictionBundle(
+        model_name="m",
+        task=ModelTask.SEGMENTATION,
+        logits={"output": np.zeros((1, 1, 4, 8, 8), dtype=np.float32)},
+    )
+    name_l, src_l, cls_l, vol_l = _extract_foreground_volume(logits_bundle)
+    assert (name_l, src_l, cls_l) == ("output", "logits", 0)
+    assert np.allclose(vol_l, 0.5, atol=1e-6)
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None,
+    reason="Optional 'torch' extra is not installed.",
+)
+def test_studio_external_adapters_pytorch_monai_and_live_evaluation(tmp_path: Path) -> None:
+    """End-to-end safe PyTorch & MONAI registration, output_name='output', and live evaluation."""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as f
+
+    from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
+    from pynumbra.artifacts.hashing import sha256_file
+    from pynumbra.evaluation.segmentation import evaluate_segmentation
+    from pynumbra.models import ModelTask, PyTorchModelAdapter
+    from pynumbra.studio.workspace import _UNEVALUATED_ERROR_CODE, _extract_model_crop
+
+    class _TinySeg3D(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stem = nn.Conv3d(1, 4, kernel_size=3, padding=1)
+            self.relu = nn.ReLU()
+            self.head = nn.Conv3d(4, 1, kernel_size=1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.head(self.relu(self.stem(x)))
+
+    def _sphere_case(
+        cid: str,
+        shape: tuple[int, int, int],
+        *,
+        with_ref: bool = True,
+    ) -> StudioCaseBundle:
+        geom = SpatialGeometry(
+            shape=shape,
+            affine=np.diag([2.0, 1.5, 1.5, 1.0]),
+            coordinate_system="LPS",
+        )
+        zz, yy, xx = np.meshgrid(
+            np.arange(shape[0], dtype=np.float32),
+            np.arange(shape[1], dtype=np.float32),
+            np.arange(shape[2], dtype=np.float32),
+            indexing="ij",
+        )
+        c0, c1, c2 = shape[0] / 2.0, shape[1] / 2.0, shape[2] / 2.0
+        dist2 = (zz - c0) ** 2 + (yy - c1) ** 2 + (xx - c2) ** 2
+        gt = dist2 <= 3.5**2
+        arr = np.full(shape, -100.0, dtype=np.float32)
+        arr[gt] = 150.0
+        img = SpatialImage(array=arr, geometry=geom, intensity_unit="HU")
+        ref = SpatialImage(array=gt, geometry=geom, intensity_unit="mask") if with_ref else None
+        return StudioCaseBundle(case_id=cid, image=img, reference_mask=ref, subgroup="site_a")
+
+    # Train tiny 3D module on synthetic sphere data and save state_dict safely
+    torch.manual_seed(11)
+    net = _TinySeg3D()
+    train_case = _sphere_case("CASE_FULL", (10, 16, 16), with_ref=True)
+    x_tr = torch.from_numpy(
+        np.array(train_case.image.array, dtype=np.float32, copy=True)[None, None, ...]
+    )
+    assert train_case.reference_mask is not None
+    y_tr = torch.from_numpy(
+        np.array(train_case.reference_mask.array, dtype=np.float32, copy=True)[None, None, ...]
+    )
+    opt = torch.optim.Adam(net.parameters(), lr=0.05)
+    for _ in range(25):
+        opt.zero_grad()
+        loss = f.binary_cross_entropy_with_logits(net(x_tr), y_tr)
+        loss.backward()
+        opt.step()
+
+    ckpt_path = tmp_path / "private_models" / "tiny_seg_trained.pt"
+    ckpt_path.parent.mkdir(parents=True)
+    torch.save(net.state_dict(), ckpt_path)
+    expected_sha = sha256_file(ckpt_path)
+
+    # Load via safe weights_only=True loader with default output_name="output"
+    pt_prob = PyTorchModelAdapter.from_state_dict(
+        _TinySeg3D(),
+        ckpt_path,
+        name="ext_pt_prob",
+        task=ModelTask.SEGMENTATION,
+        output_name="output",
+        output_kind="logits",
+        apply_sigmoid=True,
+    )
+    pt_logits = PyTorchModelAdapter.from_state_dict(
+        _TinySeg3D(),
+        ckpt_path,
+        name="ext_pt_logits",
+        task=ModelTask.SEGMENTATION,
+        output_name="output",
+        output_kind="logits",
+    )
+
+    adapters: dict[str, Any] = {
+        "pt_trained": pt_prob,
+        "pt_raw_logits": pt_logits,
+    }
+
+    has_monai = importlib.util.find_spec("monai") is not None
+    if has_monai:
+        from pynumbra.models import MonaiSlidingWindowAdapter
+
+        monai_net = _TinySeg3D()
+        monai_net.load_state_dict(net.state_dict())
+        adapters["monai_sw"] = MonaiSlidingWindowAdapter(
+            monai_net,
+            name="ext_monai_sw",
+            roi_size=(8, 16, 16),
+            overlap=0.25,
+            mode="constant",
+            output_name="output",
+            output_kind="logits",
+            apply_sigmoid=True,
+            checkpoint_sha256=expected_sha,
+        )
+
+    # Mixed session: full volume, oversized cropped volume, and missing reference_mask
+    case_big = _sphere_case("CASE_BIG", (28, 128, 128), with_ref=True)
+    case_noref = _sphere_case("CASE_NOREF", (10, 16, 16), with_ref=False)
+    sess = StudioSession(
+        title="External Adapter Live Eval Session",
+        cases={
+            "CASE_FULL": train_case,
+            "CASE_BIG": case_big,
+            "CASE_NOREF": case_noref,
+        },
+    )
+    ws = StudioWorkspace(
+        sess,
+        preset_key="dicom_study",
+        adapters=adapters,
+        default_model_key="pt_trained",
+        include_demo_adapters=False,
+    )
+
+    # Re-registering with explicit custom weights_status sets is_demo_adapter=False
+    reg = ws.register_adapter(
+        "pt_trained", pt_prob, weights_status="trained_local", set_active=True
+    )
+    assert reg["is_demo_adapter"] is False
+    assert reg["weights_status"] == "trained_local"
+    assert reg["checkpoint_sha256"] == expected_sha
+
+    server = create_studio_server(ws, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        # 1. Verify /api/workspace/status exposes external metadata without raw paths
+        code, _, raw = _http_get(f"{base}/api/workspace/status")
+        assert code == 200
+        status_json = raw.decode("utf-8")
+        assert str(tmp_path) not in status_json
+        assert "private_models" not in status_json
+        assert "tiny_seg_trained.pt" not in status_json
+        st_data = json.loads(status_json)
+        by_key = {m["key"]: m for m in st_data["available_models"]}
+        assert by_key["pt_trained"]["is_demo_adapter"] is False
+        assert by_key["pt_trained"]["weights_status"] == "trained_local"
+        assert by_key["pt_trained"]["checkpoint_sha256"] == expected_sha
+
+        # 2. Ensure NO HTTP checkpoint-loading endpoint exists
+        code, _, _ = _http_post(f"{base}/api/workspace/load-checkpoint", {"path": str(ckpt_path)})
+        assert code == 404
+
+        # 3. Full-volume live evaluation via POST /api/workspace/evaluate (CASE_FULL only)
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/evaluate",
+            {"case_ids": ["CASE_FULL"], "threshold": 0.5},
+        )
+        assert code == 200
+        eval_full = json.loads(raw.decode("utf-8"))
+        assert eval_full["evaluation_scope"] == "full_volume"
+        assert eval_full["n_evaluated_full"] == 1
+        assert eval_full["n_evaluated_cropped"] == 0
+        assert eval_full["n_missing_reference"] == 0
+        assert eval_full["manifest"]["model"]["checkpoint_sha256"] == expected_sha
+        assert str(tmp_path) not in json.dumps(eval_full)
+        assert "private_models" not in json.dumps(eval_full)
+
+        # Verify exact Dice parity against direct evaluate_segmentation
+        direct_pred = pt_prob.predict(train_case.image).probabilities["output"][0, 0] >= 0.5
+        direct_pred_img = SpatialImage(
+            array=np.asarray(direct_pred, dtype=np.bool_),
+            geometry=train_case.image.geometry,
+            intensity_unit="mask",
+        )
+        direct_seg = evaluate_segmentation(direct_pred_img, train_case.reference_mask)
+        eval_case_full = ws.session.cases["CASE_FULL"]
+        assert eval_case_full.prediction_mask is not None
+        assert eval_case_full.error_map is not None
+        assert eval_case_full.metrics["dice"] == pytest.approx(direct_seg.dice)
+        assert eval_case_full.metrics["surface_dice"] == pytest.approx(direct_seg.surface_dice)
+        assert ws.session.cohort is not None
+        assert ws.session.cohort.overall["dice"].mean == pytest.approx(direct_seg.dice)
+
+        # 4. Explorer works cleanly on default output_name="output" (no "seg" KeyError)
+        code, _, raw = _http_get(f"{base}/api/explorer/overview?case_id=CASE_FULL")
+        assert code == 200
+        ex_ov = json.loads(raw.decode("utf-8"))
+        assert ex_ov["baseline_mean_prob"] > 0.0
+        assert len(ex_ov["layers"]) >= 1
+
+        code, _, raw = _http_get(f"{base}/api/explorer/layer?case_id=CASE_FULL&layer=stem&slice=5")
+        assert code == 200
+        assert len(json.loads(raw.decode("utf-8"))["channels"]) == 4
+
+        code, _, raw = _http_post(
+            f"{base}/api/explorer/ablate-channels",
+            {"case_id": "CASE_FULL", "layer_name": "stem", "channels": [0], "mode": "zero"},
+        )
+        assert code == 200
+        assert "delta_vs_control" in json.loads(raw.decode("utf-8"))
+
+        code, _, raw = _http_post(
+            f"{base}/api/explorer/occlude",
+            {"case_id": "CASE_FULL", "s": 5, "r": 8, "c": 8, "radius": 3, "fill_value": -100.0},
+        )
+        assert code == 200
+        assert "diff_slice" in json.loads(raw.decode("utf-8"))
+
+        # 5. Raw logits adapter (sigmoid conversion path) works end-to-end
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/run-model",
+            {"model_key": "pt_raw_logits", "case_id": "CASE_FULL"},
+        )
+        assert code == 200
+        code, _, raw = _http_post(
+            f"{base}/api/explorer/ablate-channels",
+            {"case_id": "CASE_FULL", "layer_name": "stem", "channels": [0], "mode": "zero"},
+        )
+        assert code == 200
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/evaluate",
+            {"case_ids": ["CASE_FULL"], "threshold": 0.5},
+        )
+        assert code == 200
+        raw_eval_dice = json.loads(raw.decode("utf-8"))["cohort"]["overall"]["dice"]["mean"]
+        assert raw_eval_dice == pytest.approx(direct_seg.dice)
+
+        # 6. Mixed honesty evaluation: full_volume + cropped_patch + missing_reference_mask
+        code, _, raw = _http_post(f"{base}/api/workspace/evaluate", {})
+        assert code == 200
+        eval_all = json.loads(raw.decode("utf-8"))
+        assert eval_all["evaluation_scope"] == "mixed"
+        assert eval_all["n_evaluated_full"] == 1
+        assert eval_all["n_evaluated_cropped"] == 1
+        assert eval_all["n_missing_reference"] == 1
+        assert eval_all["case_scopes"] == {
+            "CASE_BIG": "cropped_patch",
+            "CASE_FULL": "full_volume",
+            "CASE_NOREF": "prediction_only",
+        }
+        finding_codes = {fd["code"] for fd in eval_all["findings"]}
+        assert "evaluation_cropped_patch" in finding_codes
+        assert "missing_reference_mask" in finding_codes
+
+        # Cropped exterior voxels are marked 255 (NOT 0=TN!)
+        big_bundle = ws.session.cases["CASE_BIG"]
+        assert big_bundle.error_map is not None
+        crop_img, ref_crop, crop_slices, _mid = _extract_model_crop(case_big)
+        assert crop_slices is not None
+        assert ref_crop is not None
+        err_arr = np.asarray(big_bundle.error_map.array)
+        in_crop = np.zeros(err_arr.shape, dtype=bool)
+        in_crop[crop_slices[0], crop_slices[1], crop_slices[2]] = True
+        assert np.all(err_arr[~in_crop] == _UNEVALUATED_ERROR_CODE)
+        assert np.all(err_arr[~in_crop] != 0)
+        assert set(np.unique(err_arr[in_crop]).tolist()).issubset({0, 1, 2, 3})
+
+        # Verify cropped metrics strictly match ref_crop vs pred_crop
+        pred_big_crop = pt_logits.predict(crop_img).logits["output"][0, 0] >= 0.0
+        direct_crop_seg = evaluate_segmentation(
+            SpatialImage(array=pred_big_crop, geometry=crop_img.geometry, intensity_unit="mask"),
+            SpatialImage(array=ref_crop, geometry=crop_img.geometry, intensity_unit="mask"),
+        )
+        assert big_bundle.metrics["dice"] == pytest.approx(direct_crop_seg.dice)
+
+        # Save/load preserves unevaluated sentinel 255 cleanly
+        save_dir = tmp_path / "eval_session_roundtrip"
+        ws.session.save(save_dir)
+        reloaded = StudioSession.load(save_dir)
+        rel_err = np.asarray(reloaded.cases["CASE_BIG"].error_map.array)  # type: ignore[union-attr]
+        assert np.all(rel_err[~in_crop] == _UNEVALUATED_ERROR_CODE)
+
+        # Missing reference mask has NO fabricated metrics and NO error_map
+        noref_bundle = ws.session.cases["CASE_NOREF"]
+        assert noref_bundle.prediction_mask is not None
+        assert noref_bundle.error_map is None
+        assert dict(noref_bundle.metrics) == {}
+
+        # Cropped-only evaluation reports evaluation_scope="cropped_patch"
+        code, _, raw = _http_post(f"{base}/api/workspace/evaluate", {"case_ids": ["CASE_BIG"]})
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["evaluation_scope"] == "cropped_patch"
+
+        # Missing-reference-only evaluation reports status="empty", scope="none", cohort=None
+        code, _, raw = _http_post(f"{base}/api/workspace/evaluate", {"case_ids": ["CASE_NOREF"]})
+        assert code == 200
+        eval_empty = json.loads(raw.decode("utf-8"))
+        assert eval_empty["evaluation_scope"] == "none"
+        assert eval_empty["cohort"] is None
+        assert eval_empty["manifest"]["status"] == "empty"
+
+        # Invalid evaluate payloads -> HTTP 400
+        for bad_body in (
+            {"threshold": 1.5},
+            {"threshold": "bad"},
+            {"case_ids": "CASE_FULL"},
+            {"case_ids": ["NO_SUCH_CASE"]},
+        ):
+            code, _, _ = _http_post(f"{base}/api/workspace/evaluate", bad_body)
+            assert code == 400
+
+        # 7. MonaiSlidingWindowAdapter registration, 422 on activations, occlusion & eval
+        if has_monai:
+            code, _, raw = _http_post(
+                f"{base}/api/workspace/run-model",
+                {"model_key": "monai_sw", "case_id": "CASE_FULL"},
+            )
+            assert code == 200
+            monai_ov = json.loads(raw.decode("utf-8"))
+            assert monai_ov["executed_graph"] is None
+            assert monai_ov["layers"] == []
+            assert "activations" not in monai_ov["model_spec"]["capabilities"]
+
+            code, _, _ = _http_get(f"{base}/api/explorer/layer?case_id=CASE_FULL&layer=stem")
+            assert code == 422
+            code, _, _ = _http_post(
+                f"{base}/api/explorer/ablate-channels",
+                {"case_id": "CASE_FULL", "layer_name": "stem", "channels": [0]},
+            )
+            assert code == 422
+
+            code, _, raw = _http_post(
+                f"{base}/api/explorer/occlude",
+                {"case_id": "CASE_FULL", "s": 5, "r": 8, "c": 8, "radius": 3, "fill_value": -100.0},
+            )
+            assert code == 200
+            assert "diff_slice" in json.loads(raw.decode("utf-8"))
+
+            code, _, raw = _http_post(
+                f"{base}/api/workspace/evaluate",
+                {"case_ids": ["CASE_FULL"], "threshold": 0.5},
+            )
+            assert code == 200
+            monai_eval = json.loads(raw.decode("utf-8"))
+            assert monai_eval["manifest"]["model"]["checkpoint_sha256"] == expected_sha
+            monai_prob = adapters["monai_sw"].predict(train_case.image).probabilities["output"]
+            monai_pred = monai_prob[0, 0] >= 0.5
+            monai_direct = evaluate_segmentation(
+                SpatialImage(
+                    array=np.asarray(monai_pred, dtype=np.bool_),
+                    geometry=train_case.image.geometry,
+                    intensity_unit="mask",
+                ),
+                train_case.reference_mask,
+            )
+            assert monai_eval["cohort"]["overall"]["dice"]["mean"] == pytest.approx(
+                monai_direct.dice
+            )
+
+        # Determinism check: identical fresh workspace yields identical run_id & cache_key
+        ws_a = StudioWorkspace(
+            sess, adapters={"pt": pt_prob}, default_model_key="pt", include_demo_adapters=False
+        )
+        ws_b = StudioWorkspace(
+            sess, adapters={"pt": pt_prob}, default_model_key="pt", include_demo_adapters=False
+        )
+        res_a = ws_a.evaluate_active_model(case_ids=["CASE_FULL"])
+        res_b = ws_b.evaluate_active_model(case_ids=["CASE_FULL"])
+        assert res_a["manifest"]["run_id"] == res_b["manifest"]["run_id"]
+        assert res_a["manifest"]["cache_key"] == res_b["manifest"]["cache_key"]
     finally:
         server.shutdown()
         server.server_close()

@@ -344,6 +344,7 @@
           <div class="controls">
             <label>Target Case: <select id="ws-run-case"></select></label>
             <button id="btn-run-model" class="btn btn-primary" type="button">Run Model &amp; Open Neural Explorer</button>
+            <button id="btn-evaluate-cohort" class="btn" type="button">Evaluate Cohort &amp; Update Provenance</button>
           </div>
           <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;">
           <h4>Load or Save Offline Session Bundle (<code>session.json</code>)</h4>
@@ -1047,12 +1048,12 @@
         const vx = await fetchJson(`/api/cases/${encodeURIComponent(cid)}/voxel?s=${s}&r=${r}&c=${c}${maskQuery}`);
         if (seq !== state.voxelSeq || cid !== state.activeCase || maskKey !== effectiveMaskKey()) return;
         const ovText = Object.entries(vx.overlays || {}).map(([k, o]) => `${k}=${o.value.toFixed(3)} ${o.unit}`).join(" | ");
-        const errLabels = { 0: "TN", 1: "TP", 2: "FP", 3: "FN" };
+        const errLabels = { 0: "TN", 1: "TP", 2: "FP", 3: "FN", 255: "UNEVALUATED" };
         const maskSuffix = vx.reference_mask_key ? ` (${vx.reference_mask_key})` : "";
         document.getElementById("voxel-readout").textContent =
           `Crosshair (S,R,C)=[${s}, ${r}, ${c}] | LPS (mm)=[${vx.lps_mm.join(", ")}] | ` +
           `Intensity=${vx.intensity.toFixed(2)} ${vx.intensity_unit} | ` +
-          `GT=${vx.in_reference_mask}${maskSuffix} Pred=${vx.in_prediction_mask} Err=${vx.error_code == null ? "-" : errLabels[vx.error_code]}` +
+          `GT=${vx.in_reference_mask}${maskSuffix} Pred=${vx.in_prediction_mask} Err=${vx.error_code == null ? "-" : (errLabels[vx.error_code] ?? String(vx.error_code))}` +
           (ovText ? ` | Overlays: ${ovText}` : "");
       } catch (err) {
         if (seq === state.voxelSeq) document.getElementById("voxel-readout").textContent = String(err);
@@ -1434,9 +1435,11 @@
       }
 
       const graph = exp.executed_graph;
-      if (!graph) {
+      const hasActivations = caps.has("activations");
+      if (!graph || !hasActivations) {
+        const adapterLabel = exp.model_spec?.adapter || exp.model_spec?.framework || "adapter";
         document.getElementById("exp-arch-svg").innerHTML =
-          `<div class="banner"><strong>Black-Box Adapter (${esc(exp.model_spec.name)}):</strong> Lacks <code>activations</code> capability — internal layer feature maps &amp; channel ablation fail explicitly while Spatial Occlusion still runs below.</div>`;
+          `<div class="banner banner-info"><strong>Capability-Limited Adapter (${esc(exp.model_spec.name)} · ${esc(adapterLabel)}):</strong> Lacks <code>activations</code> capability (layer inspection and channel ablation return HTTP 422). Baseline probability maps and <strong>Spatial Occlusion</strong> remain usable below.</div>`;
         document.getElementById("graph-unexecuted").innerHTML = "";
         return;
       }
@@ -1565,27 +1568,36 @@
     async function runLiveChannelAblation() {
       const exp = state.explorer;
       if (!exp) return;
+      if (!(exp.model_spec?.capabilities || []).includes("activations")) {
+        document.getElementById("exp-delta-summary").textContent =
+          "Channel ablation unavailable: adapter lacks activations capability (HTTP 422). Use Spatial Occlusion.";
+        return;
+      }
       if (state.mutedChannels.size === 0) {
         updateExplorerOutputs(exp.baseline_prob_slice, exp.baseline_prob_slice, null, `Baseline mean target prob = ${fmt(exp.baseline_mean_prob, 4)} (click any channel tile to ablate)`);
         return;
       }
       const layer = document.getElementById("exp-layer-select").value;
       const mode = document.getElementById("exp-ablate-mode").value;
-      const res = await postJson("/api/explorer/ablate-channels", {
-        case_id: exp.case_id,
-        layer_name: layer,
-        channels: [...state.mutedChannels],
-        mode,
-        slice: exp.slice_index,
-      });
-      updateExplorerOutputs(
-        res.baseline_prob_slice,
-        res.intervened_prob_slice,
-        res.diff_slice,
-        `Ablated ${res.layer_name} ch[${res.channels.join(",")}] (${res.mode}) | ` +
-        `${fmt(res.baseline_scalar, 4)} -> ${fmt(res.intervened_scalar, 4)} (Δ=${fmt(res.target_delta, 5)}) | ` +
-        `Matched Random Ctrl Mean Δ=${fmt(res.target_delta - (res.delta_vs_control ?? 0), 5)}`
-      );
+      try {
+        const res = await postJson("/api/explorer/ablate-channels", {
+          case_id: exp.case_id,
+          layer_name: layer,
+          channels: [...state.mutedChannels],
+          mode,
+          slice: exp.slice_index,
+        });
+        updateExplorerOutputs(
+          res.baseline_prob_slice,
+          res.intervened_prob_slice,
+          res.diff_slice,
+          `Ablated ${res.layer_name} ch[${res.channels.join(",")}] (${res.mode}) | ` +
+          `${fmt(res.baseline_scalar, 4)} -> ${fmt(res.intervened_scalar, 4)} (Δ=${fmt(res.target_delta, 5)}) | ` +
+          `Matched Random Ctrl Mean Δ=${fmt(res.target_delta - (res.delta_vs_control ?? 0), 5)}`
+        );
+      } catch (err) {
+        document.getElementById("exp-delta-summary").textContent = `Ablation error: ${err.message}`;
+      }
     }
 
     async function loadExplorer(caseId = null) {
@@ -1613,15 +1625,24 @@
         "gray",
         { r: state.occCenter.r, c: state.occCenter.c, radius: Number(document.getElementById("occ-radius").value) }
       );
+      const expCaps = new Set(exp.model_spec?.capabilities || []);
+      const canInspectLayers = expCaps.has("activations");
       updateExplorerOutputs(
         exp.baseline_prob_slice,
         exp.baseline_prob_slice,
         null,
-        `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Click a channel tile or Run Occlusion`
+        canInspectLayers
+          ? `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Click a channel tile or Run Occlusion`
+          : `Baseline mean P(fg) = ${fmt(exp.baseline_mean_prob, 4)} | Activations unavailable (HTTP 422); Spatial Occlusion remains usable`
       );
 
       const lSel = document.getElementById("exp-layer-select");
+      const modeSel = document.getElementById("exp-ablate-mode");
+      const clrBtn = document.getElementById("btn-clear-ch");
       lSel.innerHTML = "";
+      lSel.disabled = !canInspectLayers;
+      modeSel.disabled = !canInspectLayers;
+      clrBtn.disabled = !canInspectLayers;
       const convLayers = (exp.layers || []).filter(l => l.output_shape && l.output_shape.length === 5);
       convLayers.forEach(l => {
         const o = document.createElement("option");
@@ -1629,9 +1650,14 @@
         o.textContent = `${l.node_id} (${l.n_channels} ch)`;
         lSel.appendChild(o);
       });
-      if (convLayers.length > 0) {
+      if (canInspectLayers && convLayers.length > 0) {
         await loadExplorerLayer(convLayers[0].layer_name);
+      } else if (!canInspectLayers) {
+        document.getElementById("exp-layer-meta").textContent = "activations:NO (HTTP 422)";
+        document.getElementById("exp-fmap-grid").innerHTML =
+          "<div class='banner banner-info' style='margin:0;'><strong>Capability-Limited Adapter:</strong> Layer feature maps and channel ablation require <code>activations</code> capability (unsupported routes return HTTP 422). Use <strong>Baseline Prob</strong> and <strong>Spatial Occlusion</strong> instead.</div>";
       } else {
+        document.getElementById("exp-layer-meta").textContent = "";
         document.getElementById("exp-fmap-grid").innerHTML = "<p class='muted'>Layer feature maps unavailable for this adapter.</p>";
       }
     }
@@ -1680,23 +1706,27 @@
 
       document.getElementById("btn-run-occ").addEventListener("click", async () => {
         if (!state.explorer || !state.occCenter) return;
-        const res = await postJson("/api/explorer/occlude", {
-          case_id: state.explorer.case_id,
-          s: state.occCenter.s,
-          r: state.occCenter.r,
-          c: state.occCenter.c,
-          radius: Number(occRad.value),
-          fill_value: Number(document.getElementById("occ-fill").value),
-        });
-        const flat = res.occluded_input_slice.flat();
-        drawHeatmap2d(document.getElementById("cvs-exp-input"), res.occluded_input_slice, Math.min(...flat), Math.max(...flat), "gray");
-        updateExplorerOutputs(
-          res.baseline_prob_slice,
-          res.intervened_prob_slice,
-          res.diff_slice,
-          `Spherical Occlusion r=${res.radius} @ [${res.center.join(",")}] (fill=${res.fill_value}) | ` +
-          `${fmt(res.baseline_scalar, 4)} -> ${fmt(res.intervened_scalar, 4)} (Δ=${fmt(res.target_delta, 5)})`
-        );
+        try {
+          const res = await postJson("/api/explorer/occlude", {
+            case_id: state.explorer.case_id,
+            s: state.occCenter.s,
+            r: state.occCenter.r,
+            c: state.occCenter.c,
+            radius: Number(occRad.value),
+            fill_value: Number(document.getElementById("occ-fill").value),
+          });
+          const flat = res.occluded_input_slice.flat();
+          drawHeatmap2d(document.getElementById("cvs-exp-input"), res.occluded_input_slice, Math.min(...flat), Math.max(...flat), "gray");
+          updateExplorerOutputs(
+            res.baseline_prob_slice,
+            res.intervened_prob_slice,
+            res.diff_slice,
+            `Spherical Occlusion r=${res.radius} @ [${res.center.join(",")}] (fill=${res.fill_value}) | ` +
+            `${fmt(res.baseline_scalar, 4)} -> ${fmt(res.intervened_scalar, 4)} (Δ=${fmt(res.target_delta, 5)})`
+          );
+        } catch (err) {
+          document.getElementById("exp-delta-summary").textContent = `Occlusion error: ${err.message}`;
+        }
       });
 
       document.getElementById("btn-reset-exp").addEventListener("click", () => {
@@ -1932,17 +1962,22 @@
       mList.innerHTML = ws.available_models.map(m => {
         const statusBadge = m.is_demo_adapter
           ? `<span class="pill pill-warn-sm">DEMO: ${esc(m.weights_status || "untrained")}</span>`
+          : `<span class="pill pill-ok">${esc(m.weights_status || "external_registered")}</span>`;
+        const shaBadge = (!m.is_demo_adapter && m.checkpoint_sha256)
+          ? `<span class="pill pill-off mono" title="checkpoint_sha256: ${esc(m.checkpoint_sha256)}">sha256:${esc(m.checkpoint_sha256.slice(0, 12))}</span>`
           : "";
         return `<label style="display:block;margin-bottom:6px;cursor:pointer;">
           <input type="radio" name="ws-model-radio" value="${esc(m.key)}" ${ws.active_model_key === m.key ? "checked" : ""}/>
           <strong>${esc(m.name)}</strong> <span class="muted">(${esc(m.framework)})</span>
-          ${statusBadge}
+          ${statusBadge}${shaBadge}
           <span style="margin-left:6px;">${m.capabilities.map(c => `<span class="pill pill-ok">${esc(c)}</span>`).join("")}</span>
         </label>`;
       }).join("");
       const activeModel = ws.available_models.find(m => m.key === ws.active_model_key);
       if (activeModel?.is_demo_adapter && isNonSyntheticSession) {
         mList.innerHTML += `<div class="banner" style="margin-top:8px;margin-bottom:0;"><strong>Demo Adapter Notice:</strong> Built-in adapters use rule-based or synthetic untrained weights (<code>${esc(activeModel.weights_status || "untrained")}</code>). Outputs on non-synthetic session <code>${esc(ws.preset_key)}</code> are for software verification only — not clinically validated.</div>`;
+      } else if (activeModel && activeModel.is_demo_adapter === false) {
+        // Registered external adapter: suppress demo-adapter warning banner.
       } else if (ws.available_models.some(m => m.is_demo_adapter)) {
         mList.innerHTML += `<p class="muted" style="margin-top:6px;margin-bottom:0;">Built-in demo adapters use rule-based or synthetic untrained weights (not clinically validated).</p>`;
       }
@@ -2152,6 +2187,35 @@
         }
       });
 
+      document.getElementById("btn-evaluate-cohort").addEventListener("click", async () => {
+        const btn = document.getElementById("btn-evaluate-cohort");
+        const selectedKey = document.querySelector('input[name="ws-model-radio"]:checked')?.value || state.wsStatus.active_model_key;
+        const case_id = document.getElementById("ws-run-case").value;
+        const wMsg = document.getElementById("workspace-status-msg");
+        btn.disabled = true;
+        wMsg.style.color = "";
+        wMsg.textContent = `Evaluating cohort with ${selectedKey} and updating provenance...`;
+        try {
+          if (selectedKey && selectedKey !== state.wsStatus.active_model_key) {
+            await postJson("/api/workspace/run-model", { model_key: selectedKey, case_id });
+          }
+          const evalRes = await postJson("/api/workspace/evaluate", {});
+          await refreshSessionViews(case_id);
+          const shaShort = evalRes.model_spec?.checkpoint_sha256
+            ? ` · sha256:${evalRes.model_spec.checkpoint_sha256.slice(0, 12)}`
+            : "";
+          wMsg.textContent =
+            `Evaluated ${evalRes.model_key} (${evalRes.evaluation_scope}: ` +
+            `${evalRes.n_evaluated_full} full, ${evalRes.n_evaluated_cropped} cropped, ` +
+            `${evalRes.n_missing_reference} missing ref)${shaShort}.`;
+        } catch (err) {
+          wMsg.style.color = "var(--rose)";
+          wMsg.textContent = "Evaluation error: " + err.message;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
       document.getElementById("btn-load-session").addEventListener("click", async () => {
         const p = document.getElementById("session-dir-input").value.trim();
         const msg = document.getElementById("session-io-msg");
@@ -2254,6 +2318,14 @@
       const manifests = await fetchJson("/api/manifests");
       state.manifestsText = JSON.stringify(manifests, null, 2);
       document.getElementById("manifest-body").textContent = state.manifestsText;
+      const latestEval = [...manifests].reverse().find(m => m.workflow === "studio.evaluate_cohort");
+      if (latestEval?.outputs?.evaluation_scope) {
+        const scope = latestEval.outputs.evaluation_scope;
+        const cMetaEl = document.getElementById("cohort-meta");
+        if (cMetaEl) {
+          cMetaEl.textContent += ` · Scope: ${scope}`;
+        }
+      }
     }
 
     async function init() {

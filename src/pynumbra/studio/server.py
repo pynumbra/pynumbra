@@ -303,6 +303,26 @@ def create_studio_server(
                         HTTPStatus.OK, workspace.run_model_on_case(model_key, case_id=cid)
                     )
                     return
+                if path == "/api/workspace/evaluate":
+                    raw_case_ids = body.get("case_ids")
+                    case_ids: list[str] | None = None
+                    if raw_case_ids is not None:
+                        if not isinstance(raw_case_ids, list) or not all(
+                            isinstance(x, str) for x in cast(list[Any], raw_case_ids)
+                        ):
+                            raise InputError("Field 'case_ids' must be a list of strings or null.")
+                        case_ids = list(cast(list[str], raw_case_ids))
+                    raw_thr = body.get("threshold", 0.5)
+                    if isinstance(raw_thr, bool) or not isinstance(raw_thr, int | float):
+                        raise InputError("Field 'threshold' must be a numeric value in [0, 1].")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.evaluate_active_model(
+                            case_ids=case_ids,
+                            threshold=float(raw_thr),
+                        ),
+                    )
+                    return
                 if path == "/api/explorer/ablate-channels":
                     cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
                     layer = str(body.get("layer_name", ""))

@@ -165,6 +165,7 @@ from pynumbra.models import (
     PyTorchModelAdapter,
     ScikitLearnModelAdapter,
     TargetSpec,
+    load_torch_state_dict,
     trace_executed_graph,
 )
 from pynumbra.studio import (
@@ -334,6 +335,7 @@ __all__ = [
     "load_rtdose",
     "load_rtplan",
     "load_rtstruct",
+    "load_torch_state_dict",
     "map_roi_names",
     "plot_decision_curve",
     "plot_dvh_curves",

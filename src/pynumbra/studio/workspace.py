@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.util
+import json
+import math
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,14 +26,21 @@ from pynumbra.analysis.comparison import compare_model_adapters
 from pynumbra.analysis.discovery import discover_failure_modes
 from pynumbra.analysis.representation import fit_reference_pca
 from pynumbra.analysis.uncertainty import calibration_metrics, risk_coverage_curve
+from pynumbra.artifacts.hashing import sha256_array
 from pynumbra.artifacts.run_manifest import build_run_manifest
 from pynumbra.core.dvh import compute_dvh
+from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
-from pynumbra.core.identity import CaseRef
+from pynumbra.core.identity import CaseRef, validate_identifier
 from pynumbra.core.image import SpatialImage
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
-from pynumbra.errors import CapabilityError, ContractViolationError, InputError
+from pynumbra.errors import (
+    CapabilityError,
+    ContractViolationError,
+    InputError,
+    UnsupportedInputError,
+)
 from pynumbra.evaluation.classification import evaluate_classification
 from pynumbra.evaluation.cohort import CaseMetricRecord, aggregate_cohort_metrics
 from pynumbra.evaluation.dose import evaluate_dose_prediction
@@ -39,7 +49,14 @@ from pynumbra.evaluation.extraction import evaluate_structured_extraction
 from pynumbra.evaluation.segmentation import build_error_map, evaluate_segmentation
 from pynumbra.evaluation.survival import evaluate_survival
 from pynumbra.models.callable import CallableModelAdapter
-from pynumbra.models.contracts import ModelAdapter, ModelCapability, ModelTask, TargetSpec
+from pynumbra.models.contracts import (
+    ModelAdapter,
+    ModelCapability,
+    ModelSpec,
+    ModelTask,
+    PredictionBundle,
+    TargetSpec,
+)
 from pynumbra.models.graph import trace_executed_graph
 from pynumbra.studio.session import (
     StudioCaseBundle,
@@ -77,11 +94,131 @@ class DicomLoadFn(Protocol):
 
 
 _MAX_LIVE_VOXELS = 24 * 96 * 96
+_UNEVALUATED_ERROR_CODE = 255
 _DEMO_ADAPTER_WEIGHTS_STATUS: dict[str, str] = {
     "hu_threshold_blackbox": "rule_based_demo",
     "pytorch_3d_cnn": "synthetic_untrained",
     "multimodal_fusion": "synthetic_untrained",
 }
+
+_ExtractedSource = Literal["probabilities", "masks", "logits"]
+
+
+def _finite_or_none(value: float) -> float | None:
+    return float(value) if math.isfinite(value) else None
+
+
+def _extract_foreground_volume(
+    bundle: PredictionBundle,
+    *,
+    preferred_name: str = "seg",
+) -> tuple[str, _ExtractedSource, int | None, NDArray[np.float32]]:
+    """Extract a 3D ``(slice, row, column)`` foreground probability or mask volume.
+
+    Prefers ``probabilities``, then ``masks``, then sigmoid-converted ``logits``.
+    Within the chosen container, selects ``preferred_name`` (``"seg"``) when
+    present; otherwise selects the first available output key.
+
+    Raises
+    ------
+    UnsupportedInputError
+        If the bundle exposes no supported container or an unsupported array rank.
+    ContractViolationError
+        If the selected output array is empty, non-finite, or has an invalid batch/channel size.
+    """
+    source: _ExtractedSource
+    mapping: Mapping[str, NDArray[Any]]
+    if bundle.probabilities:
+        source = "probabilities"
+        mapping = bundle.probabilities
+    elif bundle.masks:
+        source = "masks"
+        mapping = bundle.masks
+    elif bundle.logits:
+        source = "logits"
+        mapping = bundle.logits
+    else:
+        raise UnsupportedInputError(
+            "PredictionBundle contains no probabilities, masks, or logits output for "
+            "3D segmentation extraction."
+        )
+
+    out_name = preferred_name if preferred_name in mapping else next(iter(mapping))
+    raw = np.asarray(mapping[out_name], dtype=np.float32)
+    if raw.size == 0:
+        raise ContractViolationError(
+            f"Prediction output {out_name!r} in {source!r} must not be empty."
+        )
+    if not np.all(np.isfinite(raw)):
+        raise ContractViolationError(
+            f"Prediction output {out_name!r} in {source!r} contains non-finite values."
+        )
+
+    if source == "logits":
+        clipped = np.clip(raw.astype(np.float64), -60.0, 60.0)
+        raw = (1.0 / (1.0 + np.exp(-clipped))).astype(np.float32)
+
+    class_idx: int | None
+    vol: NDArray[np.float32]
+    if raw.ndim == 3:
+        class_idx = None
+        vol = raw
+    elif raw.ndim == 4:
+        if raw.shape[0] != 1:
+            raise UnsupportedInputError(
+                f"Ambiguous 4D output {out_name!r} with shape {raw.shape}; expected "
+                "(1, slice, row, column), (slice, row, column), "
+                "or (1, channel, slice, row, column)."
+            )
+        class_idx = 0
+        vol = raw[0]
+    elif raw.ndim == 5:
+        if raw.shape[0] != 1:
+            raise ContractViolationError(
+                f"Expected batch size 1 for 5D output {out_name!r}, got shape {raw.shape}."
+            )
+        if raw.shape[1] < 1:
+            raise ContractViolationError(
+                f"5D output {out_name!r} must have at least one channel, got shape {raw.shape}."
+            )
+        if raw.shape[1] >= 2:
+            class_idx = 1
+            vol = raw[0, 1]
+        else:
+            class_idx = 0
+            vol = raw[0, 0]
+    else:
+        raise UnsupportedInputError(
+            f"Unsupported output rank {raw.ndim} for {out_name!r} (shape {raw.shape}); expected "
+            "3D, 4D (1, slice, row, column), or 5D (1, channel, slice, row, column)."
+        )
+
+    return out_name, source, class_idx, np.asarray(vol, dtype=np.float32)
+
+
+def _validate_adapter_conformance(key: str, adapter: ModelAdapter) -> None:
+    """Validate identifier key and minimal ``ModelAdapter`` runtime protocol conformance."""
+    if type(key) is not str:
+        raise InputError(f"Adapter key must be a non-empty string, got {type(key).__name__}.")
+    validate_identifier("model_key", key)
+    spec = getattr(adapter, "spec", None)
+    if not isinstance(spec, ModelSpec):
+        raise ContractViolationError(
+            f"Adapter {key!r} must expose a ModelSpec instance via '.spec'."
+        )
+    predict_fn = getattr(adapter, "predict", None)
+    if not callable(predict_fn):
+        raise ContractViolationError(f"Adapter {key!r} must implement a callable '.predict()'.")
+    caps_fn = getattr(adapter, "capabilities", None)
+    if not callable(caps_fn):
+        raise ContractViolationError(
+            f"Adapter {key!r} must implement a callable '.capabilities()'."
+        )
+    caps = caps_fn()
+    if not isinstance(caps, frozenset | set) or ModelCapability.PREDICT not in caps:
+        raise ContractViolationError(
+            f"Adapter {key!r} capabilities() must include ModelCapability.PREDICT."
+        )
 
 
 def _downsample_map_2d(arr2d: np.ndarray, *, max_dim: int = 64) -> list[list[float]]:
@@ -765,6 +902,9 @@ class StudioWorkspace:
         preset_key: str = "custom",
         dicom_scanner: DicomScanFn | None = None,
         dicom_loader: DicomLoadFn | None = None,
+        adapters: Mapping[str, ModelAdapter] | None = None,
+        default_model_key: str | None = None,
+        include_demo_adapters: bool = True,
     ) -> None:
         self._lock = threading.RLock()
         self._session = session
@@ -772,13 +912,39 @@ class StudioWorkspace:
         self._dicom_scanner = dicom_scanner
         self._dicom_loader = dicom_loader
         self._has_torch = importlib.util.find_spec("torch") is not None
-        self._active_model_key: str = (
-            "multimodal_fusion"
-            if preset_key == "brain_rn_multimodal" and self._has_torch
-            else ("pytorch_3d_cnn" if self._has_torch else "hu_threshold_blackbox")
-        )
         self._adapters: dict[str, ModelAdapter] = {}
-        self._init_adapters()
+        self._adapter_meta: dict[str, tuple[bool, str]] = {}
+
+        if include_demo_adapters:
+            self._init_adapters()
+
+        if adapters is not None:
+            for key, adp in adapters.items():
+                self.register_adapter(key, adp, weights_status="external_registered")
+
+        if not self._adapters:
+            raise InputError(
+                "StudioWorkspace requires at least one registered model adapter when "
+                "include_demo_adapters=False."
+            )
+
+        if default_model_key is not None:
+            if default_model_key not in self._adapters:
+                raise InputError(
+                    f"Unknown default_model_key {default_model_key!r}; "
+                    f"available keys: {sorted(self._adapters)}."
+                )
+            self._active_model_key = default_model_key
+        elif preset_key == "brain_rn_multimodal" and "multimodal_fusion" in self._adapters:
+            self._active_model_key = "multimodal_fusion"
+        elif adapters and not include_demo_adapters:
+            self._active_model_key = next(iter(adapters))
+        elif "pytorch_3d_cnn" in self._adapters:
+            self._active_model_key = "pytorch_3d_cnn"
+        elif "hu_threshold_blackbox" in self._adapters:
+            self._active_model_key = "hu_threshold_blackbox"
+        else:
+            self._active_model_key = sorted(self._adapters)[0]
 
     def _init_adapters(self) -> None:
         self._adapters["hu_threshold_blackbox"] = CallableModelAdapter(
@@ -788,9 +954,68 @@ class StudioWorkspace:
             output_name="seg",
             output_kind="masks",
         )
+        self._adapter_meta["hu_threshold_blackbox"] = (
+            True,
+            _DEMO_ADAPTER_WEIGHTS_STATUS["hu_threshold_blackbox"],
+        )
         if self._has_torch:
             self._adapters["pytorch_3d_cnn"] = _make_torch_seg_adapter()
+            self._adapter_meta["pytorch_3d_cnn"] = (
+                True,
+                _DEMO_ADAPTER_WEIGHTS_STATUS["pytorch_3d_cnn"],
+            )
             self._adapters["multimodal_fusion"] = _make_torch_brain_fusion_adapter()
+            self._adapter_meta["multimodal_fusion"] = (
+                True,
+                _DEMO_ADAPTER_WEIGHTS_STATUS["multimodal_fusion"],
+            )
+
+    def register_adapter(
+        self,
+        key: str,
+        adapter: ModelAdapter,
+        *,
+        weights_status: str = "external_registered",
+        set_active: bool = False,
+    ) -> dict[str, Any]:
+        """Register an external :class:`~pynumbra.models.contracts.ModelAdapter`.
+
+        Parameters
+        ----------
+        key : str
+            Pseudonymous identifier matching ``^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$``.
+        adapter : ModelAdapter
+            Adapter instance exposing ``spec`` (:class:`ModelSpec`), callable
+            ``capabilities()``, and callable ``predict()``.
+        weights_status : str, optional
+            Explicit provenance label (e.g., ``"external_registered"`` or
+            ``"trained_local"``). Must be non-empty.
+        set_active : bool, optional
+            When ``True``, immediately activate ``key``. Defaults to ``False``.
+
+        Returns
+        -------
+        dict[str, Any]
+            Path-free registered adapter summary matching ``status_dict()`` entries.
+        """
+        _validate_adapter_conformance(key, adapter)
+        if type(weights_status) is not str or not weights_status.strip():
+            raise ContractViolationError("weights_status must be a non-empty string.")
+        status_clean = weights_status.strip()
+        with self._lock:
+            self._adapters[key] = adapter
+            self._adapter_meta[key] = (False, status_clean)
+            if set_active:
+                self._active_model_key = key
+            return {
+                "key": key,
+                "name": adapter.spec.name,
+                "framework": adapter.spec.framework,
+                "capabilities": sorted(c.value for c in adapter.capabilities()),
+                "is_demo_adapter": False,
+                "weights_status": status_clean,
+                "checkpoint_sha256": adapter.spec.checkpoint_sha256,
+            }
 
     @property
     def session(self) -> StudioSession:
@@ -838,10 +1063,12 @@ class StudioWorkspace:
                         "name": adp.spec.name,
                         "framework": adp.spec.framework,
                         "capabilities": sorted(c.value for c in adp.capabilities()),
-                        "is_demo_adapter": k in _DEMO_ADAPTER_WEIGHTS_STATUS,
-                        "weights_status": _DEMO_ADAPTER_WEIGHTS_STATUS.get(k, "external_unknown"),
+                        "is_demo_adapter": meta[0],
+                        "weights_status": meta[1],
+                        "checkpoint_sha256": adp.spec.checkpoint_sha256,
                     }
                     for k, adp in sorted(self._adapters.items())
+                    for meta in (self._adapter_meta.get(k, (False, "external_registered")),)
                 ],
                 "can_scan_dicom": self._dicom_scanner is not None
                 and self._dicom_loader is not None,
@@ -855,12 +1082,12 @@ class StudioWorkspace:
             if preset_key == "rt_demo":
                 self._session = build_demo_session()
                 self._preset_key = "rt_demo"
-                if self._has_torch:
+                if "pytorch_3d_cnn" in self._adapters:
                     self._active_model_key = "pytorch_3d_cnn"
             elif preset_key == "brain_rn_multimodal":
                 self._session = build_brain_multimodal_session()
                 self._preset_key = "brain_rn_multimodal"
-                if self._has_torch:
+                if "multimodal_fusion" in self._adapters:
                     self._active_model_key = "multimodal_fusion"
             else:
                 raise InputError(f"Unknown Studio preset {preset_key!r}.")
@@ -976,7 +1203,7 @@ class StudioWorkspace:
             "has_session_json": (target / "session.json").is_file(),
         }
 
-    def _model_input_for_case(
+    def _model_input_with_slices(
         self,
         bundle: StudioCaseBundle,
         adapter: ModelAdapter,
@@ -987,6 +1214,7 @@ class StudioWorkspace:
         SpatialImage | NDArray[np.float32],
         SpatialGeometry,
         NDArray[Any] | None,
+        tuple[slice, slice, slice] | None,
         int,
         bool,
         tuple[int, int, int],
@@ -1039,6 +1267,7 @@ class StudioWorkspace:
                 stacked,
                 crop_img.geometry,
                 ref_crop,
+                crop_slices,
                 mid_s,
                 crop_slices is not None,
                 crop_img.geometry.shape,
@@ -1047,10 +1276,36 @@ class StudioWorkspace:
             crop_img,
             crop_img.geometry,
             ref_crop,
+            crop_slices,
             mid_s,
             crop_slices is not None,
             crop_img.geometry.shape,
         )
+
+    def _model_input_for_case(
+        self,
+        bundle: StudioCaseBundle,
+        adapter: ModelAdapter,
+        *,
+        active_modalities: Mapping[str, bool] | None = None,
+        override_img: SpatialImage | None = None,
+    ) -> tuple[
+        SpatialImage | NDArray[np.float32],
+        SpatialGeometry,
+        NDArray[Any] | None,
+        int,
+        bool,
+        tuple[int, int, int],
+    ]:
+        model_in, geom, ref_crop, _slices, mid_s, was_cropped, crop_shape = (
+            self._model_input_with_slices(
+                bundle,
+                adapter,
+                active_modalities=active_modalities,
+                override_img=override_img,
+            )
+        )
+        return model_in, geom, ref_crop, mid_s, was_cropped, crop_shape
 
     def _replace_session_analysis(
         self,
@@ -1087,6 +1342,332 @@ class StudioWorkspace:
             case_manifests=s.case_manifests,
         )
 
+    def evaluate_active_model(
+        self,
+        *,
+        case_ids: Sequence[str] | None = None,
+        threshold: float = 0.5,
+    ) -> dict[str, Any]:
+        """Evaluate the active adapter across cases and append a deterministic ``RunManifest``.
+
+        Updates ``prediction_mask``, ``error_map``, ``metrics``, ``session.cohort``,
+        and ``session.manifests`` without fabricating metrics for missing reference
+        masks or labeling unevaluated cropped-exterior voxels as true negatives.
+
+        Parameters
+        ----------
+        case_ids : Sequence[str] | None, optional
+            Optional subset of loaded pseudonymous case identifiers. Evaluates all
+            loaded cases when ``None``.
+        threshold : float, optional
+            Binary foreground threshold in ``[0.0, 1.0]`` applied to probability
+            or sigmoid-converted logit outputs. Defaults to ``0.5``.
+
+        Returns
+        -------
+        dict[str, Any]
+            Path-free evaluation summary including ``evaluation_scope``,
+            per-case scopes, updated cohort summary, findings, and ``RunManifest``.
+        """
+        thr = float(threshold)
+        if isinstance(threshold, bool) or not math.isfinite(thr) or not (0.0 <= thr <= 1.0):
+            raise ContractViolationError(
+                f"threshold must be a finite float in [0.0, 1.0], got {threshold!r}."
+            )
+
+        with self._lock:
+            s = self._session
+            adapter = self.active_adapter
+            if case_ids is None:
+                target_ids = sorted(s.cases)
+            else:
+                if not case_ids:
+                    raise InputError("case_ids must be non-empty when provided.")
+                unknown = [cid for cid in case_ids if cid not in s.cases]
+                if unknown:
+                    raise InputError(f"Unknown case_id(s): {', '.join(unknown)}.")
+                target_ids = sorted(dict.fromkeys(case_ids))
+
+            existing_pids: dict[str, str] = {}
+            if s.cohort is not None:
+                for rec in (*s.cohort.records, *s.cohort.excluded_records):
+                    existing_pids[rec.case_ref.case_id] = rec.patient_id
+
+            updated_cases: dict[str, StudioCaseBundle] = dict(s.cases)
+            cohort_records: list[CaseMetricRecord] = []
+            findings: list[Finding] = []
+            input_digests: dict[str, str] = {}
+            output_digests: dict[str, str] = {}
+            case_scopes: dict[str, str] = {}
+            output_names_seen: set[str] = set()
+            evaluated_full = 0
+            evaluated_cropped = 0
+            missing_ref = 0
+
+            for cid in target_ids:
+                bundle = s.cases[cid]
+                model_in, crop_geom, ref_crop, crop_slices, _mid_s, was_cropped, crop_shape = (
+                    self._model_input_with_slices(bundle, adapter)
+                )
+                case_ref = CaseRef(case_id=cid, timepoint=bundle.timepoint)
+                pred_bundle = adapter.predict(model_in, case_ref=case_ref)
+                out_name, out_source, _cls_idx, prob_vol = _extract_foreground_volume(pred_bundle)
+                output_names_seen.add(out_name)
+
+                if prob_vol.shape != crop_shape:
+                    raise ContractViolationError(
+                        f"Adapter output {out_name!r} shape {prob_vol.shape} does not match "
+                        f"expected model input shape {crop_shape} for case {cid!r}."
+                    )
+
+                pred_crop_bool = (
+                    np.asarray(prob_vol > 0.5, dtype=np.bool_)
+                    if out_source == "masks"
+                    else np.asarray(prob_vol >= thr, dtype=np.bool_)
+                )
+
+                full_shape = bundle.image.geometry.shape
+                if was_cropped:
+                    if crop_slices is None:
+                        raise ContractViolationError(
+                            f"Internal crop state missing slices for case {cid!r}."
+                        )
+                    full_pred_arr = np.zeros(full_shape, dtype=np.bool_)
+                    full_pred_arr[crop_slices[0], crop_slices[1], crop_slices[2]] = pred_crop_bool
+                else:
+                    full_pred_arr = pred_crop_bool
+
+                pred_full_img = SpatialImage(
+                    array=full_pred_arr,
+                    geometry=bundle.image.geometry,
+                    intensity_unit="mask",
+                )
+                input_digests[f"case:{cid}:image"] = sha256_array(bundle.image.array)
+                output_digests[f"case:{cid}:prediction_mask"] = sha256_array(full_pred_arr)
+
+                err_img: SpatialImage | None = None
+                new_metrics: dict[str, float | None] = {}
+
+                if bundle.reference_mask is None:
+                    missing_ref += 1
+                    case_scopes[cid] = "prediction_only"
+                    findings.append(
+                        Finding(
+                            code="missing_reference_mask",
+                            severity="warning",
+                            message=(
+                                f"Case {cid!r} has no reference_mask; prediction_mask updated "
+                                "without fabricating segmentation metrics."
+                            ),
+                        )
+                    )
+                else:
+                    input_digests[f"case:{cid}:reference_mask"] = sha256_array(
+                        bundle.reference_mask.array
+                    )
+                    structure_name = bundle.reference_mask_key or "target"
+                    if was_cropped:
+                        assert crop_slices is not None
+                        assert ref_crop is not None
+                        pred_crop_img = SpatialImage(
+                            array=pred_crop_bool,
+                            geometry=crop_geom,
+                            intensity_unit="mask",
+                        )
+                        ref_crop_img = SpatialImage(
+                            array=np.asarray(ref_crop, dtype=np.bool_),
+                            geometry=crop_geom,
+                            intensity_unit="mask",
+                        )
+                        seg = evaluate_segmentation(
+                            pred_crop_img,
+                            ref_crop_img,
+                            structure_name=structure_name,
+                            case_ref=case_ref,
+                        )
+                        err_crop = build_error_map(pred_crop_img, ref_crop_img)
+                        # Exterior voxels outside the evaluated patch are marked 255
+                        # (unevaluated) rather than 0 (true negative).
+                        full_err_arr = np.full(full_shape, _UNEVALUATED_ERROR_CODE, dtype=np.uint8)
+                        full_err_arr[crop_slices[0], crop_slices[1], crop_slices[2]] = np.asarray(
+                            err_crop.array, dtype=np.uint8
+                        )
+                        err_img = SpatialImage(
+                            array=full_err_arr,
+                            geometry=bundle.image.geometry,
+                            intensity_unit="error_code",
+                        )
+                        evaluated_cropped += 1
+                        case_scopes[cid] = "cropped_patch"
+                        findings.append(
+                            Finding(
+                                code="evaluation_cropped_patch",
+                                severity="warning",
+                                message=(
+                                    f"Case {cid!r} exceeds the live CPU voxel budget; metrics "
+                                    f"computed on centered patch {list(crop_shape)} only "
+                                    f"(exterior voxels marked {_UNEVALUATED_ERROR_CODE} in "
+                                    "error_map)."
+                                ),
+                            )
+                        )
+                    else:
+                        seg = evaluate_segmentation(
+                            pred_full_img,
+                            bundle.reference_mask,
+                            structure_name=structure_name,
+                            case_ref=case_ref,
+                        )
+                        err_img = build_error_map(pred_full_img, bundle.reference_mask)
+                        evaluated_full += 1
+                        case_scopes[cid] = "full_volume"
+
+                    findings.extend(seg.findings)
+                    new_metrics = {
+                        "dice": _finite_or_none(seg.dice),
+                        "surface_dice": _finite_or_none(seg.surface_dice),
+                        "hd95_mm": _finite_or_none(seg.hd95_mm),
+                    }
+                    cohort_records.append(
+                        CaseMetricRecord(
+                            case_ref=case_ref,
+                            patient_id=existing_pids.get(cid, cid),
+                            metrics=new_metrics,
+                            subgroup=bundle.subgroup,
+                        )
+                    )
+
+                updated_cases[cid] = StudioCaseBundle(
+                    case_id=bundle.case_id,
+                    image=bundle.image,
+                    reference_mask=bundle.reference_mask,
+                    prediction_mask=pred_full_img,
+                    error_map=err_img,
+                    overlay_map=bundle.overlay_map,
+                    overlay_label=bundle.overlay_label,
+                    subgroup=bundle.subgroup,
+                    metrics=new_metrics,
+                    overlays=bundle.overlays,
+                    modalities_present=bundle.modalities_present,
+                    timepoint=bundle.timepoint,
+                    notes=bundle.notes,
+                    reference_masks=bundle.reference_masks,
+                    reference_mask_key=bundle.reference_mask_key,
+                )
+
+            if evaluated_full > 0 and evaluated_cropped > 0:
+                overall_scope = "mixed"
+            elif evaluated_cropped > 0:
+                overall_scope = "cropped_patch"
+            elif evaluated_full > 0:
+                overall_scope = "full_volume"
+            else:
+                overall_scope = "none"
+
+            new_cohort = (
+                aggregate_cohort_metrics(cohort_records, n_bootstrap=200, seed=0)
+                if cohort_records
+                else None
+            )
+            if new_cohort is not None:
+                findings.extend(new_cohort.findings)
+
+            model_dict = adapter.spec.to_dict()
+            params: dict[str, Any] = {
+                "model_key": self._active_model_key,
+                "output_names": sorted(output_names_seen),
+                "threshold": thr,
+                "requested_case_ids": target_ids,
+            }
+            sorted_inputs = dict(sorted(input_digests.items()))
+            sorted_outputs = dict(sorted(output_digests.items()))
+            digest_seed = json.dumps(
+                {
+                    "model": model_dict,
+                    "parameters": params,
+                    "input_digests": sorted_inputs,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            short_hash = hashlib.sha256(digest_seed).hexdigest()[:8]
+            run_id = f"studio_eval_{len(s.manifests) + 1:02d}_{short_hash}"
+
+            manifest_outputs: dict[str, Any] = {
+                "evaluation_scope": overall_scope,
+                "n_requested": len(target_ids),
+                "n_evaluated_full": evaluated_full,
+                "n_evaluated_cropped": evaluated_cropped,
+                "n_missing_reference": missing_ref,
+                "case_scopes": dict(sorted(case_scopes.items())),
+                "mean_dice": (
+                    new_cohort.overall["dice"].mean
+                    if new_cohort is not None and "dice" in new_cohort.overall
+                    else None
+                ),
+                "mean_surface_dice": (
+                    new_cohort.overall["surface_dice"].mean
+                    if new_cohort is not None and "surface_dice" in new_cohort.overall
+                    else None
+                ),
+                "mean_hd95_mm": (
+                    new_cohort.overall["hd95_mm"].mean
+                    if new_cohort is not None and "hd95_mm" in new_cohort.overall
+                    else None
+                ),
+                "output_digests": sorted_outputs,
+            }
+            manifest = build_run_manifest(
+                run_id=run_id,
+                workflow="studio.evaluate_cohort",
+                status="completed" if cohort_records else "empty",
+                seed=0,
+                model=model_dict,
+                parameters=params,
+                input_digests=sorted_inputs,
+                outputs=manifest_outputs,
+                findings=tuple(findings),
+            )
+            self._session = StudioSession(
+                title=s.title,
+                cases=updated_cases,
+                cohort=new_cohort,
+                model_spec=adapter.spec,
+                executed_graph=s.executed_graph,
+                channel_diagnostics=s.channel_diagnostics,
+                channel_ablation=s.channel_ablation,
+                checkpoint_comparison=s.checkpoint_comparison,
+                manifests=(*s.manifests, manifest),
+                calibration=s.calibration,
+                risk_coverage=s.risk_coverage,
+                dvh_curves=s.dvh_curves,
+                dose_evaluation=s.dose_evaluation,
+                classification=s.classification,
+                survival=s.survival,
+                external_validation=s.external_validation,
+                occlusion_result=s.occlusion_result,
+                attribution_result=s.attribution_result,
+                modality_ablation=s.modality_ablation,
+                failure_discovery=s.failure_discovery,
+                representation_points=s.representation_points,
+                extraction_audit=s.extraction_audit,
+                case_manifests=s.case_manifests,
+            )
+            return {
+                "model_key": self._active_model_key,
+                "model_spec": model_dict,
+                "evaluation_scope": overall_scope,
+                "n_requested": len(target_ids),
+                "n_evaluated_full": evaluated_full,
+                "n_evaluated_cropped": evaluated_cropped,
+                "n_missing_reference": missing_ref,
+                "case_scopes": dict(sorted(case_scopes.items())),
+                "cohort": new_cohort.to_dict() if new_cohort is not None else None,
+                "manifest": manifest.to_dict(),
+                "findings": [f.to_dict() for f in findings],
+                "overview": self._session.overview_dict(),
+            }
+
     def run_model_on_case(self, model_key: str, *, case_id: str | None = None) -> dict[str, Any]:
         """Select ``model_key``, execute inference & introspection, and return overview."""
         with self._lock:
@@ -1108,12 +1689,7 @@ class StudioWorkspace:
                 bundle, adapter
             )
             pred = adapter.predict(model_in)
-            arr_raw = pred.probabilities.get("seg") if pred.probabilities else pred.masks.get("seg")
-            assert arr_raw is not None
-            arr_np = np.asarray(arr_raw, dtype=np.float32)
-            prob_vol = (
-                arr_np[0, 1] if (arr_np.ndim == 5 and arr_np.shape[1] >= 2) else np.squeeze(arr_np)
-            )
+            _out_name, _out_source, _cls_idx, prob_vol = _extract_foreground_volume(pred)
             img_arr = np.asarray(
                 model_in[0] if isinstance(model_in, np.ndarray) else model_in.array,
                 dtype=np.float32,
@@ -1140,17 +1716,19 @@ class StudioWorkspace:
                             "n_channels": out_shape[1] if len(out_shape) >= 2 else 0,
                         }
                     )
-                diag = diagnose_layer_channels(
-                    adapter,
-                    model_in,
-                    layers=tuple(
-                        dict.fromkeys(
-                            n.module_name
-                            for n in ex.nodes
-                            if n.output_shapes and len(n.output_shapes[0]) >= 5
-                        )
-                    )[:4]
-                    or ("head",),
+                diag_layers = tuple(
+                    dict.fromkeys(
+                        n.module_name
+                        for n in ex.nodes
+                        if n.output_shapes and len(n.output_shapes[0]) >= 5
+                    )
+                )[:4]
+                if not diag_layers and ex.nodes:
+                    diag_layers = (ex.nodes[-1].module_name,)
+                diag = (
+                    diagnose_layer_channels(adapter, model_in, layers=diag_layers)
+                    if diag_layers
+                    else None
                 )
                 self._replace_session_analysis(
                     case_id=cid,
@@ -1294,12 +1872,17 @@ class StudioWorkspace:
                 raise InputError(f"slice_index {k} out of bounds [0, {crop_shape[0]}).")
 
             base_bundle = adapter.predict(model_in)
-            base_prob = np.asarray(base_bundle.probabilities["seg"], dtype=np.float32)[0, 1]
+            out_name, out_source, class_idx, base_prob = _extract_foreground_volume(base_bundle)
+            if out_source == "masks":
+                raise UnsupportedInputError(
+                    f"Model {adapter.spec.name!r} exposes only boolean masks and cannot be "
+                    "targeted by scalar channel ablation."
+                )
 
             target = TargetSpec(
-                output_name="seg",
-                source="probabilities",
-                class_index=1,
+                output_name=out_name,
+                source=out_source,
+                class_index=class_idx,
                 reduction="mean",
             )
             ch_group = tuple(sorted({int(c) for c in channels}))
@@ -1337,7 +1920,9 @@ class StudioWorkspace:
             finally:
                 handle.remove()
 
-            abl_prob = np.asarray(abl_bundle.probabilities["seg"], dtype=np.float32)[0, 1]
+            _abl_name, _abl_src, _abl_cls, abl_prob = _extract_foreground_volume(
+                abl_bundle, preferred_name=out_name
+            )
             diff_2d = abl_prob[k] - base_prob[k]
             entry = abl_res.entries[0]
             return {
@@ -1406,17 +1991,12 @@ class StudioWorkspace:
             mask = ((zz - ks) ** 2 + (yy - kr) ** 2 + (xx - kc) ** 2) <= float(radius) ** 2
 
             base_bundle = adapter.predict(model_in)
-            base_arr = np.asarray(
-                base_bundle.probabilities.get("seg")
-                if base_bundle.probabilities
-                else base_bundle.masks.get("seg"),
-                dtype=np.float32,
-            )
-            base_prob = (
-                base_arr[0, 1]
-                if (base_arr.ndim == 5 and base_arr.shape[1] >= 2)
-                else np.squeeze(base_arr)
-            )
+            out_name, _base_src, _base_cls, base_prob = _extract_foreground_volume(base_bundle)
+            if base_prob.shape != crop_shape:
+                raise ContractViolationError(
+                    f"Adapter output {out_name!r} shape {base_prob.shape} does not match "
+                    f"input shape {crop_shape}."
+                )
 
             occ_in: SpatialImage | NDArray[np.float32]
             if isinstance(model_in, np.ndarray):
@@ -1435,17 +2015,14 @@ class StudioWorkspace:
                 occ_slice_arr = occ_arr[ks]
 
             occ_bundle = adapter.predict(occ_in)
-            occ_arr_out = np.asarray(
-                occ_bundle.probabilities.get("seg")
-                if occ_bundle.probabilities
-                else occ_bundle.masks.get("seg"),
-                dtype=np.float32,
+            _occ_name, _occ_src, _occ_cls, occ_prob = _extract_foreground_volume(
+                occ_bundle, preferred_name=out_name
             )
-            occ_prob = (
-                occ_arr_out[0, 1]
-                if (occ_arr_out.ndim == 5 and occ_arr_out.shape[1] >= 2)
-                else np.squeeze(occ_arr_out)
-            )
+            if occ_prob.shape != crop_shape:
+                raise ContractViolationError(
+                    f"Occluded output shape {occ_prob.shape} does not match input shape "
+                    f"{crop_shape}."
+                )
 
             b_scalar = float(np.mean(base_prob))
             o_scalar = float(np.mean(occ_prob))
@@ -1493,9 +2070,8 @@ class StudioWorkspace:
             mod = cast(Any, adapter).module
             full_vec = np.asarray(mod.latest_fusion_vec, dtype=np.float64)
             full_cls = [float(v) for v in mod.latest_cls_probs]
-            full_prob: NDArray[np.float64] = np.asarray(
-                full_pred.probabilities["seg"], dtype=np.float64
-            )[0, 1]
+            full_name, _full_src, _full_cls, full_prob32 = _extract_foreground_volume(full_pred)
+            full_prob: NDArray[np.float64] = np.asarray(full_prob32, dtype=np.float64)
 
             sub_in, _, _, _, _, _ = self._model_input_for_case(
                 bundle, adapter, active_modalities=active_modalities
@@ -1504,9 +2080,10 @@ class StudioWorkspace:
             sub_vec = np.asarray(mod.latest_fusion_vec, dtype=np.float64)
             sub_cls = [float(v) for v in mod.latest_cls_probs]
             sub_norms = {str(k): float(v) for k, v in mod.latest_branch_norms.items()}
-            sub_prob: NDArray[np.float64] = np.asarray(
-                sub_pred.probabilities["seg"], dtype=np.float64
-            )[0, 1]
+            _sub_name, _sub_src, _sub_cls, sub_prob32 = _extract_foreground_volume(
+                sub_pred, preferred_name=full_name
+            )
+            sub_prob: NDArray[np.float64] = np.asarray(sub_prob32, dtype=np.float64)
             diff_vol: NDArray[np.float64] = sub_prob - full_prob
 
             return {
