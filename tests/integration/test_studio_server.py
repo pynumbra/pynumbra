@@ -788,8 +788,9 @@ def test_studio_html_contract_and_ui_hardening() -> None:
         # Tab 3: #occ-fill widened to avoid clipping '-1000'
         assert 'id="occ-fill" value="-1000" style="width:92px;min-width:88px;"' in html
 
-        # Tab 4: integer-valued metrics formatted without trailing '.000'
-        assert "Number.isInteger(v) ? String(v) : v.toFixed(3)" in html
+        # Tab 4: consistent 3-decimal continuous metric formatting (integer count allowlist only)
+        assert "_INT_METRIC_KEYS" in html
+        assert "v.toFixed(3)" in html
 
         # Tab 5: explicit empty states for analytics and validation cards
         assert "No calibration reliability data in session." in html

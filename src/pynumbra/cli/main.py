@@ -59,7 +59,7 @@ from pynumbra.imaging.dicom_discovery import discover_dicom_series
 from pynumbra.imaging.dicom_series import DicomVolumeSeries, load_mr_series, load_pet_series
 from pynumbra.imaging.nifti import save_nifti
 from pynumbra.imaging.pipeline import AlignedRTVolume, align_rt_volume, export_for_slicer
-from pynumbra.imaging.rt import RTDose, RTStruct, load_rtdose, load_rtplan, load_rtstruct
+from pynumbra.imaging.rt import RTDose, RTPlan, RTStruct, load_rtdose, load_rtplan, load_rtstruct
 from pynumbra.imaging.seg import DicomSegmentation, load_dicom_seg
 from pynumbra.imaging.synthetic import SyntheticCTSpec, write_synthetic_ct_series
 from pynumbra.imaging.tcia import (
@@ -856,6 +856,7 @@ class _LoadedDicomCase:
     aligned: AlignedRTVolume
     rtstruct: RTStruct | None
     rtdose: RTDose | None
+    rtplan: RTPlan | None
     dicom_seg: DicomSegmentation | None
     extra_findings: tuple[Finding, ...]
     run_findings: tuple[Finding, ...]
@@ -948,6 +949,31 @@ def _load_and_align_dicom_case(
 
     extra_findings: list[Finding] = []
     ref_for = primary_vol.image.geometry.frame_of_reference_uid
+
+    rtplan: RTPlan | None = None
+    rtplan_candidates = [s for s in discovery.series if s.modality == "RTPLAN" and s.files]
+    if len(rtplan_candidates) == 1:
+        try:
+            rtplan = load_rtplan(rtplan_candidates[0].files[0])
+        except (PyNumbraError, OSError) as exc:
+            extra_findings.append(
+                Finding(
+                    code="rtplan_load_skipped",
+                    severity="warning",
+                    message=f"Could not inspect RTPLAN metadata: {exc}",
+                )
+            )
+    elif len(rtplan_candidates) > 1:
+        extra_findings.append(
+            Finding(
+                code="rtplan_series_ambiguous_omitted",
+                severity="info",
+                message=(
+                    f"Omitted RTPLAN summary because {len(rtplan_candidates)} RTPLAN series "
+                    "were discovered."
+                ),
+            )
+        )
 
     seg_candidates = [s for s in discovery.seg_series() if s.files]
     selected_seg_entry = None
@@ -1079,6 +1105,7 @@ def _load_and_align_dicom_case(
         aligned=aligned,
         rtstruct=rtstruct,
         rtdose=rtdose,
+        rtplan=rtplan,
         dicom_seg=dicom_seg,
         extra_findings=tuple(extra_findings),
         run_findings=tuple(run_findings),
@@ -1153,10 +1180,12 @@ def _assemble_dicom_studio_session(
             primary_mod.lower(): True,
             "rtstruct": loaded.rtstruct is not None,
             "rtdose": loaded.rtdose is not None,
+            "rtplan": loaded.rtplan is not None,
             "seg": loaded.dicom_seg is not None,
         },
         timepoint="tp0",
         notes=" | ".join(note_parts),
+        rtplan_summary=loaded.rtplan.summary() if loaded.rtplan is not None else None,
     )
     run_m = build_run_manifest(
         run_id=f"studio_{case_ref.case_id}",
@@ -1391,22 +1420,29 @@ def _subgroup_counts_from_values(values: Sequence[str | None]) -> dict[str, int]
     return dict(sorted(counts.items()))
 
 
+_CBIO_SUBGROUP_LABEL_MAPS: dict[str, dict[int, str]] = {
+    "HPV_STATUS_P16": {0: "negative", 1: "positive"},
+    "CLINICAL_STAGE": {1: "Stage I", 2: "Stage II", 3: "Stage III", 4: "Stage IV"},
+    "SEX": {0: "female", 1: "male"},
+}
+
+
 def _cbioportal_subgroup_distributions(
     clinical: FeatureTable,
 ) -> tuple[str | None, dict[str, dict[str, int]]]:
-    """Derive pseudonymous clinical subgroup counts strictly from encoded ``FeatureTable``."""
-    label_maps: dict[str, dict[int, str]] = {
-        "HPV_STATUS_P16": {0: "negative", 1: "positive"},
-        "CLINICAL_STAGE": {1: "Stage I", 2: "Stage II", 3: "Stage III", 4: "Stage IV"},
-        "SEX": {0: "female", 1: "male"},
-    }
+    """Derive pseudonymous clinical subgroup counts strictly from encoded ``FeatureTable``.
+
+    Defaults the primary subgroup attribute to the best-populated attribute with
+    at least two non-missing levels (breaking ties deterministically by priority
+    order ``CLINICAL_STAGE``, ``SEX``, ``HPV_STATUS_P16``).
+    """
     col_by_name = {name: idx for idx, name in enumerate(clinical.feature_names)}
     dists: dict[str, dict[str, int]] = {}
-    for attr in ("HPV_STATUS_P16", "CLINICAL_STAGE", "SEX"):
+    for attr in ("CLINICAL_STAGE", "SEX", "HPV_STATUS_P16"):
         if attr not in col_by_name:
             continue
         col = clinical.values[:, col_by_name[attr]]
-        mapping = label_maps[attr]
+        mapping = _CBIO_SUBGROUP_LABEL_MAPS[attr]
         labels: list[str | None] = []
         for raw_v in col:
             fv = float(raw_v)
@@ -1416,11 +1452,122 @@ def _cbioportal_subgroup_distributions(
                 labels.append(mapping.get(round(fv), str(fv)))
         dists[attr] = _subgroup_counts_from_values(labels)
     primary: str | None = None
-    for candidate in ("HPV_STATUS_P16", "CLINICAL_STAGE", "SEX"):
-        if candidate in dists:
+    best_score: tuple[int, int, int] = (-1, -1, -1)
+    priority = ("CLINICAL_STAGE", "SEX", "HPV_STATUS_P16")
+    for p_idx, candidate in enumerate(priority):
+        if candidate not in dists:
+            continue
+        non_miss_levels = sum(
+            1 for k, v in dists[candidate].items() if k != _MISSING_BUCKET_LABEL and v > 0
+        )
+        n_obs = sum(v for k, v in dists[candidate].items() if k != _MISSING_BUCKET_LABEL)
+        has_two = 1 if non_miss_levels >= 2 else 0
+        score = (has_two, n_obs, -p_idx)
+        if score > best_score:
+            best_score = score
             primary = candidate
-            break
     return primary, dists
+
+
+def _compute_stratified_km(
+    event_times: NDArray[np.float64],
+    event_observed: NDArray[np.int64],
+    group_labels: Sequence[str | None],
+    *,
+    time_unit: str = "months",
+) -> dict[str, Any] | None:
+    """Compute subgroup-stratified Kaplan-Meier curves excluding missing labels."""
+    if len(group_labels) != len(event_times):
+        return None
+    buckets: dict[str, list[int]] = {}
+    n_missing = 0
+    for idx, raw_lbl in enumerate(group_labels):
+        if (
+            raw_lbl is None
+            or not str(raw_lbl).strip()
+            or str(raw_lbl).strip() == _MISSING_BUCKET_LABEL
+        ):
+            n_missing += 1
+            continue
+        key = str(raw_lbl).strip()
+        buckets.setdefault(key, []).append(idx)
+    if len(buckets) < 2:
+        return None
+    groups: list[dict[str, Any]] = []
+    for label in sorted(buckets):
+        idxs = np.asarray(buckets[label], dtype=np.int64)
+        km_g = compute_kaplan_meier(
+            event_times[idxs],
+            event_observed[idxs],
+            time_unit=time_unit,
+            ci_level=0.95,
+        )
+        groups.append(
+            {
+                "label": label,
+                "n": int(km_g.n_samples),
+                "n_events": int(km_g.n_events),
+                "median_survival": km_g.median_survival,
+                "curve": km_g.to_dict(),
+            }
+        )
+    missing_note = (
+        f"{n_missing} patient(s) with missing subgroup excluded from stratified curves."
+        if n_missing > 0
+        else "All patients have observed subgroup values (0 excluded)."
+    )
+    return {
+        "time_unit": time_unit,
+        "n_groups": len(groups),
+        "n_missing_excluded": n_missing,
+        "missing_note": missing_note,
+        "groups": groups,
+    }
+
+
+def _build_cbioportal_stratified_km(
+    cb_cohort: Any,
+    *,
+    time_unit: str = "months",
+) -> dict[str, Any]:
+    """Compute stratified KM curves across clinical subgroups and TP53 mutation status."""
+    out: dict[str, Any] = {}
+    clin = cb_cohort.clinical
+    for attr in ("CLINICAL_STAGE", "SEX", "HPV_STATUS_P16"):
+        if attr not in clin.feature_names:
+            continue
+        c_idx = clin.feature_names.index(attr)
+        lmap = _CBIO_SUBGROUP_LABEL_MAPS[attr]
+        labels = [
+            None if np.isnan(float(v)) else lmap.get(round(float(v)), str(float(v)))
+            for v in clin.values[:, c_idx]
+        ]
+        res = _compute_stratified_km(
+            cb_cohort.event_times_months,
+            cb_cohort.event_observed,
+            labels,
+            time_unit=time_unit,
+        )
+        if res is not None:
+            out[attr] = res
+    mut = cb_cohort.mutations
+    for gene in ("TP53", "PIK3CA", "CDKN2A", "NOTCH1"):
+        if gene not in mut.feature_names:
+            continue
+        g_idx = mut.feature_names.index(gene)
+        labels = [
+            None if np.isnan(float(v)) else ("mutated" if float(v) > 0.5 else "wild-type")
+            for v in mut.values[:, g_idx]
+        ]
+        res = _compute_stratified_km(
+            cb_cohort.event_times_months,
+            cb_cohort.event_observed,
+            labels,
+            time_unit=time_unit,
+        )
+        if res is not None:
+            out[f"{gene}_MUT"] = res
+    return out
 
 
 def _build_tabular_rows_preview(
@@ -1511,8 +1658,12 @@ def _assemble_tabular_studio_session(
     cls_curves: ClassificationCurves | None = None
     dca_res: DecisionCurveResult | None = None
 
+    stratified_km_map: dict[str, Any] = {}
+    survival_endpoints_map: dict[str, Any] = {}
+
     if norm_fmt == "cbioportal":
         cb_cohort = load_cbioportal_study_json(target)
+        findings.extend(cb_cohort.findings)
         tables = (cb_cohort.clinical, cb_cohort.mutations, cb_cohort.transcriptomics)
         modalities = [_summarize_feature_table(t) for t in tables]
         n_samples = len(cb_cohort.sample_ids)
@@ -1526,15 +1677,45 @@ def _assemble_tabular_studio_session(
             ci_level=0.95,
         )
         findings.extend(km_res.findings)
+        stratified_km_map = _build_cbioportal_stratified_km(cb_cohort, time_unit="months")
+        survival_endpoints_map["OS"] = {
+            "label": "Overall Survival (OS)",
+            "time_unit": "months",
+            "n_samples": n_samples,
+            "n_events": n_events,
+            "n_censored": n_censored,
+            "kaplan_meier": km_res.to_dict(),
+            "stratified_km": stratified_km_map,
+        }
+        # Optional DFS endpoint when present in the cBioPortal JSON bundle.
+        try:
+            dfs_cohort = load_cbioportal_study_json(
+                target,
+                survival_time_attr="DFS_MONTHS",
+                survival_status_attr="DFS_STATUS",
+            )
+            dfs_km = compute_kaplan_meier(
+                dfs_cohort.event_times_months,
+                dfs_cohort.event_observed,
+                time_unit="months",
+                ci_level=0.95,
+            )
+            survival_endpoints_map["DFS"] = {
+                "label": "Disease-Free Survival (DFS)",
+                "time_unit": "months",
+                "n_samples": len(dfs_cohort.sample_ids),
+                "n_events": int(np.count_nonzero(dfs_cohort.event_observed == 1)),
+                "n_censored": int(np.count_nonzero(dfs_cohort.event_observed == 0)),
+                "kaplan_meier": dfs_km.to_dict(),
+                "stratified_km": _build_cbioportal_stratified_km(dfs_cohort, time_unit="months"),
+            }
+        except InputError:
+            pass
         primary_sg_col, sg_dists = _cbioportal_subgroup_distributions(cb_cohort.clinical)
         primary_sg_values: list[str | None] | None = None
         if primary_sg_col is not None:
             p_idx = cb_cohort.clinical.feature_names.index(primary_sg_col)
-            lmap = {
-                "HPV_STATUS_P16": {0: "negative", 1: "positive"},
-                "CLINICAL_STAGE": {1: "Stage I", 2: "Stage II", 3: "Stage III", 4: "Stage IV"},
-                "SEX": {0: "female", 1: "male"},
-            }[primary_sg_col]
+            lmap = _CBIO_SUBGROUP_LABEL_MAPS[primary_sg_col]
             primary_sg_values = [
                 None if np.isnan(float(v)) else lmap.get(round(float(v)), str(float(v)))
                 for v in cb_cohort.clinical.values[:, p_idx]
@@ -1641,6 +1822,15 @@ def _assemble_tabular_studio_session(
         if csv_cohort.subgroups is not None:
             primary_sg_col = subgroup_col or "subgroup"
             sg_dists[primary_sg_col] = _subgroup_counts_from_values(csv_cohort.subgroups)
+            if csv_cohort.event_times is not None and csv_cohort.event_observed is not None:
+                csv_strat = _compute_stratified_km(
+                    csv_cohort.event_times,
+                    csv_cohort.event_observed,
+                    csv_cohort.subgroups,
+                    time_unit=csv_cohort.time_unit or time_unit,
+                )
+                if csv_strat is not None:
+                    stratified_km_map[primary_sg_col] = csv_strat
 
         rows_preview = _build_tabular_rows_preview(
             tables,
@@ -1689,6 +1879,7 @@ def _assemble_tabular_studio_session(
         "n_rows_shown": len(rows_preview),
         "rows": rows_preview,
         "lineage": lineage_list,
+        "findings": [f.to_dict() for f in findings],
     }
     run_m = build_run_manifest(
         run_id=f"studio_tabular_{source_sha256[:8]}",
@@ -1720,6 +1911,8 @@ def _assemble_tabular_studio_session(
         decision_curve=dca_res,
         manifests=(run_m,),
         is_synthetic_demo=False,
+        stratified_km=stratified_km_map,
+        survival_endpoints=survival_endpoints_map,
     )
 
 

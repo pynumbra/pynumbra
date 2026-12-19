@@ -217,6 +217,95 @@ def _resolve_session_array_path(base_dir: Path, raw_array_file: Any) -> Path:
     return resolved_target
 
 
+def _compute_initial_crosshair(
+    image: SpatialImage,
+    reference_mask: SpatialImage | None,
+) -> dict[str, Any]:
+    """Compute a deterministic initial (s, r, c) crosshair avoiding empty air padding."""
+    arr = np.asarray(image.array)
+    n_s, n_r, n_c = arr.shape
+    unit = image.intensity_unit.strip().upper()
+    # Count foreground slices using a strided 2D view for large CT/MR stacks.
+    step_r = max(1, n_r // 64)
+    step_c = max(1, n_c // 64)
+    sub = np.asarray(arr[:, ::step_r, ::step_c], dtype=np.float64)
+    finite_sub = np.isfinite(sub)
+    n_sub_px = max(1, sub.shape[1] * sub.shape[2])
+    min_fg_px = max(2, int(0.005 * n_sub_px))
+    if unit == "HU":
+        fg_sub = finite_sub & (sub > -900.0)
+        fg_counts = np.count_nonzero(fg_sub, axis=(1, 2))
+        fg_slices = np.flatnonzero(fg_counts >= min_fg_px)
+        if fg_slices.size == 0:
+            fg_slices = np.flatnonzero(fg_counts > 0)
+        air_padded = int(n_s - fg_slices.size) if fg_slices.size > 0 else n_s
+    else:
+        valid = sub[finite_sub]
+        if valid.size > 0:
+            lo = float(np.percentile(valid, 5.0))
+            hi = float(np.max(valid))
+            thr = lo + 0.05 * (hi - lo) if hi > lo else lo
+            fg_sub = finite_sub & (sub > thr) if hi > lo else finite_sub
+            fg_counts = np.count_nonzero(fg_sub, axis=(1, 2))
+            fg_slices = np.flatnonzero(fg_counts >= min_fg_px)
+            if fg_slices.size == 0:
+                fg_slices = np.flatnonzero(fg_counts > 0)
+        else:
+            fg_slices = np.empty(0, dtype=np.int64)
+        # Count strictly constant/near-constant empty slices for non-HU padding note.
+        s_ptp = np.ptp(np.where(finite_sub, sub, 0.0), axis=(1, 2))
+        air_padded = int(np.count_nonzero(s_ptp <= 1e-6))
+
+    if reference_mask is not None:
+        m_arr = np.asarray(reference_mask.array, dtype=np.bool_)
+        pts = np.argwhere(m_arr)
+        if pts.size > 0:
+            cs, cr, cc = np.mean(pts, axis=0)
+            return {
+                "s": int(np.clip(round(float(cs)), 0, n_s - 1)),
+                "r": int(np.clip(round(float(cr)), 0, n_r - 1)),
+                "c": int(np.clip(round(float(cc)), 0, n_c - 1)),
+                "reason": "reference_mask_centroid",
+                "air_padded_slices": max(0, air_padded),
+            }
+
+    if fg_slices.size > 0:
+        med_s = int(fg_slices[fg_slices.size // 2])
+        sl_2d = np.asarray(arr[med_s], dtype=np.float64)
+        if unit == "HU":
+            sl_fg = np.isfinite(sl_2d) & (sl_2d > -900.0)
+        else:
+            sl_fin = sl_2d[np.isfinite(sl_2d)]
+            if sl_fin.size > 0:
+                s_lo = float(np.percentile(sl_fin, 5.0))
+                s_hi = float(np.max(sl_fin))
+                s_thr = s_lo + 0.05 * (s_hi - s_lo) if s_hi > s_lo else s_lo
+                sl_fg = np.isfinite(sl_2d) & (sl_2d > s_thr)
+            else:
+                sl_fg = np.zeros_like(sl_2d, dtype=np.bool_)
+        sl_pts = np.argwhere(sl_fg)
+        if sl_pts.size > 0:
+            cr = int(np.clip(round(float(np.mean(sl_pts[:, 0]))), 0, n_r - 1))
+            cc = int(np.clip(round(float(np.mean(sl_pts[:, 1]))), 0, n_c - 1))
+        else:
+            cr, cc = n_r // 2, n_c // 2
+        return {
+            "s": med_s,
+            "r": cr,
+            "c": cc,
+            "reason": "foreground_midpoint",
+            "air_padded_slices": max(0, air_padded),
+        }
+
+    return {
+        "s": n_s // 2,
+        "r": n_r // 2,
+        "c": n_c // 2,
+        "reason": "volume_center",
+        "air_padded_slices": max(0, air_padded),
+    }
+
+
 def _downsample_2d(arr: np.ndarray, *, max_dim: int = 256) -> tuple[np.ndarray, int, int]:
     """Downsample each 2D axis independently so thin-slice MPR planes keep resolution."""
     stride_r = 1
@@ -309,6 +398,8 @@ class StudioCaseBundle:
         default_factory=lambda: MappingProxyType({})
     )
     reference_mask_key: str | None = None
+    rtplan_summary: Mapping[str, Any] | None = None
+    split: str | None = None
 
     def __post_init__(self) -> None:
         """Validate identifiers, geometry shapes, and freeze immutable containers."""
@@ -389,6 +480,8 @@ class StudioCaseBundle:
             "modalities_present",
             MappingProxyType({str(k): bool(v) for k, v in self.modalities_present.items()}),
         )
+        if self.rtplan_summary is not None:
+            object.__setattr__(self, "rtplan_summary", MappingProxyType(dict(self.rtplan_summary)))
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize non-array case metadata and metrics for overview responses."""
@@ -399,6 +492,7 @@ class StudioCaseBundle:
             "coordinate_system": self.image.geometry.coordinate_system,
             "intensity_unit": self.image.intensity_unit,
             "subgroup": self.subgroup,
+            "split": self.split,
             "timepoint": self.timepoint,
             "notes": self.notes,
             "metrics": dict(self.metrics),
@@ -411,6 +505,10 @@ class StudioCaseBundle:
             "has_overlay_map": bool(self.overlays) or self.overlay_map is not None,
             "overlay_label": self.overlay_label,
             "available_overlays": {k: ov.to_meta_dict() for k, ov in sorted(self.overlays.items())},
+            "rtplan_summary": dict(self.rtplan_summary)
+            if self.rtplan_summary is not None
+            else None,
+            "initial_crosshair": _compute_initial_crosshair(self.image, self.reference_mask),
         }
 
 
@@ -453,6 +551,8 @@ class StudioSession:
     is_synthetic_demo: bool = False
     modality_ablation_meta: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     tabular_cohort: Mapping[str, Any] | None = None
+    stratified_km: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    survival_endpoints: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     _cached_sections: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
@@ -502,6 +602,16 @@ class StudioSession:
             MappingProxyType(dict(self.modality_ablation_meta)),
         )
         object.__setattr__(self, "tabular_cohort", normalized_tabular)
+        object.__setattr__(
+            self,
+            "stratified_km",
+            MappingProxyType(dict(self.stratified_km)),
+        )
+        object.__setattr__(
+            self,
+            "survival_endpoints",
+            MappingProxyType(dict(self.survival_endpoints)),
+        )
         object.__setattr__(self, "_cached_sections", MappingProxyType(dict(self._cached_sections)))
 
     def tabular_payload(self) -> dict[str, Any] | None:
@@ -607,6 +717,16 @@ class StudioSession:
             ),
             "kaplan_meier": km_payload,
             "kaplan_meier_at_risk_summary": _summarize_km_at_risk(km_payload),
+            "stratified_km": (
+                dict(self.stratified_km)
+                if self.stratified_km
+                else cached_map.get("stratified_km", {})
+            ),
+            "survival_endpoints": (
+                dict(self.survival_endpoints)
+                if self.survival_endpoints
+                else cached_map.get("survival_endpoints", {})
+            ),
             "competing_risks": (
                 self.competing_risks.to_dict()
                 if self.competing_risks is not None
@@ -1142,6 +1262,14 @@ class StudioSession:
                 and raw_default_mask_key in ref_masks_loaded
                 else None
             )
+            raw_rtplan = item.get("rtplan_summary")
+            rtplan_loaded = (
+                dict(cast(Mapping[str, Any], raw_rtplan))
+                if isinstance(raw_rtplan, Mapping)
+                else None
+            )
+            raw_split = item.get("split")
+            split_loaded = str(raw_split) if isinstance(raw_split, str) and raw_split else None
             cases[item["case_id"]] = StudioCaseBundle(
                 case_id=item["case_id"],
                 image=img,
@@ -1158,6 +1286,8 @@ class StudioSession:
                 modalities_present=item.get("modalities_present", {}),
                 timepoint=item.get("timepoint"),
                 notes=item.get("notes", ""),
+                rtplan_summary=rtplan_loaded,
+                split=split_loaded,
             )
 
         cached = {
@@ -1559,11 +1689,13 @@ def build_demo_session() -> StudioSession:
                         field_name="t_stage",
                         value="pT2",
                         evidence=(
-                            EvidenceSpan(doc_id="DOC_01", start=50, end=53, quoted_text="pT2"),
+                            EvidenceSpan(doc_id="DOC_01", start=53, end=56, quoted_text="pT2"),
                         ),
                         confidence=0.95,
                         rationale_unverified="Explicit pathology line states pT2.",
                     ),
+                    # Intentionally drifted offset (33:48 vs exact 36:51) to demonstrate
+                    # citation-span offset mismatch auditing alongside 100% claim accuracy.
                     ExtractedClaim(
                         field_name="margin_status",
                         value="negative",

@@ -13,7 +13,7 @@ Synthetic DICOM phantoms verify exact mathematical ground truth and analytical l
 2. Mixed modalities inside a single patient/study folder (`CT`, `MR`, `RTSTRUCT`, `RTDOSE`, `RTPLAN`, `SEG`, `SR`).
 3. Subtle `FrameOfReferenceUID`, gantry/slice-spacing jitter, compressed transfer syntaxes, or `RescaleType` variations.
 4. Real `RTSTRUCT` contour geometry (open/nested polygons, non-uniform slice correspondence) and `RTDOSE` scaling/summation headers.
-5. Real de-identified clinical and genomic cohort tables (`TP53`, `PIK3CA`, `CDKN2A`, `NOTCH1`, survival endpoints, missingness) needed to stress-test upcoming multi-omic (`v0.3`) contracts.
+5. Real de-identified clinical and genomic cohort tables (`TP53`, `PIK3CA`, `CDKN2A`, `NOTCH1`, survival endpoints, explicit missingness and `sample_by_patient` profiling boundaries) exercised by `load_cbioportal_study_json` and PyNumbra Studio.
 
 ## Selected Public De-Identified Sources
 
@@ -22,9 +22,9 @@ All sources below are publicly accessible without restricted credentials and are
 | Dataset / Source | Modalities Included | What It Exercises in PyNumbra |
 | --- | --- | --- |
 | **TCIA `Pancreatic-CT-CBCT-SEG`** | `CT` + `RTSTRUCT` + `RTDOSE` | Series discovery, paired CT + RTSTRUCT + RTDOSE loading, `align_rt_case`, physical DVH computation, identifier-free `CaseManifest` check |
-| **TCIA `Vestibular-Schwannoma-SEG`** | `MR` + `RTSTRUCT` + `RTDOSE` + `RTPLAN` | Clean CT-loader rejection of `MR` modality (`UnsupportedInputError`), `RTPLAN`/`RTDOSE`/`RTSTRUCT` metadata inspection |
-| **TCIA `NSCLC-Radiomics`** | `CT` + `RTSTRUCT` + `SEG` | Lung CT discovery & loading alongside `RTSTRUCT` and `DICOM SEG` detection |
-| **cBioPortal Public TCGA (`hnsc_tcga`)** | Clinical attributes + somatic mutations (JSON/TSV) | Patient-level clinical + genomic cohort shape, survival/endpoint missingness, mutation summary for upcoming `v0.3` tabular/multi-omic contracts |
+| **TCIA `Vestibular-Schwannoma-SEG`** | `MR` + `RTSTRUCT` + `RTDOSE` + `RTPLAN` | Multi-modality `load_mr_series` ingestion, clean CT-loader rejection of `MR` (`UnsupportedInputError`), `FrameOfReferenceUID` mismatch safeguard on `RTDOSE`, and sanitized `RTPLAN` metadata inspection |
+| **TCIA `NSCLC-Radiomics`** | `CT` + `RTSTRUCT` + `SEG` | Lung CT discovery & loading alongside `RTSTRUCT` and binary `load_dicom_seg` mask alignment |
+| **cBioPortal Public TCGA (`hnsc_tcga`)** | Clinical attributes + somatic mutations + mRNA z-scores (JSON) | `load_cbioportal_study_json` pseudonymization, `sample_by_patient`-aware missingness (preventing silent wild-type zero-imputation), overall & subgroup-stratified KM curves (`OS` / `DFS`), and Studio Tab 1/4/5/6 verification |
 
 ## Running Locally
 

@@ -2243,6 +2243,106 @@ class StudioWorkspace:
             self._active_model_key = model_key
             return self.explorer_overview(case_id=cid)
 
+    def compare_adapters(
+        self,
+        model_a_key: str,
+        model_b_key: str,
+        *,
+        case_id: str | None = None,
+        max_cka_samples: int = 512,
+    ) -> dict[str, Any]:
+        """Compare two registered model adapters using :func:`compare_model_adapters`."""
+        with self._lock:
+            if model_a_key not in self._adapters:
+                raise InputError(f"Unknown model_a key {model_a_key!r}.")
+            if model_b_key not in self._adapters:
+                raise InputError(f"Unknown model_b key {model_b_key!r}.")
+            cid = self._require_imaging_case(case_id)
+            bundle = self._session.cases[cid]
+            adapter_a = self._adapters[model_a_key]
+            adapter_b = self._adapters[model_b_key]
+            eff_mods = self._effective_active_modalities(cid, bundle)
+            model_in, _geom, _ref, _mid_s, was_cropped, crop_shape = self._model_input_for_case(
+                bundle, adapter_a, active_modalities=eff_mods
+            )
+            # Determine shared 5D/activation layer names only when both expose ACTIVATIONS.
+            both_act = (
+                ModelCapability.ACTIVATIONS in adapter_a.capabilities()
+                and ModelCapability.ACTIVATIONS in adapter_b.capabilities()
+            )
+            shared_layers: tuple[str, ...] | None = None
+            extra_findings: list[Finding] = []
+            if both_act:
+                ex_a = trace_executed_graph(adapter_a, model_in)
+                ex_b = trace_executed_graph(adapter_b, model_in)
+                names_a = [n.module_name for n in ex_a.nodes if n.output_shapes]
+                names_b = {n.module_name for n in ex_b.nodes if n.output_shapes}
+                common = tuple(dict.fromkeys(nm for nm in names_a if nm in names_b))
+                if common:
+                    shared_layers = common
+                else:
+                    extra_findings.append(
+                        Finding(
+                            code="cka_skipped_no_shared_layers",
+                            severity="info",
+                            message=(
+                                "No shared layer names found across executed graphs; "
+                                "compared predictions only without layer CKA."
+                            ),
+                        )
+                    )
+            else:
+                extra_findings.append(
+                    Finding(
+                        code="cka_skipped_missing_activations",
+                        severity="info",
+                        message=(
+                            "At least one selected adapter lacks ACTIVATIONS capability; "
+                            "compared predictions only without layer CKA."
+                        ),
+                    )
+                )
+            # Build a default TargetSpec on the first shared differentiable output so
+            # Tab 7 reports numeric target_scalar_a/b and target_delta.
+            pred_a_probe = adapter_a.predict(model_in)
+            pred_b_probe = adapter_b.predict(model_in)
+            default_target: TargetSpec | None = None
+            for src_bucket in ("probabilities", "logits", "continuous_maps"):
+                map_a: Mapping[str, Any] = getattr(pred_a_probe, src_bucket)
+                map_b: Mapping[str, Any] = getattr(pred_b_probe, src_bucket)
+                shared_out = sorted(set(map_a) & set(map_b))
+                if shared_out:
+                    out_nm = shared_out[0]
+                    arr_p = np.asarray(map_a[out_nm])
+                    cls_idx = 1 if (arr_p.ndim >= 4 and arr_p.shape[1] >= 2) else None
+                    default_target = TargetSpec(
+                        output_name=out_nm,
+                        source=src_bucket,
+                        class_index=cls_idx,
+                        reduction="mean",
+                    )
+                    break
+            cmp_res = compare_model_adapters(
+                adapter_a,
+                adapter_b,
+                model_in,
+                target=default_target,
+                layers=shared_layers,
+                max_cka_samples=max_cka_samples,
+            )
+            out = cmp_res.to_dict()
+            out["model_a_key"] = model_a_key
+            out["model_b_key"] = model_b_key
+            out["case_id"] = cid
+            out["was_cropped"] = was_cropped
+            out["crop_shape"] = list(crop_shape)
+            out["max_cka_samples"] = max_cka_samples
+            out["findings"] = [
+                *out.get("findings", []),
+                *(f.to_dict() for f in extra_findings),
+            ]
+            return out
+
     def explorer_overview(self, *, case_id: str | None = None) -> dict[str, Any]:
         """Inspect active model architecture streams, executed graph, and slice baseline."""
         with self._lock:

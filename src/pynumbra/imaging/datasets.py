@@ -10,7 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -18,6 +18,7 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.image import ProcessingStep, SpatialImage
 from pynumbra.core.splits import CaseRecord
@@ -62,13 +63,15 @@ class CBioportalCohort:
     event_times_months: NDArray[np.float64]
     event_observed: NDArray[np.int64]
     case_records: tuple[CaseRecord, ...]
+    findings: tuple[Finding, ...] = ()
 
     def __post_init__(self) -> None:
-        """Freeze survival arrays."""
+        """Freeze survival arrays and normalize findings tuple."""
         for name in ("event_times_months", "event_observed"):
             arr = np.array(getattr(self, name), copy=True)
             arr.flags.writeable = False
             object.__setattr__(self, name, arr)
+        object.__setattr__(self, "findings", tuple(self.findings))
 
 
 @dataclass(frozen=True, eq=False)
@@ -581,12 +584,18 @@ def load_cbioportal_study_json(
     mrna_genes: Sequence[str] = ("EGFR", "CD274", "TP53", "CDKN2A"),
     survival_time_attr: str = "OS_MONTHS",
     survival_status_attr: str = "OS_STATUS",
+    sequenced_patient_ids: Sequence[str] | None = None,
 ) -> CBioportalCohort:
     """Parse a cBioPortal multi-omic JSON bundle into typed PyNumbra contracts.
 
     Raw cohort patient IDs are never preserved in output ``FeatureTable`` or
     ``CaseRecord`` identifiers; sequential pseudonymous IDs (``PAT_0000``) are
-    generated instead.
+    generated instead. When ``sequenced_patient_ids`` is supplied (or the JSON
+    bundle includes a ``sample_by_patient`` mapping), patients without a
+    profiled/sequenced sample receive explicit ``np.nan`` entries in
+    :attr:`CBioportalCohort.mutations` rather than silently imputing wild-type
+    ``0.0``. Bundles lacking both fall back to encoding zero mutation rows as
+    ``0.0`` with an explicit provenance finding.
     """
     p = Path(path)
     if not p.exists() or not p.is_file():
@@ -670,9 +679,32 @@ def load_cbioportal_study_json(
         ],
         dtype=np.float64,
     )
+    profiled_patients: set[str] | None = None
+    sampling_source: str | None = None
+    if sequenced_patient_ids is not None:
+        profiled_patients = {str(pid) for pid in sequenced_patient_ids}
+        sampling_source = "sequenced_patient_ids"
+    elif "sample_by_patient" in raw and raw["sample_by_patient"] is not None:
+        raw_sbp = raw["sample_by_patient"]
+        if not isinstance(raw_sbp, Mapping):
+            raise ContractViolationError(
+                "cBioPortal JSON field 'sample_by_patient' must be a mapping when present."
+            )
+        profiled_patients = {
+            str(pid)
+            for pid, sid in cast(Mapping[Any, Any], raw_sbp).items()
+            if sid is not None and str(sid).strip() != ""
+        }
+        sampling_source = "sample_by_patient"
+
     mut_arr = np.array(
         [
-            [1.0 if mut_counts[pid].get(g, 0) > 0 else 0.0 for g in mutation_genes]
+            [
+                float("nan")
+                if (profiled_patients is not None and pid not in profiled_patients)
+                else (1.0 if mut_counts[pid].get(g, 0) > 0 else 0.0)
+                for g in mutation_genes
+            ]
             for pid in kept_pids
         ],
         dtype=np.float64,
@@ -682,9 +714,41 @@ def load_cbioportal_study_json(
         dtype=np.float64,
     )
 
+    findings: list[Finding] = []
+    if profiled_patients is not None:
+        n_profiled = sum(1 for pid in kept_pids if pid in profiled_patients)
+        n_unprofiled = n_pat - n_profiled
+        findings.append(
+            Finding(
+                code="mutation_panel_coverage_assumed",
+                severity="info",
+                message=(
+                    f"Mutation table uses {n_profiled}/{n_pat} profiled patients "
+                    f"(from {sampling_source}); {n_unprofiled} un-sampled patient(s) are set to "
+                    "NaN (missing). Sampled patients with zero mutation rows assume negative "
+                    "(wild-type) calls unless panel-level sequencing coverage is supplied."
+                ),
+            )
+        )
+    else:
+        findings.append(
+            Finding(
+                code="mutation_sampling_unverified",
+                severity="info",
+                message=(
+                    "No sample_by_patient or sequenced_patient_ids mapping was provided; zero "
+                    "mutation rows are encoded as 0.0 (wild-type) assuming complete profiling."
+                ),
+            )
+        )
+
     step = ProcessingStep(
         name="datasets.load_cbioportal_study",
-        parameters={"study_id": study_id, "n_patients": n_pat},
+        parameters={
+            "study_id": study_id,
+            "n_patients": n_pat,
+            "mutation_sampling_source": sampling_source or "none",
+        },
     )
     clin_tbl = FeatureTable(
         modality="clinical",
@@ -724,6 +788,7 @@ def load_cbioportal_study_json(
         event_times_months=np.array(times, dtype=np.float64),
         event_observed=np.array(events, dtype=np.int64),
         case_records=case_records,
+        findings=tuple(findings),
     )
 
 

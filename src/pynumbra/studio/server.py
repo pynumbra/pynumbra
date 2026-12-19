@@ -373,6 +373,25 @@ def create_studio_server(
                         HTTPStatus.OK, workspace.run_model_on_case(model_key, case_id=cid)
                     )
                     return
+                if path == "/api/workspace/compare-models":
+                    raw_a = body.get("model_a")
+                    raw_b = body.get("model_b")
+                    if not isinstance(raw_a, str) or not raw_a.strip():
+                        raise InputError("Field 'model_a' must be a non-empty string.")
+                    if not isinstance(raw_b, str) or not raw_b.strip():
+                        raise InputError("Field 'model_b' must be a non-empty string.")
+                    cid_raw = body.get("case_id")
+                    if cid_raw is not None and not isinstance(cid_raw, str):
+                        raise InputError("Field 'case_id' must be a string or null.")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.compare_adapters(
+                            raw_a.strip(),
+                            raw_b.strip(),
+                            case_id=cid_raw.strip() if cid_raw else None,
+                        ),
+                    )
+                    return
                 if path == "/api/workspace/evaluate":
                     raw_case_ids = body.get("case_ids")
                     case_ids: list[str] | None = None

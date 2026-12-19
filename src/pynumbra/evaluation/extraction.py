@@ -18,12 +18,42 @@ from pynumbra.core.text import ClaimValue, ClinicalDocument, ExtractedClaim, Ext
 from pynumbra.errors import ContractViolationError, InputError
 
 __all__ = [
+    "ClaimProvenanceRow",
     "ExtractionAuditResult",
     "FieldAuditMetrics",
     "InterRaterResult",
     "compute_inter_rater_agreement",
     "evaluate_structured_extraction",
 ]
+
+
+@dataclass(frozen=True)
+class ClaimProvenanceRow:
+    """Privacy-safe per-claim provenance audit record without raw document or quote text."""
+
+    case_id: str
+    doc_id: str | None
+    field_name: str
+    exact_match: bool
+    abstained: bool
+    span_status: str
+    start: int | None
+    end: int | None
+    doc_sha256: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize per-claim provenance row to a JSON-safe dictionary."""
+        return {
+            "case_id": self.case_id,
+            "doc_id": self.doc_id,
+            "field_name": self.field_name,
+            "exact_match": self.exact_match,
+            "abstained": self.abstained,
+            "span_status": self.span_status,
+            "start": self.start,
+            "end": self.end,
+            "doc_sha256": self.doc_sha256,
+        }
 
 
 @dataclass(frozen=True)
@@ -116,12 +146,23 @@ class ExtractionAuditResult:
     hallucinated_citation_rate: float | None
     field_metrics: Mapping[str, FieldAuditMetrics]
     findings: tuple[Finding, ...]
+    claim_audits: tuple[ClaimProvenanceRow, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize cohort extraction audit metrics and findings without raw text."""
+        n_answered = sum(v.n_answered for v in self.field_metrics.values())
+        n_abstained = sum(v.n_abstained for v in self.field_metrics.values())
+        n_verified_grounded = sum(v.n_verified_grounded for v in self.field_metrics.values())
+        n_spans_total = sum(v.n_spans_total for v in self.field_metrics.values())
+        n_spans_hallucinated = sum(v.n_spans_hallucinated for v in self.field_metrics.values())
         return {
             "n_records": self.n_records,
             "n_claims_evaluated": self.n_claims_evaluated,
+            "n_answered": n_answered,
+            "n_abstained": n_abstained,
+            "n_verified_grounded": n_verified_grounded,
+            "n_spans_total": n_spans_total,
+            "n_spans_hallucinated": n_spans_hallucinated,
             "exact_accuracy": self.exact_accuracy,
             "severity_weighted_accuracy": self.severity_weighted_accuracy,
             "selective_accuracy": self.selective_accuracy,
@@ -130,6 +171,7 @@ class ExtractionAuditResult:
             "unsupported_claim_rate": self.unsupported_claim_rate,
             "hallucinated_citation_rate": self.hallucinated_citation_rate,
             "field_metrics": {k: v.to_dict() for k, v in sorted(self.field_metrics.items())},
+            "claim_audits": [row.to_dict() for row in self.claim_audits],
             "findings": [f.to_dict() for f in self.findings],
         }
 
@@ -214,6 +256,7 @@ def evaluate_structured_extraction(
             weights[fname] = float(w_val)
 
     per_field_counts: dict[str, dict[str, int]] = {}
+    claim_audit_rows: list[ClaimProvenanceRow] = []
     for rec in records:
         ref_fields = references[rec.case.case_id]
         if not ref_fields:
@@ -239,37 +282,92 @@ def evaluate_structured_extraction(
 
             n_verified_spans = 0
             n_bad_spans = 0
+            span_records: list[tuple[str | None, str, int | None, int | None, str | None]] = []
             if claim is not None:
                 for span in claim.evidence:
                     bucket["n_spans_total"] += 1
                     doc = documents.get(span.doc_id)
-                    if doc is not None and span.verify_against(
-                        doc, normalize_whitespace=normalize_whitespace
-                    ):
+                    if doc is None:
+                        n_bad_spans += 1
+                        bucket["n_spans_hallucinated"] += 1
+                        span_records.append(
+                            (span.doc_id, "doc_missing", span.start, span.end, None)
+                        )
+                    elif span.verify_against(doc, normalize_whitespace=normalize_whitespace):
                         n_verified_spans += 1
+                        span_records.append(
+                            (
+                                span.doc_id,
+                                "exact_substring",
+                                span.start,
+                                span.end,
+                                doc.text_sha256,
+                            )
+                        )
                     else:
                         n_bad_spans += 1
                         bucket["n_spans_hallucinated"] += 1
+                        span_records.append(
+                            (
+                                span.doc_id,
+                                "offset_mismatch",
+                                span.start,
+                                span.end,
+                                doc.text_sha256,
+                            )
+                        )
 
             is_abstained = claim is None or claim.abstained
             if is_abstained:
                 bucket["n_abstained"] += 1
-                if ref_val is None:
+                is_exact = ref_val is None
+                if is_exact:
                     bucket["n_correct"] += 1
             else:
                 assert claim is not None
                 bucket["n_answered"] += 1
-                if _values_match(
+                is_exact = _values_match(
                     claim.value,
                     ref_val,
                     case_insensitive_strings=case_insensitive_strings,
-                ):
+                )
+                if is_exact:
                     bucket["n_correct"] += 1
                     bucket["n_answered_correct"] += 1
                 if n_verified_spans >= 1 and n_bad_spans == 0:
                     bucket["n_verified_grounded"] += 1
                 elif n_verified_spans == 0:
                     bucket["n_unsupported"] += 1
+
+            if span_records:
+                for doc_id, s_status, s_start, s_end, doc_hash in span_records:
+                    claim_audit_rows.append(
+                        ClaimProvenanceRow(
+                            case_id=rec.case.case_id,
+                            doc_id=doc_id,
+                            field_name=fname,
+                            exact_match=is_exact,
+                            abstained=is_abstained,
+                            span_status=s_status,
+                            start=s_start,
+                            end=s_end,
+                            doc_sha256=doc_hash,
+                        )
+                    )
+            else:
+                claim_audit_rows.append(
+                    ClaimProvenanceRow(
+                        case_id=rec.case.case_id,
+                        doc_id=None,
+                        field_name=fname,
+                        exact_match=is_exact,
+                        abstained=is_abstained,
+                        span_status="abstained" if is_abstained else "no_evidence",
+                        start=None,
+                        end=None,
+                        doc_sha256=None,
+                    )
+                )
 
     field_results: dict[str, FieldAuditMetrics] = {}
     total_claims = 0
@@ -363,6 +461,7 @@ def evaluate_structured_extraction(
         hallucinated_citation_rate=halluc_rate,
         field_metrics=MappingProxyType(field_results),
         findings=tuple(findings),
+        claim_audits=tuple(claim_audit_rows),
     )
 
 

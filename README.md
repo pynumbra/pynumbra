@@ -26,7 +26,7 @@ PyNumbra separates framework-independent spatial data contracts, validated medic
 - **Multi-modality DICOM, RT, SEG & Slicer interchange (`pynumbra.imaging`):** Directory series discovery (`discover_dicom_series`), physical CT and multi-modality loaders (`load_ct_series`, `load_mr_series`, `load_pet_series`, `load_cbct_series`, `DicomVolumeSeries`), DICOM-RT & binary `SEG` loaders (`load_rtdose`, `load_rtstruct`, `load_rtplan`, `load_dicom_seg`), modality-agnostic RT alignment & 3D Slicer export (`align_rt_volume`, `align_rt_case`, `export_for_slicer(..., extra_maps=...)`), public benchmark dataset parsers (`load_cbioportal_study_json`, `load_openkbp_case_csv`), optional NIfTI-1 I/O (`save_nifti`, `load_nifti`, `[nifti]` extra), optional TCIA/IDC manifest download (`[tcia]` extra), and deterministic synthetic CT phantoms.
 - **Model contracts & introspection (`pynumbra.models`):** `ModelSpec`, `ModelCapability`, `PredictionBundle`, `TargetSpec`, capability negotiation (`CapabilityError`), `CallableModelAdapter`, optional `PyTorchModelAdapter` (`[torch]` extra) with safe `load_torch_state_dict` / `PyTorchModelAdapter.from_state_dict` (`weights_only=True`, SHA-256 provenance), selective forward hooks, target gradients, and runtime executed graph tracing (`trace_executed_graph`, `ExecutedGraph`), optional `ScikitLearnModelAdapter` (`[sklearn]` extra), and optional `MonaiSlidingWindowAdapter` (`[monai]` extra).
 - **Evaluation, deep diagnostics, plotting & Studio (`pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.viz`, `pynumbra.studio`):** 3D segmentation metrics (Dice, Surface Dice, HD95, ASD, `added_path_length_mm`, volume error, spatial error maps), 3D dose-prediction, Gamma QA & DVH errors (`evaluate_dose_prediction`, `build_dose_difference_map`, `compute_gamma_index`), QC-gated longitudinal change (`evaluate_longitudinal_change`), binary classification (`evaluate_classification`), decision curve analysis (`decision_curve_analysis`), right-censored survival & competing risks (`evaluate_survival`, `evaluate_competing_risks`), external multi-site validation (`evaluate_external_validation`), clinical NLP span auditing & inter-rater agreement (`evaluate_structured_extraction`, `compute_inter_rater_agreement`), reference-fit PCA & debiased CKA (`fit_reference_pca`, `linear_cka`, `rbf_cka`), bootstrap-ARI failure discovery (`discover_failure_modes`), patient-clustered bootstrap `CohortResult`, Integrated Gradients, controlled spatial occlusion, `diagnose_layer_channels`, `run_channel_ablation`, `compare_model_adapters`, `run_modality_ablation`, BALD ensemble uncertainty, ECE/Brier calibration, AURC risk-coverage curves, optional lazy `[viz]` plotting (`plot_orthogonal_slices`, `plot_dvh_curves`, `plot_decision_curve`), and zero-dependency localhost **PyNumbra Studio** (`StudioSession`, `StudioWorkspace` with `register_adapter`, `evaluate_active_model`, `export_case_for_slicer`, multi-case cohort append, DICOM `SEG`/multi-mask MPR, and localhost-only `save-session`/`export-slicer` routes, `create_studio_server`, `serve_studio`).
-- **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, `ct export-nifti`, `rt inspect-dose`, `rt inspect-struct`, `rt inspect-plan`, `rt dvh`, `rt export-slicer`, `tcia download`, and `studio` (`--demo`, `--session`, `--dicom-dir`, `--series`, `--seg-series`, `--recursive`, `--case-id`, `--export-demo`, `--host`, `--port`, `--open-browser`).
+- **CLI (`pynumbra`):** `discover`, `ct inspect`, `ct phantom`, `ct export-nifti`, `rt inspect-dose`, `rt inspect-struct`, `rt inspect-plan`, `rt dvh`, `rt export-slicer`, `tcia download`, and `studio` (`--demo`, `--session`, `--dicom-dir`, `--series`, `--seg-series`, `--recursive`, `--case-id`, `--cbioportal`, `--cohort-csv`, `--time-col`, `--event-col`, `--label-col`, `--score-col`, `--subgroup-col`, `--patient-col`, `--time-unit`, `--export-demo`, `--host`, `--port`, `--open-browser`).
 
 ### Long-Term Scope & Planned Ecosystem (Roadmap Highlights)
 
@@ -51,7 +51,20 @@ cd pynumbra
 uv sync --group reference --extra tcia
 ```
 
-(`--extra tcia` installs the optional `tcia-data-retriever` package for `.tcia` manifest downloads.)
+### Optional Extras Matrix
+
+PyNumbra's core installs only `numpy` and `pydicom` (including zero-dependency **PyNumbra Studio**, which runs out of the box with no extra web framework install; installing `--extra torch` unlocks live PyTorch 3D CNN neural explorer introspection and layer hooks).
+
+| Extra | Packages | Unlocks |
+| --- | --- | --- |
+| `nifti` | `nibabel>=5.0` | NIfTI-1 I/O (`save_nifti`, `load_nifti`) and 3D Slicer bundle export |
+| `torch` | `torch>=2.4` | `PyTorchModelAdapter`, `weights_only=True` checkpoint loading, Studio live neural hooks |
+| `sklearn` | `scikit-learn>=1.5` | `ScikitLearnModelAdapter` for tabular/multi-omic estimators |
+| `monai` | `monai>=1.4`, `torch>=2.4,<2.16` | `MonaiSlidingWindowAdapter` for tiled 3D sliding-window inference |
+| `tcia` | `tcia-data-retriever>=0.1` | `.tcia` manifest downloads via `pynumbra tcia download` |
+| `viz` | `matplotlib>=3.8` | Lazy plotting helpers (`plot_orthogonal_slices`, `plot_dvh_curves`, `plot_decision_curve`) |
+
+Combine any extras with `uv sync --extra nifti --extra torch --extra sklearn --extra monai --extra tcia --extra viz`.
 
 ## Functional Quickstart
 
@@ -70,9 +83,38 @@ uv run pynumbra studio --open-browser
 uv run pynumbra studio --demo
 uv run pynumbra studio --dicom-dir /tmp/pynumbra_demo --recursive
 # (Optional: pass --seg-series <series_key_or_uid> to select a specific SEG, or --seg-series none to skip)
+# Or launch directly on a pan-cancer cBioPortal JSON or CSV cohort:
+uv run pynumbra studio --cbioportal /path/to/hnsc_tcga_sample.json
+uv run pynumbra studio --cohort-csv /path/to/cohort.csv --time-col os_months --event-col os_event
 
 # Export an aligned 3D Slicer NIfTI-1 bundle with an identifier-free manifest:
 uv run pynumbra rt export-slicer /tmp/pynumbra_demo --out /tmp/slicer_bundle --case-id DEMO-001
+```
+
+### Attach Your Own Checkpoint in Studio (Python, `weights_only=True`)
+
+PyNumbra Studio never accepts pickled model uploads over HTTP. Register your own checkpoint directly in Python and launch Studio:
+
+```python
+from pynumbra.models.contracts import ModelSpec, ModelTask
+from pynumbra.models.pytorch import PyTorchModelAdapter
+from pynumbra.studio import StudioWorkspace, build_demo_session, serve_studio
+
+spec = ModelSpec(
+    name="my_segnet_v1",
+    task=ModelTask.SEGMENTATION,
+    framework="pytorch",
+    input_modalities=("ct",),
+    output_names=("foreground_prob",),
+)
+adapter = PyTorchModelAdapter.from_state_dict(
+    MySegmentationNet(),
+    "path/to/weights.pt",
+    spec=spec,  # weights_only=True + SHA-256
+)
+ws = StudioWorkspace(build_demo_session())
+ws.register_adapter("my_segnet_v1", adapter, activate=True)
+serve_studio(ws, open_browser=True)
 ```
 
 ### Python API Example
