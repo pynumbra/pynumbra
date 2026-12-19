@@ -845,5 +845,6 @@ def test_studio_html_wcag_aa_contrast_and_accessibility_contracts() -> None:
         "copyWithFeedback",
         "min-width:${totalW}px",
         "zero_fraction",
+        "placedLabels",
     ):
         assert marker in html, f"Expected HTML marker missing: {marker!r}"
