@@ -573,24 +573,24 @@
     <section id="tab-analytics" class="panel">
       <div class="grid-2">
         <div class="card">
-          <h3>Calibration Reliability Diagram</h3>
+          <h3>Calibration Reliability Diagram <span class="tab5-demo-badge"></span></h3>
           <div id="cal-svg" class="svg-wrap"></div>
           <div id="cal-stats" class="muted mono" style="margin-top:8px;"></div>
         </div>
         <div class="card">
-          <h3>Selective Prediction Risk-Coverage Curve</h3>
+          <h3>Selective Prediction Risk-Coverage Curve <span class="tab5-demo-badge"></span></h3>
           <div id="rc-svg" class="svg-wrap"></div>
           <div id="rc-stats" class="muted mono" style="margin-top:8px;"></div>
         </div>
       </div>
       <div class="grid-2">
         <div class="card">
-          <h3>Cumulative DVH Curves</h3>
+          <h3>Cumulative DVH Curves <span class="tab5-demo-badge"></span></h3>
           <div id="dvh-svg" class="svg-wrap"></div>
           <div id="dvh-table" style="margin-top:10px;"></div>
         </div>
         <div class="card">
-          <h3>Dose Prediction, Classification, Survival &amp; External Validation</h3>
+          <h3>Dose Prediction, Classification, Survival &amp; External Validation <span class="tab5-demo-badge"></span></h3>
           <div id="dose-eval-body"></div>
           <div id="cls-surv-ext-body" style="margin-top:12px;"></div>
         </div>
@@ -1442,7 +1442,8 @@
 
       const warnDiv = document.getElementById("exp-demo-warning");
       const presetKey = state.wsStatus?.preset_key;
-      const isNonSynthetic = Boolean(presetKey && presetKey !== "rt_demo" && presetKey !== "brain_rn_multimodal");
+      const isNonSynthetic = state.overview?.is_synthetic_demo === false
+        || Boolean(presetKey && presetKey !== "rt_demo" && presetKey !== "brain_rn_multimodal");
       const modelMeta = (state.wsStatus?.available_models || []).find(m => m.key === exp.model_key);
       if (warnDiv) {
         if (modelMeta?.is_demo_adapter && isNonSynthetic) {
@@ -1527,21 +1528,50 @@
       }
       box.style.display = "block";
       const norms = exp.branch_norms || {};
-      const checks = Object.entries(exp.active_branches).map(([k, on]) =>
-        `<label style="margin-right:12px;"><input type="checkbox" class="mm-branch-chk" data-mod="${esc(k)}" ${on ? "checked" : ""}/> <strong>${esc(k)}</strong> <span class="mono muted">(L2=${fmt(norms[k] ?? 0, 2)})</span></label>`
-      ).join("");
-      box.innerHTML = `<div class="controls" style="margin:0;"><span><strong>Multimodal Fusion Branches (Toggle Live):</strong></span> ${checks} <button id="btn-run-mm-probe" class="btn btn-primary btn-sm">Apply Modalities</button></div>`;
-      document.getElementById("btn-run-mm-probe").addEventListener("click", async () => {
+      const presentMap = exp.branch_present || {};
+      const provMap = exp.branch_provenance || {};
+      const simMap = exp.branch_simulated || {};
+      const hasAnyPresent = exp.compatible_with_case !== undefined
+        ? Boolean(exp.compatible_with_case)
+        : Object.values(exp.active_branches).some(Boolean);
+      const incompatBanner = hasAnyPresent
+        ? ""
+        : `<div class="banner" style="margin-bottom:8px;"><strong>Incompatible Case — Zero Fusion Branches Present:</strong> None of the required brain fusion modalities (<code>t1c_mri</code>, <code>flair_mri</code>, <code>rcbv_perfusion</code>, <code>clinical_history</code>) are present on case <code>${esc(exp.case_id)}</code>. Switch to a compatible single-modality adapter (e.g., <code>pytorch_3d_cnn</code> or <code>hu_threshold_blackbox</code>) in Tab 1 or the Model selector above. Probing and evaluation return HTTP 422.</div>`;
+      const checks = Object.entries(exp.active_branches).map(([k, on]) => {
+        const isPresent = presentMap[k] !== undefined ? Boolean(presentMap[k]) : true;
+        const isSimulated = Boolean(simMap[k]) || provMap[k] === "synthetic_broadcast_tensor";
+        const checkedAttr = isPresent && on ? "checked" : "";
+        const disabledAttr = isPresent ? "" : "disabled";
+        const statusBadge = !isPresent
+          ? ' <span class="pill pill-bad">MISSING/UNAVAILABLE</span>'
+          : (isSimulated
+            ? ' <span class="pill pill-warn-sm">SYNTHETIC DUMMY BROADCAST TENSOR (demo=0.5)</span>'
+            : "");
+        return `<label style="margin-right:12px;opacity:${isPresent ? "1" : "0.75"};"><input type="checkbox" class="mm-branch-chk" data-mod="${esc(k)}" ${checkedAttr} ${disabledAttr}/> <strong>${esc(k)}</strong>${statusBadge} <span class="mono muted">(L2=${fmt(norms[k] ?? 0, 2)})</span></label>`;
+      }).join("");
+      box.innerHTML = `${incompatBanner}<div class="controls" style="margin:0;"><span><strong>Multimodal Fusion Branches (Toggle Live):</strong></span> ${checks} <button id="btn-run-mm-probe" class="btn btn-primary btn-sm" ${hasAnyPresent ? "" : "disabled"}>Apply Modalities</button></div>`;
+      const applyBtn = document.getElementById("btn-run-mm-probe");
+      if (!applyBtn) return;
+      applyBtn.addEventListener("click", async () => {
         const active_modalities = {};
-        document.querySelectorAll(".mm-branch-chk").forEach(c => { active_modalities[c.dataset.mod] = c.checked; });
-        const res = await postJson("/api/explorer/multimodal-probe", { case_id: exp.case_id, active_modalities });
-        updateExplorerOutputs(
-          res.baseline_prob_slice,
-          res.intervened_prob_slice,
-          res.diff_slice,
-          `Multimodal Branch Probe | Fusion L2 shift=${fmt(res.fusion_l2_shift, 4)} | Seg Δ=${fmt(res.seg_prob_delta, 4)} | P(Recurrence): ${fmt(res.baseline_recurrence_prob, 3)} -> ${fmt(res.intervened_recurrence_prob, 3)} (Δ=${fmt(res.recurrence_prob_delta, 4)})`
-        );
-        updateClsHeadBox([1 - res.intervened_recurrence_prob, res.intervened_recurrence_prob]);
+        document.querySelectorAll(".mm-branch-chk").forEach(c => {
+          if (!c.disabled) active_modalities[c.dataset.mod] = c.checked;
+        });
+        try {
+          const res = await postJson("/api/explorer/multimodal-probe", { case_id: exp.case_id, active_modalities });
+          exp.active_branches = res.active_branches || exp.active_branches;
+          exp.branch_norms = res.branch_norms || exp.branch_norms;
+          renderMultimodalSwitches(exp);
+          updateExplorerOutputs(
+            res.baseline_prob_slice,
+            res.intervened_prob_slice,
+            res.diff_slice,
+            `Multimodal Branch Probe | Fusion L2 shift=${fmt(res.fusion_l2_shift, 4)} | Seg Δ=${fmt(res.seg_prob_delta, 4)} | P(Recurrence): ${fmt(res.baseline_recurrence_prob, 3)} -> ${fmt(res.intervened_recurrence_prob, 3)} (Δ=${fmt(res.recurrence_prob_delta, 4)})`
+          );
+          updateClsHeadBox([1 - res.intervened_recurrence_prob, res.intervened_recurrence_prob]);
+        } catch (err) {
+          document.getElementById("exp-delta-summary").textContent = `Multimodal probe error (HTTP ${err.status ?? "err"}): ${err.message}`;
+        }
       });
     }
 
@@ -1810,6 +1840,11 @@
     }
 
     function renderAnalytics(an) {
+      const isDemo = Boolean(state.overview?.is_synthetic_demo);
+      const demoBadge = isDemo ? ' <span class="pill pill-warn-sm">SYNTHETIC DEMO</span>' : "";
+      document.querySelectorAll(".tab5-demo-badge").forEach(el => {
+        el.innerHTML = isDemo ? '<span class="pill pill-warn-sm">SYNTHETIC DEMO</span>' : "";
+      });
       document.getElementById("cal-svg").innerHTML = "<p class='muted'>No calibration reliability data in session.</p>";
       document.getElementById("cal-stats").textContent = "";
       document.getElementById("rc-svg").innerHTML = "<p class='muted'>No risk-coverage curve in session.</p>";
@@ -1863,16 +1898,16 @@
       let rHtml = "";
       if (an.dose_evaluation) {
         const de = an.dose_evaluation;
-        rHtml += `<div class="banner"><strong>Dose Evaluation Caveat:</strong> Geometry MAE=${fmt(de.global_mae_gy, 3)} Gy, DVH score=${fmt(de.dvh_score_gy, 3)} Gy. Predicted dose distributions do not verify physical deliverability or plan QA.</div>`;
+        rHtml += `<div class="banner"><strong>Dose Evaluation Caveat:</strong>${demoBadge} Geometry MAE=${fmt(de.global_mae_gy, 3)} Gy, DVH score=${fmt(de.dvh_score_gy, 3)} Gy. Predicted dose distributions do not verify physical deliverability or plan QA.</div>`;
       }
       const blocks = [];
       if (an.classification) {
         const cl = an.classification;
-        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong><div class="mono muted">AUROC=${fmt(cl.auroc, 3)} | AUPRC=${fmt(cl.auprc, 3)} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | F1=${fmt(cl.f1, 3)}</div></div>`);
+        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong>${demoBadge}<div class="mono muted">AUROC=${fmt(cl.auroc, 3)} | AUPRC=${fmt(cl.auprc, 3)} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | F1=${fmt(cl.f1, 3)}</div></div>`);
       }
       if (an.survival) {
         const sv = an.survival;
-        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Survival</strong><div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} (pairs=${sv.n_comparable_pairs}) | Censored=${fmt((sv.censoring_fraction ?? 0) * 100, 0)}%</div></div>`);
+        blocks.push(`<div class="card-muted" style="margin-bottom:8px;"><strong>Survival</strong>${demoBadge}<div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} (pairs=${sv.n_comparable_pairs}) | Censored=${fmt((sv.censoring_fraction ?? 0) * 100, 0)}%</div></div>`);
       }
       if (an.external_validation) {
         const ex = an.external_validation;
@@ -1885,7 +1920,7 @@
         : "<p class='muted'>No classification, survival, or external validation results in session.</p>";
     }
 
-    function renderDiscoveryAndNlp(disc, nlp, modAbl) {
+    function renderDiscoveryAndNlp(disc, nlp, modAbl, modAblMeta = null) {
       document.getElementById("discovery-status").innerHTML = "";
       document.getElementById("pca-svg").innerHTML = "<p class='muted'>No PCA projection present.</p>";
       document.getElementById("discovery-clusters-body").innerHTML = "";
@@ -1922,7 +1957,17 @@
         document.getElementById("modality-matrix-body").innerHTML = mh + "</tbody></table>";
       }
       if (modAbl) {
-        document.getElementById("modality-abl-wrap").innerHTML = `<h4>Cohort Modality Ablation (${esc(modAbl.target_name)})</h4><div id="disc-mod-svg"></div>`;
+        const meta = modAblMeta || {};
+        const caseLabel = meta.case_id ? String(meta.case_id) : "single case";
+        const unitLabel = meta.target_unit ? String(meta.target_unit) : "model output units";
+        const isHeuristicDemo = Boolean(meta.is_heuristic || meta.is_synthetic_demo || state.overview?.is_synthetic_demo);
+        const hBadge = isHeuristicDemo ? ' <span class="pill pill-warn-sm">SYNTHETIC DEMO · HEURISTIC FORMULA</span>' : "";
+        const baselineVal = meta.baseline_score ?? modAbl.baseline_score;
+        const noteText = meta.note ? `<div class="muted" style="margin-bottom:6px;">${esc(meta.note)}</div>` : "";
+        document.getElementById("modality-abl-wrap").innerHTML =
+          `<h4>Single-Case Modality Ablation (${esc(caseLabel)} · ${esc(modAbl.target_name)})${hBadge}</h4>` +
+          `<div class="muted mono" style="margin-bottom:4px;">Baseline=${fmt(baselineVal, 3)} · Units: ${esc(unitLabel)}</div>` +
+          `${noteText}<div id="disc-mod-svg"></div>`;
         renderDivergingBars("disc-mod-svg", modAbl.entries.map(e => ({ label: e.modality, val: e.delta ?? 0, missing: e.status === "already_missing" })));
       } else {
         document.getElementById("modality-abl-wrap").innerHTML = "";
@@ -1940,9 +1985,29 @@
       }
     }
 
+    function updateModelBadge() {
+      const badgeEl = document.getElementById("model-badge");
+      if (!badgeEl) return;
+      const ws = state.wsStatus;
+      const activeKey = ws?.active_model_key;
+      if (activeKey) {
+        const activeMeta = (ws.available_models || []).find(m => m.key === activeKey);
+        const specName = activeMeta?.name;
+        const fw = activeMeta?.framework;
+        const label = specName && specName !== activeKey
+          ? `${activeKey} · ${specName}`
+          : activeKey;
+        badgeEl.textContent = fw ? `${label} (${fw})` : label;
+        return;
+      }
+      const ms = state.overview?.model_spec;
+      badgeEl.textContent = ms ? `${ms.name} (${ms.framework})` : "Core Imaging";
+    }
+
     function renderWorkspaceControls() {
       const ws = state.wsStatus;
       if (!ws) return;
+      updateModelBadge();
       document.getElementById("preset-cards").innerHTML = ws.available_presets.map(p =>
         `<div class="preset-card ${ws.preset_key === p.key ? "active" : ""}" data-preset="${esc(p.key)}">
           <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${esc(p.label)}</strong>${ws.preset_key === p.key ? '<span class="pill pill-ok">ACTIVE</span>' : ""}</div>
@@ -2340,8 +2405,7 @@
 
       state.overview = await fetchJson("/api/overview");
       document.getElementById("session-title").textContent = state.overview.title;
-      const ms = state.overview.model_spec;
-      document.getElementById("model-badge").textContent = ms ? `${ms.name} (${ms.framework})` : "Core Imaging";
+      updateModelBadge();
 
       const subs = new Set(state.overview.cases.map(c => c.subgroup).filter(Boolean));
       const subSel = document.getElementById("subgroup-filter");
@@ -2396,7 +2460,7 @@
       renderAnalytics(analytics);
       const disc = await fetchJson("/api/discovery");
       const nlp = await fetchJson("/api/nlp");
-      renderDiscoveryAndNlp(disc, nlp, interv.modality_ablation);
+      renderDiscoveryAndNlp(disc, nlp, interv.modality_ablation, interv.modality_ablation_meta);
 
       const cmp = await fetchJson("/api/comparison");
       if (cmp) {

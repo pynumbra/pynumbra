@@ -383,7 +383,10 @@ def create_studio_server(
                     return
                 if path == "/api/explorer/multimodal-probe":
                     cid = str(body.get("case_id", sorted(workspace.session.cases)[0]))
-                    mods = cast(dict[str, Any], body.get("active_modalities", {}))
+                    raw_mods = body.get("active_modalities", {})
+                    if not isinstance(raw_mods, dict):
+                        raise InputError("Field 'active_modalities' must be a JSON object.")
+                    mods = cast(dict[str, Any], raw_mods)
                     self._send_json(
                         HTTPStatus.OK,
                         workspace.explorer_multimodal_probe(

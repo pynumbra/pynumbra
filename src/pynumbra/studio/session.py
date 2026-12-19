@@ -341,6 +341,8 @@ class StudioSession:
     representation_points: tuple[Mapping[str, Any], ...] = ()
     extraction_audit: ExtractionAuditResult | None = None
     case_manifests: tuple[CaseManifest, ...] = ()
+    is_synthetic_demo: bool = False
+    modality_ablation_meta: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     _cached_sections: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
@@ -368,6 +370,12 @@ class StudioSession:
             self,
             "representation_points",
             tuple(dict(p) for p in self.representation_points),
+        )
+        object.__setattr__(self, "is_synthetic_demo", bool(self.is_synthetic_demo))
+        object.__setattr__(
+            self,
+            "modality_ablation_meta",
+            MappingProxyType(dict(self.modality_ablation_meta)),
         )
         object.__setattr__(self, "_cached_sections", MappingProxyType(dict(self._cached_sections)))
 
@@ -455,6 +463,11 @@ class StudioSession:
         """Return serialized attribution, occlusion, and multi-modal ablation payloads."""
         cached = self._cached_sections.get("interventions")
         cached_map = dict(cast(dict[str, Any], cached)) if isinstance(cached, dict) else {}
+        mod_meta = (
+            dict(self.modality_ablation_meta)
+            if self.modality_ablation_meta
+            else cached_map.get("modality_ablation_meta")
+        )
         return {
             "occlusion": (
                 self.occlusion_result.to_summary_dict()
@@ -471,6 +484,7 @@ class StudioSession:
                 if self.modality_ablation is not None
                 else cached_map.get("modality_ablation")
             ),
+            "modality_ablation_meta": mod_meta,
         }
 
     def discovery_payload(self) -> dict[str, Any]:
@@ -548,6 +562,7 @@ class StudioSession:
         discovery = self.discovery_payload()
         return {
             "title": self.title,
+            "is_synthetic_demo": bool(self.is_synthetic_demo),
             "n_cases": len(self.cases),
             "cases": [self.cases[cid].to_summary_dict() for cid in sorted(self.cases)],
             "model_spec": self.model_spec_payload(),
@@ -808,6 +823,12 @@ class StudioSession:
             "extraction_audit": self.nlp_payload(),
             "manifests": self.manifests_payload(),
             "case_manifests": self.case_manifests_payload(),
+            "is_synthetic_demo": bool(self.is_synthetic_demo),
+            "modality_ablation_meta": (
+                dict(self.modality_ablation_meta)
+                if self.modality_ablation_meta
+                else self.interventions_payload().get("modality_ablation_meta")
+            ),
         }
         session_path = out_dir / "session.json"
         write_json_atomic(
@@ -979,7 +1000,30 @@ class StudioSession:
             )
             if raw.get(k) is not None
         }
-        return cls(title=raw["title"], cases=cases, _cached_sections=cached)
+        raw_is_demo = raw.get("is_synthetic_demo", False)
+        is_synthetic_demo = raw_is_demo if isinstance(raw_is_demo, bool) else False
+        raw_mod_meta = raw.get("modality_ablation_meta")
+        if raw_mod_meta is None:
+            interventions_raw = raw.get("interventions")
+            if isinstance(interventions_raw, Mapping):
+                raw_mod_meta = cast(Mapping[str, Any], interventions_raw).get(
+                    "modality_ablation_meta"
+                )
+        if raw_mod_meta is None:
+            mod_meta: dict[str, Any] = {}
+        elif isinstance(raw_mod_meta, Mapping):
+            mod_meta = dict(cast(Mapping[str, Any], raw_mod_meta))
+        else:
+            raise ContractViolationError(
+                "Studio session 'modality_ablation_meta' must be a JSON object or null."
+            )
+        return cls(
+            title=raw["title"],
+            cases=cases,
+            is_synthetic_demo=is_synthetic_demo,
+            modality_ablation_meta=mod_meta,
+            _cached_sections=cached,
+        )
 
 
 def build_demo_session() -> StudioSession:
@@ -1056,10 +1100,14 @@ def build_demo_session() -> StudioSession:
         seg = evaluate_segmentation(pred_img, ref_img, structure_name="target")
 
         ref_dose_arr = (60.0 * np.exp(-dist2_gt / 36.0)).astype(np.float32)
+        dose_shift_x = 0.85 if cid == "DEMO_01" else 0.5 * shift_x
+        dose_amp_drop = 2.6 if cid == "DEMO_01" else 1.5 * abs(shift_x)
+        dose_sigma2 = 38.5 if cid == "DEMO_01" else 36.0
         pred_dose_arr = (
-            (60.0 - 1.5 * abs(shift_x))
+            (60.0 - dose_amp_drop)
             * np.exp(
-                -((zz - 10.0) ** 2 + (yy - 28.0) ** 2 + (xx - (20.0 + 0.5 * shift_x)) ** 2) / 36.0
+                -((zz - 10.0) ** 2 + (yy - 28.0) ** 2 + (xx - (20.0 + dose_shift_x)) ** 2)
+                / dose_sigma2
             )
         ).astype(np.float32)
         dose_img = SpatialImage(array=pred_dose_arr, geometry=geom, intensity_unit="Gy")
@@ -1170,8 +1218,9 @@ def build_demo_session() -> StudioSession:
     )
 
     # Analytical calibration, risk-coverage, DVH, dose evaluation, classification & survival
-    cal_probs = np.array([0.05, 0.12, 0.28, 0.42, 0.58, 0.72, 0.85, 0.93, 0.18, 0.79, 0.35, 0.90])
-    cal_labels = np.array([0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1], dtype=np.int64)
+    # Intentionally imperfect synthetic probabilities & risk scores (deterministic across runs).
+    cal_probs = np.array([0.08, 0.16, 0.31, 0.44, 0.57, 0.71, 0.84, 0.91, 0.62, 0.76, 0.38, 0.88])
+    cal_labels = np.array([0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
     calibration = calibration_metrics(cal_probs, cal_labels, n_bins=5)
     unc_vals = 1.0 - np.abs(cal_probs - 0.5) * 2.0
     err_vals = ((cal_probs >= 0.5) != (cal_labels == 1)).astype(np.float64)
@@ -1194,7 +1243,7 @@ def build_demo_session() -> StudioSession:
     )
     surv_times = np.array([6.0, 9.5, 12.0, 15.0, 18.0, 21.0, 24.0, 28.0, 30.0, 34.0])
     surv_events = np.array([True, True, False, True, False, True, False, True, False, False])
-    surv_risks = np.array([0.92, 0.85, 0.70, 0.62, 0.55, 0.42, 0.35, 0.25, 0.18, 0.10])
+    surv_risks = np.array([0.88, 0.64, 0.71, 0.79, 0.52, 0.43, 0.36, 0.50, 0.22, 0.14])
     surv_metrics = evaluate_survival(
         surv_times,
         surv_events,
@@ -1238,6 +1287,20 @@ def build_demo_session() -> StudioSession:
         return score
 
     mod_ablation = run_modality_ablation(mm_case, _mm_risk, target_name="recurrence_risk_prob")
+    mod_ablation_meta: dict[str, Any] = {
+        "scope": "single_case",
+        "case_id": "DEMO_01",
+        "target_name": "recurrence_risk_prob",
+        "target_unit": "probability (unitless, [0, 1])",
+        "baseline_score": float(mod_ablation.baseline_score),
+        "source": "synthetic_demo_heuristic",
+        "is_heuristic": True,
+        "is_synthetic_demo": True,
+        "note": (
+            "Single-case additive heuristic formula evaluated on synthetic DEMO_01; "
+            "not a trained cohort model."
+        ),
+    }
 
     # Reference-fit PCA + failure discovery
     emb_arr = np.asarray(embeddings_rows, dtype=np.float64)
@@ -1513,4 +1576,6 @@ def build_demo_session() -> StudioSession:
         failure_discovery=fail_disc,
         representation_points=tuple(rep_points),
         extraction_audit=nlp_audit,
+        is_synthetic_demo=True,
+        modality_ablation_meta=mod_ablation_meta,
     )
