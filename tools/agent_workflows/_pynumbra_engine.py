@@ -81,7 +81,8 @@ Authoritative instructions and operating rules:
    re-verification turns and verify whether prior findings are truly resolved
    and whether remediation introduced regressions.
 6. NEVER call `ask_question`. If human or scientific judgment is required, set
-   `next_action_recommendation="HUMAN_DECISION_REQUIRED"` and explain why.
+   `next_action_recommendation="HUMAN_DECISION_REQUIRED"` and explain why in
+   `human_decision_reason`. Otherwise leave `human_decision_reason` as `""`.
 7. Produce at most ONE prioritized `prioritized_next_run_prompt` when remediation
    or evidence gathering is needed. Always conclude by calling `finish` with
    the exact required JSON schema.
@@ -262,7 +263,13 @@ AUDITOR_REPORT_SCHEMA: dict[str, Any] = {
                 "PLATFORM_BLOCKED",
             ],
         },
-        "human_decision_reason": {"type": "string"},
+        "human_decision_reason": {
+            "type": "string",
+            "description": (
+                "Non-empty ONLY when next_action_recommendation is HUMAN_DECISION_REQUIRED; "
+                "leave as empty string '' otherwise."
+            ),
+        },
     },
     "required": [
         "verdict",
@@ -833,7 +840,7 @@ def _triage_audit_result(
 
     if next_rec == "PLATFORM_BLOCKED":
         next_phase = "stop_platform_limit"
-    elif next_rec == "HUMAN_DECISION_REQUIRED" or (audit.get("human_decision_reason", "").strip()):
+    elif next_rec == "HUMAN_DECISION_REQUIRED":
         next_phase = "stop_human_input"
     elif (
         verdict in {"PASS", "PASS WITH NON-BLOCKING NOTES"}
