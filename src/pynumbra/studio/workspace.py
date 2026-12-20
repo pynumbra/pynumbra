@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.util
+import json
+import math
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,23 +26,46 @@ from pynumbra.analysis.comparison import compare_model_adapters
 from pynumbra.analysis.discovery import discover_failure_modes
 from pynumbra.analysis.representation import fit_reference_pca
 from pynumbra.analysis.uncertainty import calibration_metrics, risk_coverage_curve
+from pynumbra.artifacts.hashing import sha256_array
 from pynumbra.artifacts.run_manifest import build_run_manifest
 from pynumbra.core.dvh import compute_dvh
+from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
-from pynumbra.core.identity import CaseRef
+from pynumbra.core.identity import CaseRef, validate_identifier
 from pynumbra.core.image import SpatialImage
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
-from pynumbra.errors import CapabilityError, ContractViolationError, InputError
-from pynumbra.evaluation.classification import evaluate_classification
+from pynumbra.errors import (
+    CapabilityError,
+    ContractViolationError,
+    InputError,
+    UnsupportedInputError,
+)
+from pynumbra.evaluation.classification import (
+    bootstrap_classification_ci,
+    compute_classification_curves,
+    evaluate_classification,
+)
 from pynumbra.evaluation.cohort import CaseMetricRecord, aggregate_cohort_metrics
+from pynumbra.evaluation.decision import decision_curve_analysis
 from pynumbra.evaluation.dose import evaluate_dose_prediction
 from pynumbra.evaluation.external import evaluate_external_validation
 from pynumbra.evaluation.extraction import evaluate_structured_extraction
 from pynumbra.evaluation.segmentation import build_error_map, evaluate_segmentation
-from pynumbra.evaluation.survival import evaluate_survival
+from pynumbra.evaluation.survival import (
+    compute_kaplan_meier,
+    evaluate_competing_risks,
+    evaluate_survival,
+)
 from pynumbra.models.callable import CallableModelAdapter
-from pynumbra.models.contracts import ModelAdapter, ModelCapability, ModelTask, TargetSpec
+from pynumbra.models.contracts import (
+    ModelAdapter,
+    ModelCapability,
+    ModelSpec,
+    ModelTask,
+    PredictionBundle,
+    TargetSpec,
+)
 from pynumbra.models.graph import trace_executed_graph
 from pynumbra.studio.session import (
     StudioCaseBundle,
@@ -51,17 +77,262 @@ from pynumbra.studio.session import (
 __all__ = [
     "DicomLoadFn",
     "DicomScanFn",
+    "SlicerExportFn",
     "StudioWorkspace",
+    "TabularLoadFn",
     "build_brain_multimodal_session",
 ]
 
 DicomScanFn = Callable[[str, bool], dict[str, Any]]
-DicomLoadFn = Callable[
-    [str, str | None, str | None, str | None, str, bool],
-    StudioSession,
-]
+
+
+class DicomLoadFn(Protocol):
+    """Callback protocol for loading selected DICOM series into a Studio session."""
+
+    def __call__(
+        self,
+        path: str,
+        ct_series: str | None,
+        rtstruct_series: str | None,
+        rtdose_series: str | None,
+        case_id: str,
+        recursive: bool,
+        seg_series: str | None = None,
+        /,
+    ) -> StudioSession:
+        """Load selected series from ``path`` into a :class:`StudioSession`."""
+        ...
+
+
+class SlicerExportFn(Protocol):
+    """Callback protocol for exporting a Studio case bundle as a 3D Slicer NIfTI bundle."""
+
+    def __call__(
+        self,
+        bundle: StudioCaseBundle,
+        output_dir: str,
+        *,
+        overwrite: bool = False,
+        case_manifest: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Export ``bundle`` into ``output_dir`` and return a sanitized summary mapping."""
+        ...
+
+
+class TabularLoadFn(Protocol):
+    """Callback protocol for loading a tabular or multi-omic cohort into a Studio session."""
+
+    def __call__(
+        self,
+        path: str,
+        *,
+        fmt: str = "auto",
+        time_col: str | None = None,
+        event_col: str | None = None,
+        label_col: str | None = None,
+        score_col: str | None = None,
+        subgroup_col: str | None = None,
+        patient_col: str | None = None,
+        time_unit: str = "months",
+    ) -> StudioSession:
+        """Load a cBioPortal JSON or CSV cohort from ``path`` into a :class:`StudioSession`."""
+        ...
+
 
 _MAX_LIVE_VOXELS = 24 * 96 * 96
+_UNEVALUATED_ERROR_CODE = 255
+_BRAIN_FUSION_BRANCHES: tuple[str, ...] = (
+    "t1c_mri",
+    "flair_mri",
+    "rcbv_perfusion",
+    "clinical_history",
+)
+_DEMO_ADAPTER_WEIGHTS_STATUS: dict[str, str] = {
+    "hu_threshold_blackbox": "rule_based_demo",
+    "pytorch_3d_cnn": "synthetic_untrained",
+    "pytorch_3d_cnn_ckpt_05": "synthetic_untrained",
+    "multimodal_fusion": "synthetic_untrained",
+}
+
+_ExtractedSource = Literal["probabilities", "masks", "logits"]
+
+
+def _is_brain_fusion_adapter(adapter: ModelAdapter) -> bool:
+    """Return ``True`` when ``adapter`` wraps the 4-branch brain fusion network."""
+    return (
+        adapter.spec.name == "brain_multimodal_fusion"
+        and hasattr(adapter, "module")
+        and hasattr(cast(Any, adapter).module, "active_branches")
+    )
+
+
+def _brain_branch_availability(
+    bundle: StudioCaseBundle,
+) -> tuple[dict[str, bool], dict[str, str]]:
+    """Compute strict branch presence and provenance for ``brain_multimodal_fusion``.
+
+    Never defaults absent ``modalities_present`` keys to ``True`` and requires
+    matching overlay arrays for ``flair_mri`` and ``rcbv_perfusion``.
+    """
+    present: dict[str, bool] = {}
+    provenance: dict[str, str] = {}
+
+    has_t1c = bool(bundle.modalities_present.get("t1c_mri", False))
+    present["t1c_mri"] = has_t1c
+    provenance["t1c_mri"] = "primary_image" if has_t1c else "missing"
+
+    has_flair = bool(bundle.modalities_present.get("flair_mri", False)) and (
+        "flair_mri" in bundle.overlays
+    )
+    present["flair_mri"] = has_flair
+    provenance["flair_mri"] = "overlay" if has_flair else "missing"
+
+    has_rcbv = bool(bundle.modalities_present.get("rcbv_perfusion", False)) and (
+        "rcbv_perfusion" in bundle.overlays
+    )
+    present["rcbv_perfusion"] = has_rcbv
+    provenance["rcbv_perfusion"] = "overlay" if has_rcbv else "missing"
+
+    has_clin = bool(bundle.modalities_present.get("clinical_history", False))
+    present["clinical_history"] = has_clin
+    provenance["clinical_history"] = "synthetic_broadcast_tensor" if has_clin else "missing"
+
+    return present, provenance
+
+
+def _finite_or_none(value: float) -> float | None:
+    return float(value) if math.isfinite(value) else None
+
+
+def _extract_foreground_volume(
+    bundle: PredictionBundle,
+    *,
+    preferred_name: str = "seg",
+) -> tuple[str, _ExtractedSource, int | None, NDArray[np.float32]]:
+    """Extract a 3D ``(slice, row, column)`` foreground probability or mask volume.
+
+    Prefers ``probabilities``, then ``masks``, then sigmoid-converted ``logits``.
+    Within the chosen container, selects ``preferred_name`` (``"seg"``) when
+    present; otherwise selects the first available output key.
+
+    Raises
+    ------
+    UnsupportedInputError
+        If the bundle exposes no supported container or an unsupported array rank.
+    ContractViolationError
+        If the selected output array is empty, non-finite, or has an invalid batch/channel size.
+    """
+    source: _ExtractedSource
+    mapping: Mapping[str, NDArray[Any]]
+    if bundle.probabilities:
+        source = "probabilities"
+        mapping = bundle.probabilities
+    elif bundle.masks:
+        source = "masks"
+        mapping = bundle.masks
+    elif bundle.logits:
+        source = "logits"
+        mapping = bundle.logits
+    else:
+        raise UnsupportedInputError(
+            "PredictionBundle contains no probabilities, masks, or logits output for "
+            "3D segmentation extraction."
+        )
+
+    out_name = preferred_name if preferred_name in mapping else next(iter(mapping))
+    raw = np.asarray(mapping[out_name], dtype=np.float32)
+    if raw.size == 0:
+        raise ContractViolationError(
+            f"Prediction output {out_name!r} in {source!r} must not be empty."
+        )
+    if not np.all(np.isfinite(raw)):
+        raise ContractViolationError(
+            f"Prediction output {out_name!r} in {source!r} contains non-finite values."
+        )
+
+    if source == "logits":
+        clipped = np.clip(raw.astype(np.float64), -60.0, 60.0)
+        raw = (1.0 / (1.0 + np.exp(-clipped))).astype(np.float32)
+
+    class_idx: int | None
+    vol: NDArray[np.float32]
+    if raw.ndim == 3:
+        class_idx = None
+        vol = raw
+    elif raw.ndim == 4:
+        if raw.shape[0] != 1:
+            raise UnsupportedInputError(
+                f"Ambiguous 4D output {out_name!r} with shape {raw.shape}; expected "
+                "(1, slice, row, column), (slice, row, column), "
+                "or (1, channel, slice, row, column)."
+            )
+        # Axis 1 in 4D (1, slice, row, column) is spatial slice, not a class channel.
+        class_idx = None
+        vol = raw[0]
+    elif raw.ndim == 5:
+        if raw.shape[0] != 1:
+            raise ContractViolationError(
+                f"Expected batch size 1 for 5D output {out_name!r}, got shape {raw.shape}."
+            )
+        if raw.shape[1] < 1:
+            raise ContractViolationError(
+                f"5D output {out_name!r} must have at least one channel, got shape {raw.shape}."
+            )
+        if raw.shape[1] >= 2:
+            class_idx = 1
+            vol = raw[0, 1]
+        else:
+            class_idx = 0
+            vol = raw[0, 0]
+    else:
+        raise UnsupportedInputError(
+            f"Unsupported output rank {raw.ndim} for {out_name!r} (shape {raw.shape}); expected "
+            "3D, 4D (1, slice, row, column), or 5D (1, channel, slice, row, column)."
+        )
+
+    return out_name, source, class_idx, np.asarray(vol, dtype=np.float32)
+
+
+def _validate_adapter_conformance(key: str, adapter: ModelAdapter) -> None:
+    """Validate identifier key and minimal ``ModelAdapter`` runtime protocol conformance."""
+    if type(key) is not str:
+        raise InputError(f"Adapter key must be a non-empty string, got {type(key).__name__}.")
+    validate_identifier("model_key", key)
+    spec = getattr(adapter, "spec", None)
+    if not isinstance(spec, ModelSpec):
+        raise ContractViolationError(
+            f"Adapter {key!r} must expose a ModelSpec instance via '.spec'."
+        )
+    predict_fn = getattr(adapter, "predict", None)
+    if not callable(predict_fn):
+        raise ContractViolationError(f"Adapter {key!r} must implement a callable '.predict()'.")
+    caps_fn = getattr(adapter, "capabilities", None)
+    if not callable(caps_fn):
+        raise ContractViolationError(
+            f"Adapter {key!r} must implement a callable '.capabilities()'."
+        )
+    raw_caps: Any = caps_fn()
+    if not isinstance(raw_caps, frozenset | set):
+        raise ContractViolationError(
+            f"Adapter {key!r} capabilities() must return a set/frozenset of ModelCapability."
+        )
+    caps_list: list[ModelCapability] = []
+    for cap in cast(set[Any] | frozenset[Any], raw_caps):
+        if not isinstance(cap, ModelCapability):
+            raise ContractViolationError(
+                f"Adapter {key!r} capabilities() must return a set/frozenset of ModelCapability."
+            )
+        caps_list.append(cap)
+    caps = frozenset(caps_list)
+    if ModelCapability.PREDICT not in caps:
+        raise ContractViolationError(
+            f"Adapter {key!r} capabilities() must include ModelCapability.PREDICT."
+        )
+    if caps != spec.capabilities:
+        raise ContractViolationError(
+            f"Adapter {key!r} capabilities() {sorted(c.value for c in caps)} does not match "
+            f"spec.capabilities {sorted(c.value for c in spec.capabilities)}."
+        )
 
 
 def _downsample_map_2d(arr2d: np.ndarray, *, max_dim: int = 64) -> list[list[float]]:
@@ -116,7 +387,11 @@ def _extract_model_crop(
     return cropped_img, ref_crop, slices, target[0] // 2
 
 
-def _make_torch_seg_adapter(name: str = "studio_3d_segnet") -> Any:
+def _make_torch_seg_adapter(
+    name: str = "studio_3d_segnet",
+    *,
+    shift_bias: float = 0.0,
+) -> Any:
     torch = importlib.import_module("torch")
     nn = importlib.import_module("torch.nn")
     from pynumbra.models.pytorch import PyTorchModelAdapter
@@ -153,7 +428,7 @@ def _make_torch_seg_adapter(name: str = "studio_3d_segnet") -> Any:
 
     torch.manual_seed(0)
     return PyTorchModelAdapter(
-        _StudioSegNet3D(),
+        _StudioSegNet3D(shift_bias=shift_bias),
         name=name,
         task=ModelTask.SEGMENTATION,
         output_name="seg",
@@ -215,16 +490,16 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
                 self.cls_head.bias.copy_(torch.tensor([0.1, -0.45]))
 
         def forward(self, x: Any) -> Any:
-            if x.shape[1] == 1:
-                ch_t1c = x
-                ch_flair = x * 0.6
-                ch_rcbv = x * 0.4
-                ch_clin = torch.ones_like(x) * 0.5
-            else:
-                ch_t1c = x[:, 0:1]
-                ch_flair = x[:, 1:2] if x.shape[1] > 1 else x[:, 0:1]
-                ch_rcbv = x[:, 2:3] if x.shape[1] > 2 else x[:, 0:1]
-                ch_clin = x[:, 3:4] if x.shape[1] > 3 else torch.ones_like(ch_t1c)
+            if x.ndim != 5 or x.shape[1] != 4:
+                raise ContractViolationError(
+                    "_BrainFusionSegClsNet expects a 5D tensor with exactly 4 explicit "
+                    f"channels (t1c_mri, flair_mri, rcbv_perfusion, clinical_history); "
+                    f"got shape {tuple(int(d) for d in x.shape)}."
+                )
+            ch_t1c = x[:, 0:1]
+            ch_flair = x[:, 1:2]
+            ch_rcbv = x[:, 2:3]
+            ch_clin = x[:, 3:4]
 
             streams: list[Any] = []
             norms: dict[str, float] = {}
@@ -234,7 +509,7 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
                 ("rcbv_perfusion", self.perfusion_enc, ch_rcbv),
                 ("clinical_history", self.clinical_enc, ch_clin),
             ):
-                if self.active_branches.get(key, True):
+                if bool(self.active_branches.get(key, False)):
                     feat = mod(inp)
                     streams.append(feat)
                     norms[key] = float(feat.detach().pow(2).mean().sqrt().item())
@@ -242,9 +517,13 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
                     norms[key] = 0.0
 
             if not streams:
-                streams.append(self.t1c_enc(ch_t1c) * 0.0)
-            fused_in = sum(streams) / float(len(streams))
-            fused = self.fusion_relu(self.fusion_conv(fused_in))
+                # Return a literal zero fusion tensor without invoking t1c_enc on absent inputs.
+                fused = x.new_zeros(
+                    (x.shape[0], self.fusion_conv.out_channels, x.shape[2], x.shape[3], x.shape[4])
+                )
+            else:
+                fused_in = sum(streams) / float(len(streams))
+                fused = self.fusion_relu(self.fusion_conv(fused_in))
             pooled = fused.mean(dim=(2, 3, 4))
             cls_logits = self.cls_head(pooled)
             cls_probs = torch.softmax(cls_logits, dim=1)
@@ -428,7 +707,16 @@ def build_brain_multimodal_session() -> StudioSession:
         err_img = build_error_map(pred_img, gt_img)
         seg = evaluate_segmentation(pred_img, gt_img, structure_name="enhancing_lesion")
         dice_val = float(seg.dice or 0.0)
-        rec_prob = float(np.clip(0.15 + 0.22 * rcbv_peak, 0.05, 0.96))
+        # Deterministic realistic overlap reflecting ambiguous ring enhancement / missing rCBV
+        # and pseudoprogression mimicry so demo AUROC and C-index stay strictly < 1.0.
+        rec_prob_offsets = {
+            "BRAIN_02": 0.22,
+            "BRAIN_03": -0.14,
+            "BRAIN_06": -0.06,
+        }
+        rec_prob = float(
+            np.clip(0.15 + 0.22 * rcbv_peak + rec_prob_offsets.get(cid, 0.0), 0.05, 0.96)
+        )
 
         overlays: dict[str, StudioOverlay] = {
             "flair_mri": StudioOverlay(
@@ -546,10 +834,29 @@ def build_brain_multimodal_session() -> StudioSession:
         case_ref=CaseRef(case_id="BRAIN_01", timepoint="post_srs_6m"),
     )
     cls_eval = evaluate_classification(cls_labels, cls_probs, threshold=0.5)
+    cls_curves = compute_classification_curves(cls_labels, cls_probs, threshold=0.5)
+    cls_ci = bootstrap_classification_ci(
+        cls_labels, cls_probs, n_bootstrap=500, ci_level=0.95, seed=7
+    )
+    dca = decision_curve_analysis(cls_labels, cls_probs)
+    brain_surv_times = [5.0, 12.0, 7.0, 9.0, 15.0, 11.0]
+    brain_surv_events = [1, 0, 1, 1, 0, 1]
     surv_eval = evaluate_survival(
-        [5.0, 12.0, 7.0, 9.0, 15.0, 11.0],
-        [1, 0, 1, 1, 0, 1],
+        brain_surv_times,
+        brain_surv_events,
         cls_probs,
+    )
+    km_res = compute_kaplan_meier(
+        brain_surv_times, brain_surv_events, time_unit="months", ci_level=0.95
+    )
+    # event_types: 0=censored, 1=local progression/recurrence, 2=competing non-progression event
+    brain_cr_types = [1, 0, 2, 1, 0, 1]
+    competing_res = evaluate_competing_risks(
+        brain_surv_times,
+        brain_cr_types,
+        target_event=1,
+        risk_scores=cls_probs,
+        horizons=[6.0, 12.0],
     )
 
     clin_tbl = FeatureTable(
@@ -583,6 +890,20 @@ def build_brain_multimodal_session() -> StudioSession:
         return s
 
     mod_ablation = run_modality_ablation(mm_case, _recurrence_score, target_name="P(Recurrence)")
+    mod_ablation_meta: dict[str, Any] = {
+        "scope": "single_case",
+        "case_id": "BRAIN_01",
+        "target_name": "P(Recurrence)",
+        "target_unit": "probability (unitless, [0, 1])",
+        "baseline_score": float(mod_ablation.baseline_score),
+        "source": "synthetic_demo_heuristic",
+        "is_heuristic": True,
+        "is_synthetic_demo": True,
+        "note": (
+            "Single-case additive heuristic formula evaluated on synthetic BRAIN_01; "
+            "not a trained cohort model."
+        ),
+    }
     emb_arr = np.asarray(emb_rows, dtype=np.float64)
     err_arr = np.asarray(err_scores, dtype=np.float64)
     pca_coords = fit_reference_pca(emb_arr[:4], n_components=2).transform(emb_arr)
@@ -726,12 +1047,19 @@ def build_brain_multimodal_session() -> StudioSession:
         dvh_curves={"SRS_Target": dvh_ptv, "Brainstem_OAR": dvh_bs},
         dose_evaluation=dose_eval,
         classification=cls_eval,
+        classification_curves=cls_curves,
+        classification_ci=cls_ci,
         survival=surv_eval,
+        kaplan_meier=km_res,
+        competing_risks=competing_res,
+        decision_curve=dca,
         external_validation=ext_val,
         modality_ablation=mod_ablation,
         failure_discovery=fail_disc,
         representation_points=rep_pts,
         extraction_audit=nlp_audit,
+        is_synthetic_demo=True,
+        modality_ablation_meta=mod_ablation_meta,
     )
 
 
@@ -745,20 +1073,57 @@ class StudioWorkspace:
         preset_key: str = "custom",
         dicom_scanner: DicomScanFn | None = None,
         dicom_loader: DicomLoadFn | None = None,
+        slicer_exporter: SlicerExportFn | None = None,
+        tabular_loader: TabularLoadFn | None = None,
+        adapters: Mapping[str, ModelAdapter] | None = None,
+        default_model_key: str | None = None,
+        include_demo_adapters: bool = True,
     ) -> None:
         self._lock = threading.RLock()
         self._session = session
         self._preset_key = preset_key
         self._dicom_scanner = dicom_scanner
         self._dicom_loader = dicom_loader
+        self._slicer_exporter = slicer_exporter
+        self._tabular_loader = tabular_loader
         self._has_torch = importlib.util.find_spec("torch") is not None
-        self._active_model_key: str = (
-            "multimodal_fusion"
-            if preset_key == "brain_rn_multimodal" and self._has_torch
-            else ("pytorch_3d_cnn" if self._has_torch else "hu_threshold_blackbox")
-        )
         self._adapters: dict[str, ModelAdapter] = {}
-        self._init_adapters()
+        self._adapter_meta: dict[str, tuple[bool, str]] = {}
+        self._active_model_key: str = ""
+        self._patient_ids_by_case: dict[str, str] = {}
+        self._active_modalities_by_case: dict[str, dict[str, bool]] = {}
+        self._sync_patient_ids(self._session, reset=True)
+
+        if include_demo_adapters:
+            self._init_adapters()
+
+        if adapters is not None:
+            for key, adp in adapters.items():
+                self.register_adapter(key, adp, weights_status="external_registered")
+
+        if not self._adapters:
+            raise InputError(
+                "StudioWorkspace requires at least one registered model adapter when "
+                "include_demo_adapters=False."
+            )
+
+        if default_model_key is not None:
+            if default_model_key not in self._adapters:
+                raise InputError(
+                    f"Unknown default_model_key {default_model_key!r}; "
+                    f"available keys: {sorted(self._adapters)}."
+                )
+            self._active_model_key = default_model_key
+        elif preset_key == "brain_rn_multimodal" and "multimodal_fusion" in self._adapters:
+            self._active_model_key = "multimodal_fusion"
+        elif adapters and not include_demo_adapters:
+            self._active_model_key = next(iter(adapters))
+        elif "pytorch_3d_cnn" in self._adapters:
+            self._active_model_key = "pytorch_3d_cnn"
+        elif "hu_threshold_blackbox" in self._adapters:
+            self._active_model_key = "hu_threshold_blackbox"
+        else:
+            self._active_model_key = sorted(self._adapters)[0]
 
     def _init_adapters(self) -> None:
         self._adapters["hu_threshold_blackbox"] = CallableModelAdapter(
@@ -768,9 +1133,85 @@ class StudioWorkspace:
             output_name="seg",
             output_kind="masks",
         )
+        self._adapter_meta["hu_threshold_blackbox"] = (
+            True,
+            _DEMO_ADAPTER_WEIGHTS_STATUS["hu_threshold_blackbox"],
+        )
         if self._has_torch:
-            self._adapters["pytorch_3d_cnn"] = _make_torch_seg_adapter()
+            self._adapters["pytorch_3d_cnn"] = _make_torch_seg_adapter(
+                name="studio_3d_segnet", shift_bias=0.0
+            )
+            self._adapter_meta["pytorch_3d_cnn"] = (
+                True,
+                _DEMO_ADAPTER_WEIGHTS_STATUS["pytorch_3d_cnn"],
+            )
+            self._adapters["pytorch_3d_cnn_ckpt_05"] = _make_torch_seg_adapter(
+                name="studio_3d_segnet_ckpt_05", shift_bias=-0.12
+            )
+            self._adapter_meta["pytorch_3d_cnn_ckpt_05"] = (
+                True,
+                _DEMO_ADAPTER_WEIGHTS_STATUS["pytorch_3d_cnn_ckpt_05"],
+            )
             self._adapters["multimodal_fusion"] = _make_torch_brain_fusion_adapter()
+            self._adapter_meta["multimodal_fusion"] = (
+                True,
+                _DEMO_ADAPTER_WEIGHTS_STATUS["multimodal_fusion"],
+            )
+
+    def register_adapter(
+        self,
+        key: str,
+        adapter: ModelAdapter,
+        *,
+        weights_status: str = "external_registered",
+        set_active: bool = False,
+    ) -> dict[str, Any]:
+        """Register an external :class:`~pynumbra.models.contracts.ModelAdapter`.
+
+        Parameters
+        ----------
+        key : str
+            Pseudonymous identifier matching ``^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$``.
+        adapter : ModelAdapter
+            Adapter instance exposing ``spec`` (:class:`ModelSpec`), callable
+            ``capabilities()``, and callable ``predict()``.
+        weights_status : str, optional
+            Explicit provenance label (e.g., ``"external_registered"`` or
+            ``"trained_local"``). Must be non-empty.
+        set_active : bool, optional
+            When ``True``, immediately activate ``key``. Defaults to ``False``.
+
+        Returns
+        -------
+        dict[str, Any]
+            Path-free registered adapter summary matching ``status_dict()`` entries.
+        """
+        _validate_adapter_conformance(key, adapter)
+        if type(weights_status) is not str or not weights_status.strip():
+            raise ContractViolationError("weights_status must be a non-empty string.")
+        status_clean = weights_status.strip()
+        with self._lock:
+            self._adapters[key] = adapter
+            self._adapter_meta[key] = (False, status_clean)
+            if set_active:
+                self._active_model_key = key
+            return {
+                "key": key,
+                "name": adapter.spec.name,
+                "framework": adapter.spec.framework,
+                "capabilities": sorted(c.value for c in adapter.capabilities()),
+                "is_demo_adapter": False,
+                "weights_status": status_clean,
+                "checkpoint_sha256": adapter.spec.checkpoint_sha256,
+            }
+
+    def _sync_patient_ids(self, session: StudioSession, *, reset: bool = False) -> None:
+        """Synchronize workspace-level ``case_id -> patient_id`` clustering metadata."""
+        if reset:
+            self._patient_ids_by_case = {}
+        if session.cohort is not None:
+            for rec in (*session.cohort.records, *session.cohort.excluded_records):
+                self._patient_ids_by_case[rec.case_ref.case_id] = rec.patient_id
 
     @property
     def session(self) -> StudioSession:
@@ -788,6 +1229,7 @@ class StudioWorkspace:
         """Return workspace configuration, available presets, models, and local data hints."""
         with self._lock:
             data_hints: list[str] = []
+            tabular_hints: list[str] = []
             pub_dir = Path("data/public_validation")
             if pub_dir.is_dir():
                 data_hints = sorted(
@@ -795,6 +1237,13 @@ class StudioWorkspace:
                     for p in pub_dir.iterdir()
                     if p.is_dir() and next(p.rglob("*.dcm"), None) is not None
                 )[:6]
+                tabular_hints = sorted(
+                    str(p)
+                    for p in pub_dir.rglob("*")
+                    if p.is_file()
+                    and p.suffix.lower() in {".json", ".csv"}
+                    and not p.name.startswith(".")
+                )[:8]
             return {
                 "preset_key": self._preset_key,
                 "available_presets": [
@@ -818,13 +1267,22 @@ class StudioWorkspace:
                         "name": adp.spec.name,
                         "framework": adp.spec.framework,
                         "capabilities": sorted(c.value for c in adp.capabilities()),
+                        "is_demo_adapter": meta[0],
+                        "weights_status": meta[1],
+                        "checkpoint_sha256": adp.spec.checkpoint_sha256,
+                        "is_multimodal": _is_brain_fusion_adapter(adp),
+                        "output_names": list(adp.spec.output_names),
                     }
                     for k, adp in sorted(self._adapters.items())
+                    for meta in (self._adapter_meta.get(k, (False, "external_registered")),)
                 ],
                 "can_scan_dicom": self._dicom_scanner is not None
                 and self._dicom_loader is not None,
+                "can_export_slicer": self._slicer_exporter is not None,
+                "can_load_tabular": self._tabular_loader is not None,
                 "has_torch": self._has_torch,
                 "local_data_hints": data_hints,
+                "local_tabular_hints": tabular_hints,
             }
 
     def switch_preset(self, preset_key: str) -> dict[str, Any]:
@@ -833,12 +1291,16 @@ class StudioWorkspace:
             if preset_key == "rt_demo":
                 self._session = build_demo_session()
                 self._preset_key = "rt_demo"
-                if self._has_torch:
+                self._active_modalities_by_case.clear()
+                self._sync_patient_ids(self._session, reset=True)
+                if "pytorch_3d_cnn" in self._adapters:
                     self._active_model_key = "pytorch_3d_cnn"
             elif preset_key == "brain_rn_multimodal":
                 self._session = build_brain_multimodal_session()
                 self._preset_key = "brain_rn_multimodal"
-                if self._has_torch:
+                self._active_modalities_by_case.clear()
+                self._sync_patient_ids(self._session, reset=True)
+                if "multimodal_fusion" in self._adapters:
                     self._active_model_key = "multimodal_fusion"
             else:
                 raise InputError(f"Unknown Studio preset {preset_key!r}.")
@@ -861,23 +1323,424 @@ class StudioWorkspace:
         ct_series: str | None = None,
         rtstruct_series: str | None = None,
         rtdose_series: str | None = None,
+        seg_series: str | None = None,
         case_id: str = "DICOM_CASE_01",
         recursive: bool = True,
+        append: bool = False,
+        patient_id: str | None = None,
     ) -> dict[str, Any]:
-        """Load selected DICOM series into the active Studio session."""
+        """Load selected DICOM series (CT/MR/PT + optional RTSTRUCT/RTDOSE/SEG) into Studio.
+
+        Parameters
+        ----------
+        path : str
+            Directory containing DICOM files.
+        ct_series, rtstruct_series, rtdose_series, seg_series : str | None, optional
+            Optional series keys or UIDs (pass ``"none"`` to skip RT/SEG series).
+        case_id : str, optional
+            Pseudonymous case identifier validated against PyNumbra's ID pattern.
+        recursive : bool, optional
+            Whether to scan subdirectories recursively. Defaults to ``True``.
+        append : bool, optional
+            When ``True``, merge the loaded case into the active session cohort
+            (disambiguating DVH curve keys as ``"<case_id>:<roi>"`` and clearing
+            stale cohort/single-case analysis sections) rather than replacing it.
+            Duplicate ``case_id`` values fail loudly with :class:`InputError`.
+        patient_id : str | None, optional
+            Optional pseudonymous patient cluster identifier stored for subsequent
+            patient-clustered bootstrapping in :meth:`evaluate_active_model`.
+            Defaults to ``case_id`` when omitted or empty.
+        """
         if self._dicom_loader is None:
             raise CapabilityError(
                 "dicom_loader",
                 "studio_workspace",
                 "Local DICOM loading unavailable unless Studio runs via `pynumbra studio`.",
             )
-        new_sess = self._dicom_loader(
-            path, ct_series, rtstruct_series, rtdose_series, case_id, recursive
+        validate_identifier("case_id", case_id)
+        resolved_pid: str | None = None
+        if patient_id is not None:
+            stripped_pid = patient_id.strip()
+            if stripped_pid:
+                resolved_pid = validate_identifier("patient_id", stripped_pid)
+        if append:
+            with self._lock:
+                if case_id in self._session.cases:
+                    raise InputError(
+                        f"Duplicate case_id {case_id!r} already exists in the current cohort."
+                    )
+        if seg_series is None:
+            new_sess = self._dicom_loader(
+                path, ct_series, rtstruct_series, rtdose_series, case_id, recursive
+            )
+        else:
+            new_sess = self._dicom_loader(
+                path, ct_series, rtstruct_series, rtdose_series, case_id, recursive, seg_series
+            )
+        with self._lock:
+            if not append:
+                self._session = new_sess
+                self._preset_key = "dicom_study"
+                self._active_modalities_by_case.clear()
+                self._sync_patient_ids(self._session, reset=True)
+                for new_cid in new_sess.cases:
+                    self._patient_ids_by_case[new_cid] = (
+                        resolved_pid if resolved_pid is not None else new_cid
+                    )
+                overview = self._session.overview_dict()
+                active_adp = self._adapters[self._active_model_key]
+                if _is_brain_fusion_adapter(active_adp):
+                    all_incompat = bool(new_sess.cases) and all(
+                        not any(_brain_branch_availability(b)[0].values())
+                        for b in new_sess.cases.values()
+                    )
+                    if all_incompat:
+                        prev_key = self._active_model_key
+                        first_bundle = next(iter(new_sess.cases.values()))
+                        mods_present = sorted(
+                            k for k, ok in first_bundle.modalities_present.items() if ok
+                        )
+                        is_non_hu = any(m in {"mr", "pt", "pet"} for m in mods_present) or (
+                            first_bundle.image.intensity_unit.upper() != "HU"
+                        )
+                        fallback_key: str | None = None
+                        if "pytorch_3d_cnn" in self._adapters:
+                            fallback_key = "pytorch_3d_cnn"
+                        elif "hu_threshold_blackbox" in self._adapters:
+                            fallback_key = "hu_threshold_blackbox"
+                        else:
+                            for cand_key in sorted(self._adapters):
+                                if not _is_brain_fusion_adapter(self._adapters[cand_key]):
+                                    fallback_key = cand_key
+                                    break
+                        mod_desc = ", ".join(m.upper() for m in mods_present) or (
+                            first_bundle.image.intensity_unit or "single-modality"
+                        )
+                        if fallback_key is not None:
+                            self._active_model_key = fallback_key
+                            hu_note = (
+                                " Note: hu_threshold_blackbox assumes CT HU units (>60 HU) "
+                                "and is for software-wiring verification only on non-HU scans."
+                                if fallback_key == "hu_threshold_blackbox" and is_non_hu
+                                else ""
+                            )
+                            reason = (
+                                f"Active adapter {prev_key!r} requires brain fusion branches "
+                                f"absent on {mod_desc} DICOM study; switched automatically to "
+                                f"{fallback_key!r}.{hu_note}"
+                            )
+                            overview["adapter_switch"] = {
+                                "previous_model_key": prev_key,
+                                "active_model_key": fallback_key,
+                                "reason": reason,
+                                "non_hu_warning": bool(
+                                    fallback_key == "hu_threshold_blackbox" and is_non_hu
+                                ),
+                            }
+                            overview["findings"] = [
+                                *overview.get("findings", []),
+                                Finding(
+                                    code="adapter_auto_switched_incompatible_modalities",
+                                    severity="warning" if is_non_hu else "info",
+                                    message=reason,
+                                ).to_dict(),
+                            ]
+                        else:
+                            warn_msg = (
+                                f"Active adapter {prev_key!r} requires brain fusion branches "
+                                f"absent on {mod_desc} DICOM study, and no compatible "
+                                "single-modality adapter is registered."
+                            )
+                            overview["adapter_compatibility_warning"] = warn_msg
+                            overview["findings"] = [
+                                *overview.get("findings", []),
+                                Finding(
+                                    code="adapter_incompatible_no_fallback",
+                                    severity="warning",
+                                    message=warn_msg,
+                                ).to_dict(),
+                            ]
+                return overview
+
+            existing = self._session
+            for new_cid in new_sess.cases:
+                if new_cid in existing.cases:
+                    raise InputError(
+                        f"Duplicate case_id {new_cid!r} already exists in the current cohort."
+                    )
+
+            merged_cases = {**existing.cases, **new_sess.cases}
+            cached_sections: dict[str, Any] = {}
+            existing_cached_analytics_raw = existing._cached_sections.get("analytics")  # pyright: ignore[reportPrivateUsage]  # internal studio merge
+            existing_cached_analytics: dict[str, Any] = (
+                dict(cast(Mapping[str, Any], existing_cached_analytics_raw))
+                if isinstance(existing_cached_analytics_raw, Mapping)
+                else {}
+            )
+            preserved_keys: tuple[str, ...] = (
+                ("stratified_km", "survival_endpoints", "kaplan_meier")
+                if existing.tabular_cohort is not None and existing.kaplan_meier is None
+                else ("stratified_km", "survival_endpoints")
+            )
+            preserved_tabular_analytics = {
+                k: existing_cached_analytics[k]
+                for k in preserved_keys
+                if existing_cached_analytics.get(k)
+            }
+
+            existing_has_live_dvhs = bool(existing.dvh_curves)
+            existing_cached_dvhs_raw: object = (
+                None if existing_has_live_dvhs else existing.analytics_payload().get("dvh_curves")
+            )
+            existing_cached_dvhs: dict[str, Any] = (
+                dict(cast(Mapping[str, Any], existing_cached_dvhs_raw))
+                if isinstance(existing_cached_dvhs_raw, Mapping)
+                else {}
+            )
+            use_cached_dvhs = (not existing_has_live_dvhs) and bool(existing_cached_dvhs)
+
+            def _prefix_dvh_keys(
+                source: Mapping[str, Any],
+                cases_map: Mapping[str, StudioCaseBundle],
+                *,
+                fallback_cid: str | None = None,
+                existing_keys: Mapping[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                prefixed: dict[str, Any] = {}
+                if len(cases_map) == 1:
+                    only_cid = next(iter(cases_map))
+                    prefix = f"{only_cid}:"
+                    for roi, val in source.items():
+                        key = roi if roi.startswith(prefix) else f"{prefix}{roi}"
+                        prefixed[key] = val
+                elif fallback_cid is not None and existing_keys is not None:
+                    for roi, val in source.items():
+                        key = roi if roi not in existing_keys else f"{fallback_cid}:{roi}"
+                        prefixed[key] = val
+                else:
+                    prefixed.update(source)
+                return prefixed
+
+            merged_live_dvhs: dict[str, Any] = {}
+            if use_cached_dvhs:
+                merged_cached_dvhs = _prefix_dvh_keys(existing_cached_dvhs, existing.cases)
+                raw_new_dvh: object = new_sess.analytics_payload().get("dvh_curves")
+                new_dvh_src: Mapping[str, Any] = (
+                    cast(Mapping[str, Any], raw_new_dvh) if isinstance(raw_new_dvh, Mapping) else {}
+                )
+                merged_cached_dvhs.update(
+                    _prefix_dvh_keys(
+                        new_dvh_src,
+                        new_sess.cases,
+                        fallback_cid=case_id,
+                        existing_keys=merged_cached_dvhs,
+                    )
+                )
+                merged_analytics: dict[str, Any] = {
+                    **preserved_tabular_analytics,
+                    "dvh_curves": merged_cached_dvhs,
+                }
+                cached_sections["analytics"] = merged_analytics
+            else:
+                if preserved_tabular_analytics:
+                    cached_sections["analytics"] = preserved_tabular_analytics
+                merged_live_dvhs = _prefix_dvh_keys(existing.dvh_curves, existing.cases)
+                merged_live_dvhs.update(
+                    _prefix_dvh_keys(
+                        new_sess.dvh_curves,
+                        new_sess.cases,
+                        fallback_cid=case_id,
+                        existing_keys=merged_live_dvhs,
+                    )
+                )
+
+            existing_cached_manifests = [] if existing.manifests else existing.manifests_payload()
+            if existing_cached_manifests:
+                merged_manifests: tuple[Any, ...] = ()
+                cached_sections["manifests"] = [
+                    *existing_cached_manifests,
+                    *new_sess.manifests_payload(),
+                ]
+            else:
+                merged_manifests = (*existing.manifests, *new_sess.manifests)
+
+            existing_cached_case_manifests = (
+                [] if existing.case_manifests else existing.case_manifests_payload()
+            )
+            if existing_cached_case_manifests:
+                merged_case_manifests: tuple[Any, ...] = ()
+                cached_sections["case_manifests"] = [
+                    *existing_cached_case_manifests,
+                    *new_sess.case_manifests_payload(),
+                ]
+            else:
+                merged_case_manifests = (*existing.case_manifests, *new_sess.case_manifests)
+
+            self._sync_patient_ids(existing, reset=False)
+            for new_cid in new_sess.cases:
+                self._patient_ids_by_case[new_cid] = (
+                    resolved_pid if resolved_pid is not None else new_cid
+                )
+
+            self._session = StudioSession(
+                title=f"PyNumbra Studio — DICOM Cohort ({len(merged_cases)} cases)",
+                cases=merged_cases,
+                cohort=None,
+                model_spec=None,
+                executed_graph=None,
+                channel_diagnostics=None,
+                channel_ablation=None,
+                checkpoint_comparison=None,
+                manifests=merged_manifests,
+                calibration=None,
+                risk_coverage=None,
+                dvh_curves=merged_live_dvhs,
+                dose_evaluation=None,
+                classification=None,
+                classification_curves=None,
+                classification_ci=None,
+                survival=None,
+                kaplan_meier=(
+                    existing.kaplan_meier if existing.tabular_cohort is not None else None
+                ),
+                competing_risks=None,
+                decision_curve=None,
+                external_validation=None,
+                occlusion_result=None,
+                attribution_result=None,
+                modality_ablation=None,
+                failure_discovery=None,
+                representation_points=(),
+                extraction_audit=None,
+                case_manifests=merged_case_manifests,
+                is_synthetic_demo=False,
+                modality_ablation_meta={},
+                tabular_cohort=existing.tabular_cohort,
+                stratified_km=existing.stratified_km,
+                survival_endpoints=existing.survival_endpoints,
+                _cached_sections=cached_sections,
+            )
+            self._preset_key = "dicom_study"
+            return self._session.overview_dict()
+
+    def load_tabular_cohort(
+        self,
+        path: str,
+        *,
+        fmt: str = "auto",
+        time_col: str | None = None,
+        event_col: str | None = None,
+        label_col: str | None = None,
+        score_col: str | None = None,
+        subgroup_col: str | None = None,
+        patient_col: str | None = None,
+        time_unit: str = "months",
+    ) -> dict[str, Any]:
+        """Delegate tabular / multi-omic cohort loading to the injected callback."""
+        if self._tabular_loader is None:
+            raise CapabilityError(
+                "tabular_loader",
+                "studio_workspace",
+                "Tabular/multi-omic cohort loading unavailable unless Studio runs via "
+                "`pynumbra studio`.",
+            )
+        if type(path) is not str or not path.strip():
+            raise InputError("path must be a non-empty string.")
+        if type(fmt) is not str or fmt.strip().lower() not in {"auto", "cbioportal", "csv"}:
+            raise InputError(f"Unsupported tabular format {fmt!r}; choose auto, cbioportal, csv.")
+        if type(time_unit) is not str or not time_unit.strip():
+            raise InputError("time_unit must be a non-empty string.")
+
+        def _norm_opt_col(name: str, value: str | None) -> str | None:
+            if value is None:
+                return None
+            if type(value) is not str:
+                raise InputError(f"{name} must be a string or None.")
+            stripped = value.strip()
+            return stripped or None
+
+        new_sess = self._tabular_loader(
+            path.strip(),
+            fmt=fmt.strip().lower(),
+            time_col=_norm_opt_col("time_col", time_col),
+            event_col=_norm_opt_col("event_col", event_col),
+            label_col=_norm_opt_col("label_col", label_col),
+            score_col=_norm_opt_col("score_col", score_col),
+            subgroup_col=_norm_opt_col("subgroup_col", subgroup_col),
+            patient_col=_norm_opt_col("patient_col", patient_col),
+            time_unit=time_unit.strip(),
         )
         with self._lock:
             self._session = new_sess
-            self._preset_key = "dicom_study"
+            self._preset_key = "tabular_cohort"
+            self._active_modalities_by_case.clear()
+            self._sync_patient_ids(self._session, reset=True)
             return self._session.overview_dict()
+
+    def _require_imaging_case(self, case_id: str | None) -> str:
+        """Validate that the active session contains spatial imaging volumes and pick a case."""
+        if not self._session.cases:
+            raise CapabilityError(
+                "imaging_cases",
+                "studio_workspace",
+                "Active session contains no spatial imaging volumes (tabular / multi-omic "
+                "session only). Load a DICOM directory or synthetic preset to use imaging "
+                "and Neural Explorer routes.",
+            )
+        cid = case_id if case_id else sorted(self._session.cases)[0]
+        if cid not in self._session.cases:
+            raise InputError(f"Unknown case_id {cid!r}.")
+        return cid
+
+    def export_case_for_slicer(
+        self,
+        case_id: str,
+        output_dir: str,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Export a single case from the active session as a 3D Slicer NIfTI-1 bundle.
+
+        Delegates NIfTI serialization to the injected ``slicer_exporter`` callback so
+        ``pynumbra.studio`` remains completely free of ``imaging/`` and ``pydicom`` imports.
+        """
+        if type(case_id) is not str or not case_id.strip():
+            raise InputError("case_id must be a non-empty string.")
+        if type(output_dir) is not str or not output_dir.strip():
+            raise InputError("output_dir must be a non-empty string.")
+        with self._lock:
+            if not self._session.cases:
+                raise CapabilityError(
+                    "imaging_cases",
+                    "studio_workspace",
+                    "Active session contains no spatial imaging volumes for 3D Slicer export.",
+                )
+            if case_id not in self._session.cases:
+                raise InputError(f"Unknown case_id {case_id!r}.")
+            bundle = self._session.cases[case_id]
+            case_manifest_dict: Mapping[str, Any] | None = None
+            for cm in self._session.case_manifests_payload():
+                case_obj: object = cm.get("case")
+                if (
+                    isinstance(case_obj, Mapping)
+                    and cast(Mapping[str, object], case_obj).get("case_id") == case_id
+                ):
+                    case_manifest_dict = cm
+                    break
+            exporter = self._slicer_exporter
+        if exporter is None:
+            raise CapabilityError(
+                "slicer_exporter",
+                "studio_workspace",
+                "3D Slicer NIfTI export unavailable unless Studio runs via `pynumbra studio` "
+                "with the optional 'nifti' extra.",
+            )
+        return exporter(
+            bundle,
+            output_dir.strip(),
+            overwrite=bool(overwrite),
+            case_manifest=case_manifest_dict,
+        )
 
     def load_session_directory(self, path: str) -> dict[str, Any]:
         """Load a previously exported ``StudioSession`` directory."""
@@ -885,6 +1748,8 @@ class StudioWorkspace:
         with self._lock:
             self._session = loaded
             self._preset_key = "saved_session"
+            self._active_modalities_by_case.clear()
+            self._sync_patient_ids(self._session, reset=True)
             return self._session.overview_dict()
 
     def save_session_directory(self, path: str) -> str:
@@ -948,7 +1813,37 @@ class StudioWorkspace:
             "has_session_json": (target / "session.json").is_file(),
         }
 
-    def _model_input_for_case(
+    def _require_multimodal_case_compatible(
+        self,
+        case_id: str,
+        bundle: StudioCaseBundle,
+        adapter: ModelAdapter,
+    ) -> dict[str, bool] | None:
+        """Raise :class:`CapabilityError` when a fusion adapter has zero present branches."""
+        if not _is_brain_fusion_adapter(adapter):
+            return None
+        branch_present, _ = _brain_branch_availability(bundle)
+        if not any(branch_present.values()):
+            raise CapabilityError(
+                "multimodal_branches",
+                adapter.spec.name,
+                f"Case {case_id!r} has zero compatible brain fusion modalities present "
+                f"({list(_BRAIN_FUSION_BRANCHES)}); switch to a compatible single-modality "
+                "adapter to run inference or probing.",
+            )
+        return branch_present
+
+    def _effective_active_modalities(
+        self, case_id: str, bundle: StudioCaseBundle
+    ) -> dict[str, bool]:
+        """Return persisted user-toggled branches clamped to strictly present modalities."""
+        branch_present, _ = _brain_branch_availability(bundle)
+        stored = self._active_modalities_by_case.get(case_id)
+        if stored is None:
+            return dict(branch_present)
+        return {k: bool(branch_present[k] and stored.get(k, False)) for k in _BRAIN_FUSION_BRANCHES}
+
+    def _model_input_with_slices(
         self,
         bundle: StudioCaseBundle,
         adapter: ModelAdapter,
@@ -959,6 +1854,7 @@ class StudioWorkspace:
         SpatialImage | NDArray[np.float32],
         SpatialGeometry,
         NDArray[Any] | None,
+        tuple[slice, slice, slice] | None,
         int,
         bool,
         tuple[int, int, int],
@@ -977,33 +1873,43 @@ class StudioWorkspace:
                     intensity_unit=override_img.intensity_unit,
                 )
             )
-        if adapter.spec.name == "brain_multimodal_fusion" and hasattr(adapter, "module"):
+        if _is_brain_fusion_adapter(adapter):
             mod = cast(Any, adapter).module
+            branch_present, _ = _brain_branch_availability(bundle)
             if active_modalities is not None:
                 mod.active_branches = {
-                    k: bool(active_modalities.get(k, bundle.modalities_present.get(k, True)))
-                    for k in ("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history")
+                    k: bool(branch_present[k] and active_modalities.get(k, False))
+                    for k in _BRAIN_FUSION_BRANCHES
                 }
             else:
-                mod.active_branches = {
-                    k: bool(bundle.modalities_present.get(k, True))
-                    for k in ("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history")
-                }
+                mod.active_branches = self._effective_active_modalities(bundle.case_id, bundle)
+
+            zero_slot = np.zeros_like(crop_img.array, dtype=np.float32)
 
             def _ov_arr(key: str) -> NDArray[np.float32]:
-                if key not in bundle.overlays:
-                    return np.asarray(crop_img.array, dtype=np.float32)
+                if not branch_present[key] or key not in bundle.overlays:
+                    return np.zeros_like(crop_img.array, dtype=np.float32)
                 full = bundle.overlays[key].image.array
                 if crop_slices is not None:
                     full = full[crop_slices[0], crop_slices[1], crop_slices[2]]
                 return np.asarray(full, dtype=np.float32)
 
+            t1c_slot = (
+                np.asarray(crop_img.array, dtype=np.float32)
+                if branch_present["t1c_mri"]
+                else zero_slot
+            )
+            clin_slot = (
+                np.ones_like(crop_img.array, dtype=np.float32) * 0.5
+                if branch_present["clinical_history"]
+                else np.zeros_like(crop_img.array, dtype=np.float32)
+            )
             stacked = np.stack(
                 [
-                    np.asarray(crop_img.array, dtype=np.float32),
+                    t1c_slot,
                     _ov_arr("flair_mri"),
                     _ov_arr("rcbv_perfusion"),
-                    np.ones_like(crop_img.array, dtype=np.float32) * 0.5,
+                    clin_slot,
                 ],
                 axis=0,
             )
@@ -1011,6 +1917,7 @@ class StudioWorkspace:
                 stacked,
                 crop_img.geometry,
                 ref_crop,
+                crop_slices,
                 mid_s,
                 crop_slices is not None,
                 crop_img.geometry.shape,
@@ -1019,10 +1926,36 @@ class StudioWorkspace:
             crop_img,
             crop_img.geometry,
             ref_crop,
+            crop_slices,
             mid_s,
             crop_slices is not None,
             crop_img.geometry.shape,
         )
+
+    def _model_input_for_case(
+        self,
+        bundle: StudioCaseBundle,
+        adapter: ModelAdapter,
+        *,
+        active_modalities: Mapping[str, bool] | None = None,
+        override_img: SpatialImage | None = None,
+    ) -> tuple[
+        SpatialImage | NDArray[np.float32],
+        SpatialGeometry,
+        NDArray[Any] | None,
+        int,
+        bool,
+        tuple[int, int, int],
+    ]:
+        model_in, geom, ref_crop, _slices, mid_s, was_cropped, crop_shape = (
+            self._model_input_with_slices(
+                bundle,
+                adapter,
+                active_modalities=active_modalities,
+                override_img=override_img,
+            )
+        )
+        return model_in, geom, ref_crop, mid_s, was_cropped, crop_shape
 
     def _replace_session_analysis(
         self,
@@ -1033,6 +1966,11 @@ class StudioWorkspace:
         ch_diag: Any,
     ) -> None:
         s = self._session
+        preserved_cache = {
+            k: v
+            for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+            if k not in {"model_spec", "executed_graph", "channel_diagnostics"}
+        }
         self._session = StudioSession(
             title=s.title,
             cases=s.cases,
@@ -1048,7 +1986,12 @@ class StudioWorkspace:
             dvh_curves=s.dvh_curves,
             dose_evaluation=s.dose_evaluation,
             classification=s.classification,
+            classification_curves=s.classification_curves,
+            classification_ci=s.classification_ci,
             survival=s.survival,
+            kaplan_meier=s.kaplan_meier,
+            competing_risks=s.competing_risks,
+            decision_curve=s.decision_curve,
             external_validation=s.external_validation,
             occlusion_result=s.occlusion_result,
             attribution_result=s.attribution_result,
@@ -1057,35 +2000,620 @@ class StudioWorkspace:
             representation_points=s.representation_points,
             extraction_audit=s.extraction_audit,
             case_manifests=s.case_manifests,
+            is_synthetic_demo=s.is_synthetic_demo,
+            modality_ablation_meta=s.modality_ablation_meta,
+            tabular_cohort=s.tabular_cohort,
+            stratified_km=s.stratified_km,
+            survival_endpoints=s.survival_endpoints,
+            _cached_sections=preserved_cache,
         )
+
+    def evaluate_active_model(
+        self,
+        *,
+        case_ids: Sequence[str] | None = None,
+        threshold: float = 0.5,
+    ) -> dict[str, Any]:
+        """Evaluate the active adapter across cases and append a deterministic ``RunManifest``.
+
+        Updates ``prediction_mask``, ``error_map``, ``metrics``, ``session.cohort``,
+        and ``session.manifests`` without fabricating metrics for missing reference
+        masks or labeling unevaluated cropped-exterior voxels as true negatives.
+
+        Parameters
+        ----------
+        case_ids : Sequence[str] | None, optional
+            Optional subset of loaded pseudonymous case identifiers. Evaluates all
+            loaded cases when ``None``.
+        threshold : float, optional
+            Binary foreground threshold in ``[0.0, 1.0]`` applied to probability
+            or sigmoid-converted logit outputs. Defaults to ``0.5``.
+
+        Returns
+        -------
+        dict[str, Any]
+            Path-free evaluation summary including ``evaluation_scope``,
+            per-case scopes, updated cohort summary, findings, and ``RunManifest``.
+        """
+        thr = float(threshold)
+        if isinstance(threshold, bool) or not math.isfinite(thr) or not (0.0 <= thr <= 1.0):
+            raise ContractViolationError(
+                f"threshold must be a finite float in [0.0, 1.0], got {threshold!r}."
+            )
+
+        with self._lock:
+            s = self._session
+            if not s.cases:
+                raise CapabilityError(
+                    "imaging_cases",
+                    "studio_workspace",
+                    "Active session contains no spatial imaging volumes (tabular / multi-omic "
+                    "session only); imaging model evaluation is unavailable.",
+                )
+            adapter = self.active_adapter
+            if case_ids is None:
+                target_ids = sorted(s.cases)
+            else:
+                if not case_ids:
+                    raise InputError("case_ids must be non-empty when provided.")
+                unknown = [cid for cid in case_ids if cid not in s.cases]
+                if unknown:
+                    raise InputError(f"Unknown case_id(s): {', '.join(unknown)}.")
+                target_ids = sorted(dict.fromkeys(case_ids))
+
+            self._sync_patient_ids(s, reset=False)
+
+            updated_cases: dict[str, StudioCaseBundle] = dict(s.cases)
+            cohort_records: list[CaseMetricRecord] = []
+            findings: list[Finding] = []
+            input_digests: dict[str, str] = {}
+            output_digests: dict[str, str] = {}
+            case_scopes: dict[str, str] = {}
+            effective_modalities_by_case: dict[str, dict[str, bool]] = {}
+            output_names_seen: set[str] = set()
+            evaluated_full = 0
+            evaluated_cropped = 0
+            missing_ref = 0
+
+            for cid in target_ids:
+                bundle = s.cases[cid]
+                eff_mods: dict[str, bool] | None = None
+                if self._require_multimodal_case_compatible(cid, bundle, adapter) is not None:
+                    eff_mods = self._effective_active_modalities(cid, bundle)
+                    effective_modalities_by_case[cid] = {
+                        k: eff_mods[k] for k in _BRAIN_FUSION_BRANCHES
+                    }
+                model_in, crop_geom, ref_crop, crop_slices, _mid_s, was_cropped, crop_shape = (
+                    self._model_input_with_slices(bundle, adapter, active_modalities=eff_mods)
+                )
+                case_ref = CaseRef(case_id=cid, timepoint=bundle.timepoint)
+                pred_bundle = adapter.predict(model_in, case_ref=case_ref)
+                out_name, out_source, _cls_idx, prob_vol = _extract_foreground_volume(pred_bundle)
+                output_names_seen.add(out_name)
+
+                if prob_vol.shape != crop_shape:
+                    raise ContractViolationError(
+                        f"Adapter output {out_name!r} shape {prob_vol.shape} does not match "
+                        f"expected model input shape {crop_shape} for case {cid!r}."
+                    )
+
+                pred_crop_bool = (
+                    np.asarray(prob_vol > 0.5, dtype=np.bool_)
+                    if out_source == "masks"
+                    else np.asarray(prob_vol >= thr, dtype=np.bool_)
+                )
+
+                full_shape = bundle.image.geometry.shape
+                if was_cropped:
+                    if crop_slices is None:
+                        raise ContractViolationError(
+                            f"Internal crop state missing slices for case {cid!r}."
+                        )
+                    full_pred_arr = np.zeros(full_shape, dtype=np.bool_)
+                    full_pred_arr[crop_slices[0], crop_slices[1], crop_slices[2]] = pred_crop_bool
+                else:
+                    full_pred_arr = pred_crop_bool
+
+                pred_full_img = SpatialImage(
+                    array=full_pred_arr,
+                    geometry=bundle.image.geometry,
+                    intensity_unit="mask",
+                )
+                input_digests[f"case:{cid}:image"] = sha256_array(bundle.image.array)
+                output_digests[f"case:{cid}:prediction_mask"] = sha256_array(full_pred_arr)
+
+                err_img: SpatialImage | None = None
+                new_metrics: dict[str, float | None] = {}
+
+                if bundle.reference_mask is None:
+                    missing_ref += 1
+                    case_scopes[cid] = "prediction_only"
+                    findings.append(
+                        Finding(
+                            code="missing_reference_mask",
+                            severity="warning",
+                            message=(
+                                f"Case {cid!r} has no reference_mask; prediction_mask updated "
+                                "without fabricating segmentation metrics."
+                            ),
+                        )
+                    )
+                else:
+                    input_digests[f"case:{cid}:reference_mask"] = sha256_array(
+                        bundle.reference_mask.array
+                    )
+                    structure_name = bundle.reference_mask_key or "target"
+                    if was_cropped:
+                        assert crop_slices is not None
+                        assert ref_crop is not None
+                        pred_crop_img = SpatialImage(
+                            array=pred_crop_bool,
+                            geometry=crop_geom,
+                            intensity_unit="mask",
+                        )
+                        ref_crop_img = SpatialImage(
+                            array=np.asarray(ref_crop, dtype=np.bool_),
+                            geometry=crop_geom,
+                            intensity_unit="mask",
+                        )
+                        seg = evaluate_segmentation(
+                            pred_crop_img,
+                            ref_crop_img,
+                            structure_name=structure_name,
+                            case_ref=case_ref,
+                        )
+                        err_crop = build_error_map(pred_crop_img, ref_crop_img)
+                        # Exterior voxels outside the evaluated patch are marked 255
+                        # (unevaluated) rather than 0 (true negative).
+                        full_err_arr = np.full(full_shape, _UNEVALUATED_ERROR_CODE, dtype=np.uint8)
+                        full_err_arr[crop_slices[0], crop_slices[1], crop_slices[2]] = np.asarray(
+                            err_crop.array, dtype=np.uint8
+                        )
+                        err_img = SpatialImage(
+                            array=full_err_arr,
+                            geometry=bundle.image.geometry,
+                            intensity_unit="error_code",
+                        )
+                        evaluated_cropped += 1
+                        case_scopes[cid] = "cropped_patch"
+                        findings.append(
+                            Finding(
+                                code="evaluation_cropped_patch",
+                                severity="warning",
+                                message=(
+                                    f"Case {cid!r} exceeds the live CPU voxel budget; metrics "
+                                    f"computed on centered patch {list(crop_shape)} only "
+                                    f"(exterior voxels marked {_UNEVALUATED_ERROR_CODE} in "
+                                    "error_map)."
+                                ),
+                            )
+                        )
+                    else:
+                        seg = evaluate_segmentation(
+                            pred_full_img,
+                            bundle.reference_mask,
+                            structure_name=structure_name,
+                            case_ref=case_ref,
+                        )
+                        err_img = build_error_map(pred_full_img, bundle.reference_mask)
+                        evaluated_full += 1
+                        case_scopes[cid] = "full_volume"
+
+                    findings.extend(seg.findings)
+                    new_metrics = {
+                        "dice": _finite_or_none(seg.dice),
+                        "surface_dice": _finite_or_none(seg.surface_dice),
+                        "hd95_mm": _finite_or_none(seg.hd95_mm),
+                    }
+                    cohort_records.append(
+                        CaseMetricRecord(
+                            case_ref=case_ref,
+                            patient_id=self._patient_ids_by_case.get(cid, cid),
+                            metrics=new_metrics,
+                            subgroup=bundle.subgroup,
+                        )
+                    )
+
+                updated_cases[cid] = StudioCaseBundle(
+                    case_id=bundle.case_id,
+                    image=bundle.image,
+                    reference_mask=bundle.reference_mask,
+                    prediction_mask=pred_full_img,
+                    error_map=err_img,
+                    overlay_map=bundle.overlay_map,
+                    overlay_label=bundle.overlay_label,
+                    subgroup=bundle.subgroup,
+                    metrics=new_metrics,
+                    overlays=bundle.overlays,
+                    modalities_present=bundle.modalities_present,
+                    timepoint=bundle.timepoint,
+                    notes=bundle.notes,
+                    reference_masks=bundle.reference_masks,
+                    reference_mask_key=bundle.reference_mask_key,
+                )
+
+            if evaluated_full > 0 and evaluated_cropped > 0:
+                overall_scope = "mixed"
+            elif evaluated_cropped > 0:
+                overall_scope = "cropped_patch"
+            elif evaluated_full > 0:
+                overall_scope = "full_volume"
+            else:
+                overall_scope = "none"
+
+            new_cohort = (
+                aggregate_cohort_metrics(cohort_records, n_bootstrap=200, seed=0)
+                if cohort_records
+                else None
+            )
+            if new_cohort is not None:
+                findings.extend(new_cohort.findings)
+
+            model_dict = adapter.spec.to_dict()
+            params: dict[str, Any] = {
+                "model_key": self._active_model_key,
+                "output_names": sorted(output_names_seen),
+                "threshold": thr,
+                "requested_case_ids": target_ids,
+            }
+            if effective_modalities_by_case:
+                params["active_modalities_by_case"] = dict(
+                    sorted(effective_modalities_by_case.items())
+                )
+            sorted_inputs = dict(sorted(input_digests.items()))
+            sorted_outputs = dict(sorted(output_digests.items()))
+            digest_seed = json.dumps(
+                {
+                    "model": model_dict,
+                    "parameters": params,
+                    "input_digests": sorted_inputs,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            short_hash = hashlib.sha256(digest_seed).hexdigest()[:8]
+            run_id = f"studio_eval_{len(s.manifests) + 1:02d}_{short_hash}"
+
+            manifest_outputs: dict[str, Any] = {
+                "evaluation_scope": overall_scope,
+                "n_requested": len(target_ids),
+                "n_evaluated_full": evaluated_full,
+                "n_evaluated_cropped": evaluated_cropped,
+                "n_missing_reference": missing_ref,
+                "case_scopes": dict(sorted(case_scopes.items())),
+                "mean_dice": (
+                    new_cohort.overall["dice"].mean
+                    if new_cohort is not None and "dice" in new_cohort.overall
+                    else None
+                ),
+                "mean_surface_dice": (
+                    new_cohort.overall["surface_dice"].mean
+                    if new_cohort is not None and "surface_dice" in new_cohort.overall
+                    else None
+                ),
+                "mean_hd95_mm": (
+                    new_cohort.overall["hd95_mm"].mean
+                    if new_cohort is not None and "hd95_mm" in new_cohort.overall
+                    else None
+                ),
+                "output_digests": sorted_outputs,
+            }
+            manifest = build_run_manifest(
+                run_id=run_id,
+                workflow="studio.evaluate_cohort",
+                status="completed" if cohort_records else "empty",
+                seed=0,
+                model=model_dict,
+                parameters=params,
+                input_digests=sorted_inputs,
+                outputs=manifest_outputs,
+                findings=tuple(findings),
+            )
+            preserved_cache = {
+                k: v
+                for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+                if k not in {"cohort", "model_spec", "manifests"}
+            }
+            self._session = StudioSession(
+                title=s.title,
+                cases=updated_cases,
+                cohort=new_cohort,
+                model_spec=adapter.spec,
+                executed_graph=s.executed_graph,
+                channel_diagnostics=s.channel_diagnostics,
+                channel_ablation=s.channel_ablation,
+                checkpoint_comparison=s.checkpoint_comparison,
+                manifests=(*s.manifests, manifest),
+                calibration=s.calibration,
+                risk_coverage=s.risk_coverage,
+                dvh_curves=s.dvh_curves,
+                dose_evaluation=s.dose_evaluation,
+                classification=s.classification,
+                classification_curves=s.classification_curves,
+                classification_ci=s.classification_ci,
+                survival=s.survival,
+                kaplan_meier=s.kaplan_meier,
+                competing_risks=s.competing_risks,
+                decision_curve=s.decision_curve,
+                external_validation=s.external_validation,
+                occlusion_result=s.occlusion_result,
+                attribution_result=s.attribution_result,
+                modality_ablation=s.modality_ablation,
+                failure_discovery=s.failure_discovery,
+                representation_points=s.representation_points,
+                extraction_audit=s.extraction_audit,
+                case_manifests=s.case_manifests,
+                is_synthetic_demo=s.is_synthetic_demo,
+                modality_ablation_meta=s.modality_ablation_meta,
+                tabular_cohort=s.tabular_cohort,
+                stratified_km=s.stratified_km,
+                survival_endpoints=s.survival_endpoints,
+                _cached_sections=preserved_cache,
+            )
+            return {
+                "model_key": self._active_model_key,
+                "model_spec": model_dict,
+                "evaluation_scope": overall_scope,
+                "n_requested": len(target_ids),
+                "n_evaluated_full": evaluated_full,
+                "n_evaluated_cropped": evaluated_cropped,
+                "n_missing_reference": missing_ref,
+                "case_scopes": dict(sorted(case_scopes.items())),
+                "cohort": new_cohort.to_dict() if new_cohort is not None else None,
+                "manifest": manifest.to_dict(),
+                "findings": [f.to_dict() for f in findings],
+                "overview": self._session.overview_dict(),
+            }
 
     def run_model_on_case(self, model_key: str, *, case_id: str | None = None) -> dict[str, Any]:
         """Select ``model_key``, execute inference & introspection, and return overview."""
         with self._lock:
             if model_key not in self._adapters:
                 raise InputError(f"Unknown model key {model_key!r}.")
+            cid = self._require_imaging_case(case_id)
             self._active_model_key = model_key
-            cid = case_id or sorted(self._session.cases)[0]
             return self.explorer_overview(case_id=cid)
+
+    def compare_adapters(
+        self,
+        model_a_key: str,
+        model_b_key: str,
+        *,
+        case_id: str | None = None,
+        max_cka_samples: int = 512,
+    ) -> dict[str, Any]:
+        """Compare two registered model adapters using :func:`compare_model_adapters`."""
+        with self._lock:
+            if model_a_key not in self._adapters:
+                raise InputError(f"Unknown model_a key {model_a_key!r}.")
+            if model_b_key not in self._adapters:
+                raise InputError(f"Unknown model_b key {model_b_key!r}.")
+            cid = self._require_imaging_case(case_id)
+            bundle = self._session.cases[cid]
+            adapter_a = self._adapters[model_a_key]
+            adapter_b = self._adapters[model_b_key]
+            is_mm_a = _is_brain_fusion_adapter(adapter_a)
+            is_mm_b = _is_brain_fusion_adapter(adapter_b)
+            if is_mm_a != is_mm_b:
+                raise CapabilityError(
+                    "compatible_model_input",
+                    f"{model_a_key}_vs_{model_b_key}",
+                    f"Cannot compare {model_a_key!r} and {model_b_key!r}: one adapter expects "
+                    "a 4-branch multimodal tensor (4, S, R, C) while the other expects a "
+                    "single-channel 3D volume (S, R, C). Select adapters with matching input "
+                    "contracts.",
+                )
+            eff_mods = self._effective_active_modalities(cid, bundle)
+            model_in, _geom, _ref, _mid_s, was_cropped, crop_shape = self._model_input_for_case(
+                bundle, adapter_a, active_modalities=eff_mods
+            )
+
+            def _safe_predict(adp: ModelAdapter, key: str) -> PredictionBundle:
+                try:
+                    return adp.predict(model_in)
+                except RuntimeError as exc:
+                    raise ContractViolationError(
+                        f"Adapter {key!r} failed on the shared comparison input: {exc}"
+                    ) from exc
+
+            pred_a_probe = _safe_predict(adapter_a, model_a_key)
+            pred_b_probe = _safe_predict(adapter_b, model_b_key)
+
+            # Verify a compatible shared output bucket/name/shape before running graph tracing.
+            # Order matches pynumbra.analysis.comparison._select_shared_output.
+            output_buckets = ("probabilities", "logits", "continuous_maps", "masks")
+            shared_output_found = False
+            for src_bucket in output_buckets:
+                map_a: Mapping[str, Any] = getattr(pred_a_probe, src_bucket)
+                map_b: Mapping[str, Any] = getattr(pred_b_probe, src_bucket)
+                for out_nm in sorted(set(map_a) & set(map_b)):
+                    shape_a = np.asarray(map_a[out_nm]).shape
+                    shape_b = np.asarray(map_b[out_nm]).shape
+                    if shape_a != shape_b:
+                        raise ContractViolationError(
+                            f"Shared output {out_nm!r} in {src_bucket!r} has incompatible shapes: "
+                            f"{model_a_key!r} {shape_a} vs {model_b_key!r} {shape_b}."
+                        )
+                    shared_output_found = True
+                    break
+                if shared_output_found:
+                    break
+            if not shared_output_found:
+
+                def _describe_outputs(pred: PredictionBundle) -> str:
+                    parts = [
+                        f"{b}={sorted(getattr(pred, b))}"
+                        for b in output_buckets
+                        if getattr(pred, b)
+                    ]
+                    return ", ".join(parts) if parts else "none"
+
+                raise ContractViolationError(
+                    f"No compatible shared output bucket between {model_a_key!r} "
+                    f"({_describe_outputs(pred_a_probe)}) and {model_b_key!r} "
+                    f"({_describe_outputs(pred_b_probe)}). Compare adapters that emit the same "
+                    "output bucket (e.g., probabilities vs probabilities) and output name."
+                )
+
+            # Determine shared 5D/activation layer names only when both expose ACTIVATIONS.
+            both_act = (
+                ModelCapability.ACTIVATIONS in adapter_a.capabilities()
+                and ModelCapability.ACTIVATIONS in adapter_b.capabilities()
+            )
+            shared_layers: tuple[str, ...] | None = None
+            extra_findings: list[Finding] = []
+            if both_act:
+                try:
+                    ex_a = trace_executed_graph(adapter_a, model_in)
+                    ex_b = trace_executed_graph(adapter_b, model_in)
+                except RuntimeError as exc:
+                    raise ContractViolationError(
+                        f"Graph tracing failed during model comparison: {exc}"
+                    ) from exc
+                names_a = [n.module_name for n in ex_a.nodes if n.output_shapes]
+                names_b = {n.module_name for n in ex_b.nodes if n.output_shapes}
+                common = tuple(dict.fromkeys(nm for nm in names_a if nm in names_b))
+                if common:
+                    shared_layers = common
+                else:
+                    extra_findings.append(
+                        Finding(
+                            code="cka_skipped_no_shared_layers",
+                            severity="info",
+                            message=(
+                                "No shared layer names found across executed graphs; "
+                                "compared predictions only without layer CKA."
+                            ),
+                        )
+                    )
+            else:
+                extra_findings.append(
+                    Finding(
+                        code="cka_skipped_missing_activations",
+                        severity="info",
+                        message=(
+                            "At least one selected adapter lacks ACTIVATIONS capability; "
+                            "compared predictions only without layer CKA."
+                        ),
+                    )
+                )
+
+            # Build a default TargetSpec on the first shared differentiable output so
+            # Tab 7 reports numeric target_scalar_a/b and target_delta.
+            default_target: TargetSpec | None = None
+            for src_bucket in ("probabilities", "logits", "continuous_maps"):
+                map_a = getattr(pred_a_probe, src_bucket)
+                map_b = getattr(pred_b_probe, src_bucket)
+                shared_out = sorted(set(map_a) & set(map_b))
+                if shared_out:
+                    out_nm = shared_out[0]
+                    arr_p = np.asarray(map_a[out_nm])
+                    cls_idx = 1 if (arr_p.ndim >= 4 and arr_p.shape[1] >= 2) else None
+                    default_target = TargetSpec(
+                        output_name=out_nm,
+                        source=src_bucket,
+                        class_index=cls_idx,
+                        reduction="mean",
+                    )
+                    break
+
+            class _CachedPredictAdapter:
+                """Reuse the already-computed PredictionBundle to avoid duplicate forward passes."""
+
+                def __init__(self, inner: ModelAdapter, cached: PredictionBundle) -> None:
+                    self._inner = inner
+                    self._cached = cached
+                    self.spec = inner.spec
+
+                def capabilities(self) -> frozenset[ModelCapability]:
+                    return self._inner.capabilities()
+
+                def predict(self, image: Any) -> PredictionBundle:
+                    _ = image
+                    return self._cached
+
+                def inspect(self, *args: Any, **kwargs: Any) -> Any:
+                    return self._inner.inspect(*args, **kwargs)
+
+            try:
+                cmp_res = compare_model_adapters(
+                    cast(ModelAdapter, _CachedPredictAdapter(adapter_a, pred_a_probe)),
+                    cast(ModelAdapter, _CachedPredictAdapter(adapter_b, pred_b_probe)),
+                    model_in,
+                    target=default_target,
+                    layers=shared_layers,
+                    max_cka_samples=max_cka_samples,
+                )
+            except RuntimeError as exc:
+                raise ContractViolationError(
+                    f"Model comparison failed for {model_a_key!r} vs {model_b_key!r}: {exc}"
+                ) from exc
+            out = cmp_res.to_dict()
+            out["model_a_key"] = model_a_key
+            out["model_b_key"] = model_b_key
+            out["case_id"] = cid
+            out["was_cropped"] = was_cropped
+            out["crop_shape"] = list(crop_shape)
+            out["max_cka_samples"] = max_cka_samples
+            out["findings"] = [
+                *out.get("findings", []),
+                *(f.to_dict() for f in extra_findings),
+            ]
+            return out
 
     def explorer_overview(self, *, case_id: str | None = None) -> dict[str, Any]:
         """Inspect active model architecture streams, executed graph, and slice baseline."""
         with self._lock:
-            cid = case_id or sorted(self._session.cases)[0]
-            if cid not in self._session.cases:
-                raise InputError(f"Unknown case_id {cid!r}.")
+            cid = self._require_imaging_case(case_id)
             bundle = self._session.cases[cid]
             adapter = self.active_adapter
+            is_mm = _is_brain_fusion_adapter(adapter)
+            branch_present, branch_provenance = _brain_branch_availability(bundle)
+            compatible = any(branch_present.values()) if is_mm else True
+            if is_mm and not compatible:
+                crop_img, _ref, _crop_slices, mid_s = _extract_model_crop(bundle)
+                crop_shape = crop_img.geometry.shape
+                was_cropped = crop_shape != bundle.image.geometry.shape
+                self._replace_session_analysis(
+                    case_id=cid,
+                    model_spec=adapter.spec,
+                    executed_graph=None,
+                    ch_diag=None,
+                )
+                return {
+                    "case_id": cid,
+                    "model_key": self._active_model_key,
+                    "model_spec": adapter.spec.to_dict(),
+                    "is_multimodal": self._active_model_key == "multimodal_fusion" or is_mm,
+                    "modalities_present": dict(sorted(bundle.modalities_present.items())),
+                    "branch_present": branch_present,
+                    "branch_provenance": branch_provenance,
+                    "branch_simulated": {
+                        k: branch_provenance[k] == "synthetic_broadcast_tensor"
+                        for k in _BRAIN_FUSION_BRANCHES
+                    },
+                    "compatible_with_case": False,
+                    "active_branches": {k: False for k in _BRAIN_FUSION_BRANCHES},
+                    "branch_norms": {k: 0.0 for k in _BRAIN_FUSION_BRANCHES},
+                    "cls_probs": None,
+                    "crop_shape": list(crop_shape),
+                    "was_cropped": was_cropped,
+                    "slice_index": mid_s,
+                    "max_slice_index": crop_shape[0] - 1,
+                    "input_slice": _downsample_map_2d(
+                        np.asarray(crop_img.array[mid_s], dtype=np.float32)
+                    ),
+                    "baseline_prob_slice": None,
+                    "baseline_mean_prob": None,
+                    "executed_graph": None,
+                    "layers": [],
+                }
+            eff_mods = self._effective_active_modalities(cid, bundle)
             model_in, _geom, _ref, mid_s, was_cropped, crop_shape = self._model_input_for_case(
-                bundle, adapter
+                bundle, adapter, active_modalities=eff_mods
             )
             pred = adapter.predict(model_in)
-            arr_raw = pred.probabilities.get("seg") if pred.probabilities else pred.masks.get("seg")
-            assert arr_raw is not None
-            arr_np = np.asarray(arr_raw, dtype=np.float32)
-            prob_vol = (
-                arr_np[0, 1] if (arr_np.ndim == 5 and arr_np.shape[1] >= 2) else np.squeeze(arr_np)
-            )
+            _out_name, _out_source, _cls_idx, prob_vol = _extract_foreground_volume(pred)
             img_arr = np.asarray(
                 model_in[0] if isinstance(model_in, np.ndarray) else model_in.array,
                 dtype=np.float32,
@@ -1112,17 +2640,19 @@ class StudioWorkspace:
                             "n_channels": out_shape[1] if len(out_shape) >= 2 else 0,
                         }
                     )
-                diag = diagnose_layer_channels(
-                    adapter,
-                    model_in,
-                    layers=tuple(
-                        dict.fromkeys(
-                            n.module_name
-                            for n in ex.nodes
-                            if n.output_shapes and len(n.output_shapes[0]) >= 5
-                        )
-                    )[:4]
-                    or ("head",),
+                diag_layers = tuple(
+                    dict.fromkeys(
+                        n.module_name
+                        for n in ex.nodes
+                        if n.output_shapes and len(n.output_shapes[0]) >= 5
+                    )
+                )[:4]
+                if not diag_layers and ex.nodes:
+                    diag_layers = (ex.nodes[-1].module_name,)
+                diag = (
+                    diagnose_layer_channels(adapter, model_in, layers=diag_layers)
+                    if diag_layers
+                    else None
                 )
                 self._replace_session_analysis(
                     case_id=cid,
@@ -1152,8 +2682,19 @@ class StudioWorkspace:
                 "case_id": cid,
                 "model_key": self._active_model_key,
                 "model_spec": adapter.spec.to_dict(),
-                "is_multimodal": self._active_model_key == "multimodal_fusion",
+                "is_multimodal": self._active_model_key == "multimodal_fusion" or is_mm,
                 "modalities_present": dict(sorted(bundle.modalities_present.items())),
+                "branch_present": branch_present if is_mm else None,
+                "branch_provenance": branch_provenance if is_mm else None,
+                "branch_simulated": (
+                    {
+                        k: branch_provenance[k] == "synthetic_broadcast_tensor"
+                        for k in _BRAIN_FUSION_BRANCHES
+                    }
+                    if is_mm
+                    else None
+                ),
+                "compatible_with_case": any(branch_present.values()) if is_mm else True,
                 "active_branches": active_branches,
                 "branch_norms": branch_norms,
                 "cls_probs": cls_probs,
@@ -1178,8 +2719,7 @@ class StudioWorkspace:
     ) -> dict[str, Any]:
         """Extract actual per-channel 2D activation maps from ``layer_name`` at ``slice_index``."""
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             adapter = self.active_adapter
             if ModelCapability.ACTIVATIONS not in adapter.capabilities():
                 raise CapabilityError(
@@ -1188,8 +2728,10 @@ class StudioWorkspace:
                     f"Model {adapter.spec.name!r} does not support layer activation inspection.",
                 )
             bundle = self._session.cases[case_id]
+            self._require_multimodal_case_compatible(case_id, bundle, adapter)
+            eff_mods = self._effective_active_modalities(case_id, bundle)
             model_in, _geom, _ref, mid_s, _, crop_shape = self._model_input_for_case(
-                bundle, adapter
+                bundle, adapter, active_modalities=eff_mods
             )
             insp = adapter.inspect(model_in, layers=[layer_name], retain_arrays=True)
             if not insp.activations or insp.activations[0].array is None:
@@ -1246,8 +2788,7 @@ class StudioWorkspace:
     ) -> dict[str, Any]:
         """Run live channel ablation via PyTorch forward hook and return prediction delta maps."""
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             adapter = self.active_adapter
             if ModelCapability.ACTIVATIONS not in adapter.capabilities():
                 raise CapabilityError(
@@ -1258,20 +2799,33 @@ class StudioWorkspace:
             if not channels:
                 raise InputError("Select at least one channel to ablate.")
             bundle = self._session.cases[case_id]
+            self._require_multimodal_case_compatible(case_id, bundle, adapter)
+            eff_mods = self._effective_active_modalities(case_id, bundle)
             model_in, _geom, _ref, mid_s, _, crop_shape = self._model_input_for_case(
-                bundle, adapter
+                bundle, adapter, active_modalities=eff_mods
             )
             k = mid_s if slice_index is None else slice_index
             if not (0 <= k < crop_shape[0]):
                 raise InputError(f"slice_index {k} out of bounds [0, {crop_shape[0]}).")
 
             base_bundle = adapter.predict(model_in)
-            base_prob = np.asarray(base_bundle.probabilities["seg"], dtype=np.float32)[0, 1]
+            out_name, out_source, class_idx, base_prob = _extract_foreground_volume(base_bundle)
+            if out_source == "masks":
+                raise UnsupportedInputError(
+                    f"Model {adapter.spec.name!r} exposes only boolean masks and cannot be "
+                    "targeted by scalar channel ablation."
+                )
+            raw_out_arr = np.asarray(getattr(base_bundle, out_source)[out_name])
+            if raw_out_arr.ndim == 4 and class_idx is None:
+                raise UnsupportedInputError(
+                    f"Channel ablation requires an explicit channel axis; output {out_name!r} "
+                    f"has channel-less 4D shape {raw_out_arr.shape}."
+                )
 
             target = TargetSpec(
-                output_name="seg",
-                source="probabilities",
-                class_index=1,
+                output_name=out_name,
+                source=out_source,
+                class_index=class_idx,
                 reduction="mean",
             )
             ch_group = tuple(sorted({int(c) for c in channels}))
@@ -1309,7 +2863,9 @@ class StudioWorkspace:
             finally:
                 handle.remove()
 
-            abl_prob = np.asarray(abl_bundle.probabilities["seg"], dtype=np.float32)[0, 1]
+            _abl_name, _abl_src, _abl_cls, abl_prob = _extract_foreground_volume(
+                abl_bundle, preferred_name=out_name
+            )
             diff_2d = abl_prob[k] - base_prob[k]
             entry = abl_res.entries[0]
             return {
@@ -1318,6 +2874,8 @@ class StudioWorkspace:
                 "channels": list(ch_group),
                 "mode": mode,
                 "slice_index": k,
+                "target_source": out_source,
+                "slice_source": "probabilities",
                 "baseline_scalar": entry.ablated_scalar - entry.target_delta,
                 "intervened_scalar": entry.ablated_scalar,
                 "target_delta": entry.target_delta,
@@ -1338,22 +2896,37 @@ class StudioWorkspace:
         radius: int = 3,
         fill_value: float = -1000.0,
     ) -> dict[str, Any]:
-        """Run a localized 3D spherical input occlusion intervention and return slice deltas."""
+        """Run a localized 3D spherical input occlusion intervention and return slice deltas.
+
+        Parameters
+        ----------
+        case_id : str
+            Identifier of the loaded Studio case.
+        s, r, c : int
+            Occlusion sphere center in ``(slice, row, column)`` voxel indices. When
+            ``was_cropped=True`` (volumes exceeding the live CPU voxel budget), these
+            coordinates refer to cropped model-input coordinates and are clamped to
+            ``[0, crop_shape[i] - 1]``.
+        radius : int, optional
+            Sphere radius in voxels (must lie in ``[1, 24]``), by default ``3``.
+        fill_value : float, optional
+            Replacement intensity inside the sphere in the active image's intensity units
+            (default ``-1000.0``, e.g., air in HU).
+        """
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             if radius < 1 or radius > 24:
                 raise ContractViolationError(f"Occlusion radius must be in [1, 24], got {radius}.")
             bundle = self._session.cases[case_id]
             adapter = self.active_adapter
-            model_in, geom, _ref, _, was_cropped, crop_shape = self._model_input_for_case(
-                bundle, adapter
+            self._require_multimodal_case_compatible(case_id, bundle, adapter)
+            eff_mods = self._effective_active_modalities(case_id, bundle)
+            model_in, geom, _ref, _, _was_cropped, crop_shape = self._model_input_for_case(
+                bundle, adapter, active_modalities=eff_mods
             )
             ks = min(crop_shape[0] - 1, max(0, s))
             kr = min(crop_shape[1] - 1, max(0, r))
             kc = min(crop_shape[2] - 1, max(0, c))
-            if was_cropped:
-                ks, kr, kc = crop_shape[0] // 2, crop_shape[1] // 2, crop_shape[2] // 2
 
             zz, yy, xx = np.meshgrid(
                 np.arange(crop_shape[0], dtype=np.float32),
@@ -1364,17 +2937,12 @@ class StudioWorkspace:
             mask = ((zz - ks) ** 2 + (yy - kr) ** 2 + (xx - kc) ** 2) <= float(radius) ** 2
 
             base_bundle = adapter.predict(model_in)
-            base_arr = np.asarray(
-                base_bundle.probabilities.get("seg")
-                if base_bundle.probabilities
-                else base_bundle.masks.get("seg"),
-                dtype=np.float32,
-            )
-            base_prob = (
-                base_arr[0, 1]
-                if (base_arr.ndim == 5 and base_arr.shape[1] >= 2)
-                else np.squeeze(base_arr)
-            )
+            out_name, _base_src, _base_cls, base_prob = _extract_foreground_volume(base_bundle)
+            if base_prob.shape != crop_shape:
+                raise ContractViolationError(
+                    f"Adapter output {out_name!r} shape {base_prob.shape} does not match "
+                    f"input shape {crop_shape}."
+                )
 
             occ_in: SpatialImage | NDArray[np.float32]
             if isinstance(model_in, np.ndarray):
@@ -1393,17 +2961,14 @@ class StudioWorkspace:
                 occ_slice_arr = occ_arr[ks]
 
             occ_bundle = adapter.predict(occ_in)
-            occ_arr_out = np.asarray(
-                occ_bundle.probabilities.get("seg")
-                if occ_bundle.probabilities
-                else occ_bundle.masks.get("seg"),
-                dtype=np.float32,
+            _occ_name, _occ_src, _occ_cls, occ_prob = _extract_foreground_volume(
+                occ_bundle, preferred_name=out_name
             )
-            occ_prob = (
-                occ_arr_out[0, 1]
-                if (occ_arr_out.ndim == 5 and occ_arr_out.shape[1] >= 2)
-                else np.squeeze(occ_arr_out)
-            )
+            if occ_prob.shape != crop_shape:
+                raise ContractViolationError(
+                    f"Occluded output shape {occ_prob.shape} does not match input shape "
+                    f"{crop_shape}."
+                )
 
             b_scalar = float(np.mean(base_prob))
             o_scalar = float(np.mean(occ_prob))
@@ -1429,8 +2994,7 @@ class StudioWorkspace:
     ) -> dict[str, Any]:
         """Toggle multimodal encoder branches live to probe fusion & dual-head response."""
         with self._lock:
-            if case_id not in self._session.cases:
-                raise InputError(f"Unknown case_id {case_id!r}.")
+            case_id = self._require_imaging_case(case_id)
             adapter = self.active_adapter
             if ModelCapability.ACTIVATIONS not in adapter.capabilities() or not hasattr(
                 getattr(adapter, "module", None), "active_branches"
@@ -1441,31 +3005,60 @@ class StudioWorkspace:
                     "Switch to `multimodal_fusion` model in Tab 1 to probe multimodal branches.",
                 )
             bundle = self._session.cases[case_id]
-            all_on = {
-                k: True for k in ("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history")
-            }
+            branch_present = self._require_multimodal_case_compatible(case_id, bundle, adapter)
+            assert branch_present is not None
+
+            for raw_k, raw_v in cast(Mapping[Any, Any], active_modalities).items():
+                if not isinstance(raw_k, str):
+                    raise InputError("Keys in active_modalities must be strings.")
+                if not isinstance(raw_v, bool):
+                    raise InputError(
+                        f"active_modalities[{raw_k!r}] must be a bool, got {type(raw_v).__name__}."
+                    )
+
+            unknown_branches = sorted(set(active_modalities) - set(_BRAIN_FUSION_BRANCHES))
+            if unknown_branches:
+                raise InputError(
+                    f"Unknown multimodal branch(es) {unknown_branches}; expected subset of "
+                    f"{list(_BRAIN_FUSION_BRANCHES)}."
+                )
+
+            current = self._effective_active_modalities(case_id, bundle)
+            requested: dict[str, bool] = {}
+            for k in _BRAIN_FUSION_BRANCHES:
+                if k in active_modalities:
+                    want_on = active_modalities[k]
+                    if want_on and not branch_present[k]:
+                        raise InputError(
+                            f"Cannot enable absent modality branch {k!r} for case {case_id!r}."
+                        )
+                    requested[k] = want_on
+                else:
+                    requested[k] = bool(current[k] and branch_present[k])
+
             full_in, _g, _r, mid_s, _, _ = self._model_input_for_case(
-                bundle, adapter, active_modalities=all_on
+                bundle, adapter, active_modalities=branch_present
             )
             full_pred = adapter.predict(full_in)
             mod = cast(Any, adapter).module
             full_vec = np.asarray(mod.latest_fusion_vec, dtype=np.float64)
             full_cls = [float(v) for v in mod.latest_cls_probs]
-            full_prob: NDArray[np.float64] = np.asarray(
-                full_pred.probabilities["seg"], dtype=np.float64
-            )[0, 1]
+            full_name, _full_src, _full_cls, full_prob32 = _extract_foreground_volume(full_pred)
+            full_prob: NDArray[np.float64] = np.asarray(full_prob32, dtype=np.float64)
 
             sub_in, _, _, _, _, _ = self._model_input_for_case(
-                bundle, adapter, active_modalities=active_modalities
+                bundle, adapter, active_modalities=requested
             )
             sub_pred = adapter.predict(sub_in)
             sub_vec = np.asarray(mod.latest_fusion_vec, dtype=np.float64)
             sub_cls = [float(v) for v in mod.latest_cls_probs]
             sub_norms = {str(k): float(v) for k, v in mod.latest_branch_norms.items()}
-            sub_prob: NDArray[np.float64] = np.asarray(
-                sub_pred.probabilities["seg"], dtype=np.float64
-            )[0, 1]
+            _sub_name, _sub_src, _sub_cls, sub_prob32 = _extract_foreground_volume(
+                sub_pred, preferred_name=full_name
+            )
+            sub_prob: NDArray[np.float64] = np.asarray(sub_prob32, dtype=np.float64)
             diff_vol: NDArray[np.float64] = sub_prob - full_prob
+            self._active_modalities_by_case[case_id] = dict(mod.active_branches)
 
             return {
                 "case_id": case_id,

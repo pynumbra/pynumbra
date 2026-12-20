@@ -4,13 +4,19 @@
 from __future__ import annotations
 
 import importlib
+import pickle
+import struct
+import zipfile
+import zlib
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.artifacts.hashing import sha256_file
 from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.identity import CaseRef
@@ -32,9 +38,119 @@ from pynumbra.models.contracts import (
     TargetSpec,
 )
 
-__all__ = ["PyTorchModelAdapter"]
+__all__ = ["PyTorchModelAdapter", "load_torch_state_dict"]
 
 TorchOutputKind = Literal["logits", "probabilities", "continuous_maps"]
+
+
+def load_torch_state_dict(
+    module: Any,
+    checkpoint_path: str | Path,
+    *,
+    map_location: str = "cpu",
+    strict: bool = True,
+) -> str:
+    """Safely load a PyTorch ``state_dict`` using ``weights_only=True`` and return its SHA-256.
+
+    This helper lazily imports ``torch``, verifies that ``checkpoint_path`` exists
+    and is a regular file, computes its SHA-256 hex digest with
+    :func:`~pynumbra.artifacts.hashing.sha256_file`, and unconditionally calls
+    ``torch.load(..., map_location=map_location, weights_only=True)``. No unsafe
+    deserialization flag is exposed and there is no fallback to
+    ``weights_only=False``. Loaded payloads are validated to be a non-empty
+    ``str -> torch.Tensor`` mapping before calling ``module.load_state_dict``.
+
+    Parameters
+    ----------
+    module : torch.nn.Module
+        Target PyTorch module receiving the validated weights.
+    checkpoint_path : str | pathlib.Path
+        Path to a regular checkpoint file containing a serialized ``state_dict``.
+        The raw path is never stored in model metadata or returned.
+    map_location : str, optional
+        Device placement passed to ``torch.load`` (e.g., ``"cpu"``). Defaults to
+        ``"cpu"``.
+    strict : bool, optional
+        Whether keys in the loaded ``state_dict`` must exactly match
+        ``module.state_dict()``. Defaults to ``True``.
+
+    Returns
+    -------
+    str
+        Lowercase 64-character SHA-256 hex digest of the checkpoint file.
+
+    Raises
+    ------
+    InputError
+        If ``module`` is not a ``torch.nn.Module``, ``checkpoint_path`` does not
+        exist or is not a regular file, or the validated ``state_dict`` is
+        incompatible with ``module``.
+    UnsupportedInputError
+        If the optional ``torch`` extra is not installed, if
+        ``weights_only=True`` rejects an unsafe or invalid pickle payload, or if
+        the loaded object is not a non-empty ``str -> torch.Tensor`` mapping.
+    """
+    torch = _import_torch()
+    if not isinstance(module, torch.nn.Module):
+        raise InputError(
+            f"load_torch_state_dict requires a torch.nn.Module, got {type(module).__name__}."
+        )
+
+    path = Path(checkpoint_path)
+    if not path.is_file():
+        raise InputError("Checkpoint path does not exist or is not a regular file.")
+
+    digest = sha256_file(path)
+    try:
+        raw_state: Any = torch.load(path, map_location=map_location, weights_only=True)
+    except (
+        pickle.UnpicklingError,
+        struct.error,
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OSError,
+    ) as exc:
+        raise UnsupportedInputError(
+            f"Rejected checkpoint payload under weights_only=True ({type(exc).__name__}). "
+            "Only safe tensor state_dict payloads are permitted."
+        ) from exc
+
+    if not isinstance(raw_state, Mapping):
+        raise UnsupportedInputError(
+            f"Checkpoint payload must contain a mapping of str -> torch.Tensor, "
+            f"got {type(raw_state).__name__}."
+        )
+    raw_map = cast(Mapping[Any, Any], raw_state)
+    if not raw_map:
+        raise UnsupportedInputError("Checkpoint payload contains an empty state_dict.")
+
+    clean_state: dict[str, Any] = {}
+    for key, val in raw_map.items():
+        if not isinstance(key, str) or not key.strip():
+            raise UnsupportedInputError(
+                f"Checkpoint state_dict keys must be non-empty strings, got {type(key).__name__}."
+            )
+        if not isinstance(val, torch.Tensor):
+            raise UnsupportedInputError(
+                f"Checkpoint state_dict value for {key!r} must be a torch.Tensor, "
+                f"got {type(val).__name__}."
+            )
+        clean_state[key] = val
+
+    try:
+        module.load_state_dict(clean_state, strict=strict)
+    except RuntimeError as exc:
+        raise InputError(
+            f"Checkpoint state_dict is incompatible with {type(module).__name__}: {exc}"
+        ) from exc
+
+    return digest
 
 
 def _import_torch() -> Any:
@@ -226,6 +342,112 @@ class PyTorchModelAdapter:
             checkpoint_sha256=checkpoint_sha256,
             metadata=dict(metadata) if metadata is not None else {},
         )
+
+    @classmethod
+    def from_state_dict(
+        cls,
+        module: Any,
+        checkpoint_path: str | Path,
+        *,
+        name: str,
+        task: ModelTask | str,
+        map_location: str = "cpu",
+        strict: bool = True,
+        output_name: str = "output",
+        output_kind: TorchOutputKind = "logits",
+        input_axes: tuple[str, ...] = ("batch", "channel", "slice", "row", "column"),
+        class_names: tuple[str, ...] = (),
+        device: str = "cpu",
+        dtype: Literal["float32", "float64"] = "float32",
+        preprocess: Callable[[NDArray[np.float32]], NDArray[np.float32]] | None = None,
+        apply_softmax: bool = False,
+        apply_sigmoid: bool = False,
+        metadata: Mapping[str, JSONValue] | None = None,
+    ) -> PyTorchModelAdapter:
+        """Construct a :class:`PyTorchModelAdapter` after safely loading a ``state_dict``.
+
+        Calls :func:`load_torch_state_dict` (which enforces ``weights_only=True``
+        unconditionally) and attaches the verified SHA-256 hex digest to
+        :attr:`ModelSpec.checkpoint_sha256` without storing raw file paths.
+
+        Parameters
+        ----------
+        module : torch.nn.Module
+            Target PyTorch module receiving the loaded weights.
+        checkpoint_path : str | pathlib.Path
+            Regular file containing a serialized ``state_dict`` mapping.
+        name : str
+            Pseudonymous model name.
+        task : ModelTask | str
+            Scientific task family.
+        map_location : str, optional
+            Device mapping passed to ``torch.load``. Defaults to ``"cpu"``.
+        strict : bool, optional
+            Enforce exact key matching in ``module.load_state_dict``. Defaults to ``True``.
+        output_name : str, optional
+            Output key for single-tensor forward outputs. Defaults to ``"output"``.
+        output_kind : Literal["logits", "probabilities", "continuous_maps"], optional
+            Semantic category of direct module outputs. Defaults to ``"logits"``.
+        input_axes : tuple[str, ...], optional
+            Expected input axes. Defaults to ``("batch", "channel", "slice", "row", "column")``.
+        class_names : tuple[str, ...], optional
+            Optional semantic class labels matching channel indices.
+        device : str, optional
+            Target PyTorch execution device. Defaults to ``"cpu"``.
+        dtype : Literal["float32", "float64"], optional
+            Floating-point precision used on input tensors. Defaults to ``"float32"``.
+        preprocess : Callable[[ndarray], ndarray] | None, optional
+            Optional deterministic NumPy preprocessing transform.
+        apply_softmax : bool, optional
+            Compute class-axis probabilities via ``softmax(dim=1)``. Defaults to ``False``.
+        apply_sigmoid : bool, optional
+            Compute probabilities via ``sigmoid``. Defaults to ``False``.
+        metadata : Mapping[str, JSONValue] | None, optional
+            Optional JSON-serializable metadata (never pass raw file paths or PHI).
+
+        Returns
+        -------
+        PyTorchModelAdapter
+            Initialized adapter with ``spec.checkpoint_sha256`` populated.
+        """
+        # Validate constructor arguments before loading weights so invalid inputs
+        # never mutate the caller's module state.
+        adapter = cls(
+            module,
+            name=name,
+            task=task,
+            output_name=output_name,
+            output_kind=output_kind,
+            input_axes=input_axes,
+            class_names=class_names,
+            device=device,
+            dtype=dtype,
+            preprocess=preprocess,
+            apply_softmax=apply_softmax,
+            apply_sigmoid=apply_sigmoid,
+            checkpoint_sha256=None,
+            metadata=metadata,
+        )
+        digest = load_torch_state_dict(
+            module,
+            checkpoint_path,
+            map_location=map_location,
+            strict=strict,
+        )
+        spec = adapter._spec
+        adapter._spec = ModelSpec(
+            name=spec.name,
+            adapter=spec.adapter,
+            framework=spec.framework,
+            task=spec.task,
+            input_axes=spec.input_axes,
+            output_names=spec.output_names,
+            capabilities=spec.capabilities,
+            class_names=spec.class_names,
+            checkpoint_sha256=digest,
+            metadata=dict(spec.metadata),
+        )
+        return adapter
 
     @property
     def spec(self) -> ModelSpec:

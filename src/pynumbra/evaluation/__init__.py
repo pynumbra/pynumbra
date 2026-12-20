@@ -3,7 +3,14 @@
 
 from __future__ import annotations
 
-from pynumbra.evaluation.classification import ClassificationMetrics, evaluate_classification
+from pynumbra.evaluation.classification import (
+    ClassificationCI,
+    ClassificationCurves,
+    ClassificationMetrics,
+    bootstrap_classification_ci,
+    compute_classification_curves,
+    evaluate_classification,
+)
 from pynumbra.evaluation.cohort import (
     CaseMetricRecord,
     CohortResult,
@@ -44,13 +51,17 @@ from pynumbra.evaluation.segmentation import (
 )
 from pynumbra.evaluation.survival import (
     CompetingRisksResult,
+    KaplanMeierResult,
     SurvivalMetrics,
+    compute_kaplan_meier,
     evaluate_competing_risks,
     evaluate_survival,
 )
 
 __all__ = [
     "CaseMetricRecord",
+    "ClassificationCI",
+    "ClassificationCurves",
     "ClassificationMetrics",
     "CohortResult",
     "CompetingRisksResult",
@@ -62,6 +73,7 @@ __all__ = [
     "FieldAuditMetrics",
     "GammaResult",
     "InterRaterResult",
+    "KaplanMeierResult",
     "LongitudinalChangeReport",
     "MetricSummary",
     "ROIChangeSummary",
@@ -70,10 +82,13 @@ __all__ = [
     "SiteMetricComparison",
     "SurvivalMetrics",
     "aggregate_cohort_metrics",
+    "bootstrap_classification_ci",
     "build_dose_difference_map",
     "build_error_map",
+    "compute_classification_curves",
     "compute_gamma_index",
     "compute_inter_rater_agreement",
+    "compute_kaplan_meier",
     "decision_curve_analysis",
     "evaluate_classification",
     "evaluate_competing_risks",

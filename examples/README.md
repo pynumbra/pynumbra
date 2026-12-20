@@ -32,10 +32,10 @@ uv run python examples/inspect_synthetic_ct.py
 
 ### 1. Prepare Optional Extras & Real Public Data (Recommended)
 
-From the repository root, ensure the `reference` group (for SimpleITK parity cells), `nifti` extra (for Notebook 04 Slicer export), and optional ML/framework extras (`torch`, `sklearn`, `monai`) are synced:
+From the repository root, ensure the `reference` group (for SimpleITK parity cells), `nifti` extra (for Notebook 04 Slicer export), and optional ML/plotting/retrieval extras (`torch`, `sklearn`, `monai`, `tcia`, `viz`) are synced:
 
 ```sh
-uv sync --group reference --extra nifti --extra torch --extra sklearn --extra monai
+uv sync --group reference --extra nifti --extra torch --extra sklearn --extra monai --extra tcia --extra viz
 ```
 
 To unlock real public TCIA CT / RTSTRUCT / RTDOSE volumes and cBioPortal TCGA HNSC multi-omics inside the notebooks, you can optionally populate the gitignored local cache:

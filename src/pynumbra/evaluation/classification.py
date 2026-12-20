@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Analytical binary classification metrics with score-vs-probability separation."""
+"""Analytical binary classification metrics, ROC/PR curves, and bootstrap CIs."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -13,7 +14,14 @@ from numpy.typing import NDArray
 from pynumbra.core.findings import Finding
 from pynumbra.errors import ContractViolationError, InputError
 
-__all__ = ["ClassificationMetrics", "evaluate_classification"]
+__all__ = [
+    "ClassificationCI",
+    "ClassificationCurves",
+    "ClassificationMetrics",
+    "bootstrap_classification_ci",
+    "compute_classification_curves",
+    "evaluate_classification",
+]
 
 
 @dataclass(frozen=True)
@@ -142,6 +150,426 @@ def _step_auprc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:
     return float(np.sum((recalls - recall_prev) * precisions))
 
 
+def _validate_real_scalar(name: str, value: Any) -> float:
+    """Validate that ``value`` is a finite real numeric scalar (rejecting bools/complex)."""
+    if isinstance(value, bool | np.bool_) or not isinstance(
+        value, int | float | np.integer | np.floating
+    ):
+        raise ContractViolationError(f"{name} must be a finite real scalar, got {value!r}.")
+    fval = float(value.item() if isinstance(value, np.generic) else value)
+    if not math.isfinite(fval):
+        raise ContractViolationError(f"{name} must be a finite real scalar, got {value!r}.")
+    return fval
+
+
+def _validate_binary_inputs(
+    y_true: Sequence[int] | Sequence[bool] | NDArray[Any],
+    y_score: Sequence[float] | NDArray[Any],
+    *,
+    threshold: float | None = None,
+) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """Validate 1D binary reference labels, finite numeric scores, and optional threshold."""
+    y_raw = np.asarray(y_true)
+    s_raw = np.asarray(y_score)
+    if y_raw.ndim != 1 or s_raw.ndim != 1:
+        raise ContractViolationError("y_true and y_score must both be 1D arrays.")
+    if y_raw.size == 0 or y_raw.size != s_raw.size:
+        raise InputError(
+            f"y_true and y_score must be non-empty and equal length; "
+            f"got {y_raw.size} and {s_raw.size}."
+        )
+    if np.issubdtype(s_raw.dtype, np.bool_):
+        raise ContractViolationError("y_score must contain numeric scores, not booleans.")
+    try:
+        scores = np.asarray(s_raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ContractViolationError(f"y_score must be numeric: {exc}") from exc
+
+    if not np.all(np.isfinite(scores)):
+        raise InputError("y_score must contain only finite numbers.")
+    if threshold is not None:
+        _validate_real_scalar("threshold", threshold)
+
+    if np.issubdtype(y_raw.dtype, np.bool_):
+        y = y_raw.astype(np.int64)
+    else:
+        try:
+            y_float = np.asarray(y_raw, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ContractViolationError(f"y_true must be binary numeric or bool: {exc}") from exc
+        if not np.all(np.isfinite(y_float)) or not np.all((y_float == 0.0) | (y_float == 1.0)):
+            raise InputError("y_true must contain only binary values {0, 1}.")
+        y = y_float.astype(np.int64)
+    return y, scores
+
+
+@dataclass(frozen=True)
+class ClassificationCurves:
+    """Tie-aware ROC and Precision-Recall curves with operating-threshold coordinates.
+
+    Parameters
+    ----------
+    n_samples : int
+        Total number of evaluated samples.
+    n_positive : int
+        Count of positive reference samples (``y_true == 1``).
+    n_negative : int
+        Count of negative reference samples (``y_true == 0``).
+    prevalence : float
+        Positive class prevalence (``n_positive / n_samples``).
+    threshold : float
+        Operating threshold applied to ``y_score >= threshold``.
+    auroc : float | None
+        Tie-aware Area Under the ROC Curve, or ``None`` for single-class cohorts.
+    auprc : float | None
+        Step-function Average Precision (Area Under PR Curve), or ``None`` for
+        single-class cohorts.
+    fpr : numpy.ndarray
+        1D array of false positive rates (unitless, ``[0, 1]``) ordered from
+        ``(0, 0)`` to ``(1, 1)``. Empty for single-class cohorts.
+    tpr : numpy.ndarray
+        1D array of true positive rates (unitless, ``[0, 1]``) aligned with ``fpr``.
+        Empty for single-class cohorts.
+    roc_thresholds : numpy.ndarray
+        1D array of descending decision thresholds aligned with ``fpr`` and ``tpr``.
+        Entry ``0`` is ``np.inf`` representing predicting zero positives (serialized
+        as ``None`` in ``to_dict()`` to preserve strict RFC 8259 JSON).
+    precision : numpy.ndarray
+        1D array of precision values (unitless, ``[0, 1]``) anchored with ``1.0``
+        at ``recall = 0.0``. Empty for single-class cohorts.
+    recall : numpy.ndarray
+        1D array of recall values (unitless, ``[0, 1]``) monotonically
+        non-decreasing from ``0.0`` to ``1.0``. Empty for single-class cohorts.
+    pr_thresholds : numpy.ndarray
+        1D array of descending distinct score thresholds corresponding to
+        ``precision[1:]`` and ``recall[1:]``. Empty for single-class cohorts.
+    operating_fpr : float | None
+        False positive rate at ``threshold`` (``FP / (FP + TN)``), or ``None`` when undefined.
+    operating_tpr : float | None
+        True positive rate (sensitivity) at ``threshold`` (``TP / (TP + FN)``).
+    operating_precision : float | None
+        Precision (PPV) at ``threshold`` (``TP / (TP + FP)``).
+    operating_recall : float | None
+        Recall (sensitivity) at ``threshold`` (``TP / (TP + FN)``).
+    findings : tuple[Finding, ...]
+        Diagnostic findings (e.g., ``single_class_cohort`` when only one class exists).
+    """
+
+    n_samples: int
+    n_positive: int
+    n_negative: int
+    prevalence: float
+    threshold: float
+    auroc: float | None
+    auprc: float | None
+    fpr: NDArray[np.float64]
+    tpr: NDArray[np.float64]
+    roc_thresholds: NDArray[np.float64]
+    precision: NDArray[np.float64]
+    recall: NDArray[np.float64]
+    pr_thresholds: NDArray[np.float64]
+    operating_fpr: float | None
+    operating_tpr: float | None
+    operating_precision: float | None
+    operating_recall: float | None
+    findings: tuple[Finding, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Copy and freeze all internal NumPy curve arrays."""
+        for attr in ("fpr", "tpr", "roc_thresholds", "precision", "recall", "pr_thresholds"):
+            arr = np.array(getattr(self, attr), dtype=np.float64, copy=True)
+            arr.flags.writeable = False
+            object.__setattr__(self, attr, arr)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize ROC/PR curves to a strict JSON-compatible dictionary."""
+        return {
+            "n_samples": self.n_samples,
+            "n_positive": self.n_positive,
+            "n_negative": self.n_negative,
+            "prevalence": self.prevalence,
+            "threshold": self.threshold,
+            "auroc": self.auroc,
+            "auprc": self.auprc,
+            "fpr": self.fpr.tolist(),
+            "tpr": self.tpr.tolist(),
+            "roc_thresholds": [
+                None if not np.isfinite(val) else float(val) for val in self.roc_thresholds
+            ],
+            "precision": self.precision.tolist(),
+            "recall": self.recall.tolist(),
+            "pr_thresholds": self.pr_thresholds.tolist(),
+            "operating_fpr": self.operating_fpr,
+            "operating_tpr": self.operating_tpr,
+            "operating_precision": self.operating_precision,
+            "operating_recall": self.operating_recall,
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def compute_classification_curves(
+    y_true: Sequence[int] | Sequence[bool] | NDArray[Any],
+    y_score: Sequence[float] | NDArray[Any],
+    *,
+    threshold: float = 0.5,
+) -> ClassificationCurves:
+    """Compute exact tie-aware ROC and Precision-Recall curves in pure NumPy.
+
+    Parameters
+    ----------
+    y_true : array_like
+        1D binary reference labels (``0``/``1`` or ``False``/``True``).
+    y_score : array_like
+        1D finite scalar scores or probabilities aligned with ``y_true``.
+    threshold : float, optional
+        Fixed operating threshold predicting positive when ``y_score >= threshold``.
+
+    Returns
+    -------
+    ClassificationCurves
+        Tie-aware ROC/PR curve coordinates, summary areas, operating-point
+        markers, and diagnostic findings. Single-class cohorts return empty
+        curve arrays and an explicit ``single_class_cohort`` finding rather
+        than fabricated curves.
+    """
+    y, scores = _validate_binary_inputs(y_true, y_score, threshold=threshold)
+    n_samples = int(y.size)
+    n_pos = int(np.count_nonzero(y == 1))
+    n_neg = n_samples - n_pos
+    prevalence = float(n_pos / n_samples)
+    thr = float(threshold)
+
+    y_pred = scores >= thr
+    y_pos = y == 1
+    tp = int(np.count_nonzero(y_pred & y_pos))
+    fp = int(np.count_nonzero(y_pred & ~y_pos))
+    tn = int(np.count_nonzero(~y_pred & ~y_pos))
+    fn = int(np.count_nonzero(~y_pred & y_pos))
+
+    op_fpr = _safe_ratio(fp, fp + tn)
+    op_tpr = _safe_ratio(tp, tp + fn)
+    op_prec = _safe_ratio(tp, tp + fp)
+    op_rec = op_tpr
+
+    if n_pos == 0 or n_neg == 0:
+        empty = np.empty(0, dtype=np.float64)
+        return ClassificationCurves(
+            n_samples=n_samples,
+            n_positive=n_pos,
+            n_negative=n_neg,
+            prevalence=prevalence,
+            threshold=thr,
+            auroc=None,
+            auprc=None,
+            fpr=empty,
+            tpr=empty,
+            roc_thresholds=empty,
+            precision=empty,
+            recall=empty,
+            pr_thresholds=empty,
+            operating_fpr=op_fpr,
+            operating_tpr=op_tpr,
+            operating_precision=op_prec,
+            operating_recall=op_rec,
+            findings=(
+                Finding(
+                    code="single_class_cohort",
+                    message=(
+                        "Only one reference class is present; ROC and PR curves are undefined."
+                    ),
+                    severity="warning",
+                ),
+            ),
+        )
+
+    desc = np.argsort(-scores, kind="mergesort")
+    sorted_scores = scores[desc]
+    sorted_y = y[desc]
+    tp_cum = np.cumsum(sorted_y == 1, dtype=np.float64)
+    distinct_mask = np.r_[np.diff(sorted_scores) != 0.0, True]
+    threshold_idx = np.nonzero(distinct_mask)[0]
+
+    tps = tp_cum[threshold_idx]
+    fps = (threshold_idx + 1).astype(np.float64) - tps
+    step_thresholds = sorted_scores[threshold_idx]
+
+    fpr = np.r_[0.0, fps / float(n_neg)]
+    tpr = np.r_[0.0, tps / float(n_pos)]
+    roc_thresholds = np.r_[np.inf, step_thresholds]
+
+    prec_step = tps / (tps + fps)
+    rec_step = tps / float(n_pos)
+    precision = np.r_[1.0, prec_step]
+    recall = np.r_[0.0, rec_step]
+
+    auroc = _tie_aware_auroc(y, scores)
+    auprc = _step_auprc(y, scores)
+
+    return ClassificationCurves(
+        n_samples=n_samples,
+        n_positive=n_pos,
+        n_negative=n_neg,
+        prevalence=prevalence,
+        threshold=thr,
+        auroc=auroc,
+        auprc=auprc,
+        fpr=fpr,
+        tpr=tpr,
+        roc_thresholds=roc_thresholds,
+        precision=precision,
+        recall=recall,
+        pr_thresholds=step_thresholds,
+        operating_fpr=op_fpr,
+        operating_tpr=op_tpr,
+        operating_precision=op_prec,
+        operating_recall=op_rec,
+    )
+
+
+@dataclass(frozen=True)
+class ClassificationCI:
+    """Deterministic stratified bootstrap confidence intervals for AUROC and AUPRC."""
+
+    n_samples: int
+    n_positive: int
+    n_negative: int
+    n_bootstrap: int
+    ci_level: float
+    seed: int
+    auroc: float | None
+    auroc_ci_low: float | None
+    auroc_ci_high: float | None
+    auprc: float | None
+    auprc_ci_low: float | None
+    auprc_ci_high: float | None
+    findings: tuple[Finding, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize bootstrap confidence intervals to a strict JSON dictionary."""
+        return {
+            "n_samples": self.n_samples,
+            "n_positive": self.n_positive,
+            "n_negative": self.n_negative,
+            "n_bootstrap": self.n_bootstrap,
+            "ci_level": self.ci_level,
+            "seed": self.seed,
+            "auroc": self.auroc,
+            "auroc_ci_low": self.auroc_ci_low,
+            "auroc_ci_high": self.auroc_ci_high,
+            "auprc": self.auprc,
+            "auprc_ci_low": self.auprc_ci_low,
+            "auprc_ci_high": self.auprc_ci_high,
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def bootstrap_classification_ci(
+    y_true: Sequence[int] | Sequence[bool] | NDArray[Any],
+    y_score: Sequence[float] | NDArray[Any],
+    *,
+    n_bootstrap: int = 1000,
+    ci_level: float = 0.95,
+    seed: int = 0,
+) -> ClassificationCI:
+    """Compute deterministic stratified bootstrap percentile CIs for AUROC and AUPRC.
+
+    Preserves exact positive/negative class counts in every bootstrap replicate
+    so discrimination curves remain well-defined across resamples.
+
+    Parameters
+    ----------
+    y_true : array_like
+        1D binary reference labels (``0``/``1`` or ``False``/``True``).
+    y_score : array_like
+        1D finite scalar scores or probabilities aligned with ``y_true``.
+    n_bootstrap : int, optional
+        Number of stratified bootstrap replicates (``>= 10``, default ``1000``).
+    ci_level : float, optional
+        Two-sided confidence level strictly in ``(0, 1)`` (default ``0.95``).
+    seed : int, optional
+        Deterministic PRNG seed (default ``0``).
+
+    Returns
+    -------
+    ClassificationCI
+        Point estimates and percentile bootstrap interval bounds for AUROC and AUPRC.
+    """
+    y, scores = _validate_binary_inputs(y_true, y_score)
+    if type(n_bootstrap) is not int or n_bootstrap < 10:
+        raise ContractViolationError(f"n_bootstrap must be an integer >= 10, got {n_bootstrap!r}.")
+    ci_val = _validate_real_scalar("ci_level", ci_level)
+    if not (0.0 < ci_val < 1.0):
+        raise ContractViolationError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
+    if type(seed) is not int:
+        raise ContractViolationError(f"seed must be an integer, got {seed!r}.")
+
+    n_samples = int(y.size)
+    pos_idx = np.nonzero(y == 1)[0]
+    neg_idx = np.nonzero(y == 0)[0]
+    n_pos = int(pos_idx.size)
+    n_neg = int(neg_idx.size)
+
+    if n_pos == 0 or n_neg == 0:
+        return ClassificationCI(
+            n_samples=n_samples,
+            n_positive=n_pos,
+            n_negative=n_neg,
+            n_bootstrap=n_bootstrap,
+            ci_level=float(ci_level),
+            seed=seed,
+            auroc=None,
+            auroc_ci_low=None,
+            auroc_ci_high=None,
+            auprc=None,
+            auprc_ci_low=None,
+            auprc_ci_high=None,
+            findings=(
+                Finding(
+                    code="single_class_cohort",
+                    message=(
+                        "Only one reference class is present; bootstrap AUROC/AUPRC CIs "
+                        "are undefined."
+                    ),
+                    severity="warning",
+                ),
+            ),
+        )
+
+    pos_scores = scores[pos_idx]
+    neg_scores = scores[neg_idx]
+    point_auroc = _tie_aware_auroc(y, scores)
+    point_auprc = _step_auprc(y, scores)
+    boot_y = np.concatenate([np.ones(n_pos, dtype=np.int64), np.zeros(n_neg, dtype=np.int64)])
+
+    rng = np.random.default_rng(seed)
+    boot_aurocs = np.empty(n_bootstrap, dtype=np.float64)
+    boot_auprcs = np.empty(n_bootstrap, dtype=np.float64)
+    for b_idx in range(n_bootstrap):
+        p_draw = pos_scores[rng.integers(0, n_pos, size=n_pos)]
+        n_draw = neg_scores[rng.integers(0, n_neg, size=n_neg)]
+        boot_scores = np.concatenate([p_draw, n_draw])
+        boot_aurocs[b_idx] = _tie_aware_auroc(boot_y, boot_scores)
+        boot_auprcs[b_idx] = _step_auprc(boot_y, boot_scores)
+
+    alpha = 1.0 - ci_val
+    low_pct = 100.0 * (alpha / 2.0)
+    high_pct = 100.0 * (1.0 - alpha / 2.0)
+    return ClassificationCI(
+        n_samples=n_samples,
+        n_positive=n_pos,
+        n_negative=n_neg,
+        n_bootstrap=n_bootstrap,
+        ci_level=ci_val,
+        seed=seed,
+        auroc=point_auroc,
+        auroc_ci_low=float(np.percentile(boot_aurocs, low_pct)),
+        auroc_ci_high=float(np.percentile(boot_aurocs, high_pct)),
+        auprc=point_auprc,
+        auprc_ci_low=float(np.percentile(boot_auprcs, low_pct)),
+        auprc_ci_high=float(np.percentile(boot_auprcs, high_pct)),
+    )
+
+
 def evaluate_classification(
     y_true: Sequence[int] | Sequence[bool] | NDArray[Any],
     y_score: Sequence[float] | NDArray[Any],
@@ -169,37 +597,7 @@ def evaluate_classification(
         AUROC, AUPRC, confusion matrix, sensitivity, specificity, PPV, NPV,
         F1, balanced accuracy, and diagnostic findings.
     """
-    y_raw = np.asarray(y_true)
-    s_raw = np.asarray(y_score)
-    if y_raw.ndim != 1 or s_raw.ndim != 1:
-        raise ContractViolationError("y_true and y_score must both be 1D arrays.")
-    if y_raw.size == 0 or y_raw.size != s_raw.size:
-        raise InputError(
-            f"y_true and y_score must be non-empty and equal length; "
-            f"got {y_raw.size} and {s_raw.size}."
-        )
-    if np.issubdtype(s_raw.dtype, np.bool_):
-        raise ContractViolationError("y_score must contain numeric scores, not booleans.")
-    try:
-        scores = np.asarray(s_raw, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ContractViolationError(f"y_score must be numeric: {exc}") from exc
-
-    if not np.all(np.isfinite(scores)):
-        raise InputError("y_score must contain only finite numbers.")
-    if type(threshold) is bool or not np.isfinite(threshold):
-        raise ContractViolationError("threshold must be a finite scalar float.")
-
-    if np.issubdtype(y_raw.dtype, np.bool_):
-        y = y_raw.astype(np.int64)
-    else:
-        try:
-            y_float = np.asarray(y_raw, dtype=np.float64)
-        except (TypeError, ValueError) as exc:
-            raise ContractViolationError(f"y_true must be binary numeric or bool: {exc}") from exc
-        if not np.all(np.isfinite(y_float)) or not np.all((y_float == 0.0) | (y_float == 1.0)):
-            raise InputError("y_true must contain only binary values {0, 1}.")
-        y = y_float.astype(np.int64)
+    y, scores = _validate_binary_inputs(y_true, y_score, threshold=threshold)
 
     n_samples = int(y.size)
     n_pos = int(np.count_nonzero(y == 1))

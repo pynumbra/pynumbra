@@ -61,3 +61,9 @@ outputs/
 
 # Personal residency-preparation learning notebooks (not part of PyNumbra software)
 residency_prep/
+# Local agent development tooling (not part of PyNumbra software)
+AGENTS.md
+.agents/
+.agent-state/
+tools/agent_workflows/
+tests/unit/test_agent_workflow_orchestrator.py

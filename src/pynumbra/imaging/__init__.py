@@ -7,7 +7,9 @@ from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.datasets import (
     CBioportalCohort,
     OpenKBPCase,
+    TabularCohort,
     load_cbioportal_study_json,
+    load_cohort_csv,
     load_openkbp_case_csv,
 )
 from pynumbra.imaging.dicom_discovery import (
@@ -95,6 +97,7 @@ __all__ = [
     "RTStructure",
     "SeriesDiscovery",
     "SyntheticCTSpec",
+    "TabularCohort",
     "TciaDirectoryMode",
     "TciaDownloadResult",
     "TciaProgressMode",
@@ -108,6 +111,7 @@ __all__ = [
     "is_tcia_manifest",
     "load_cbct_series",
     "load_cbioportal_study_json",
+    "load_cohort_csv",
     "load_ct_series",
     "load_dicom_seg",
     "load_mr_series",

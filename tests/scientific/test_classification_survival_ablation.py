@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from statistics import NormalDist
+
 import numpy as np
 import pytest
 
@@ -8,6 +10,9 @@ from pynumbra import (
     CaseRef,
     FeatureTable,
     MultimodalCase,
+    bootstrap_classification_ci,
+    compute_classification_curves,
+    compute_kaplan_meier,
     evaluate_classification,
     evaluate_survival,
     run_modality_ablation,
@@ -176,3 +181,204 @@ def test_run_modality_ablation_additive_oracle_and_already_missing() -> None:
         run_modality_ablation(case, linear_fusion, modalities_to_ablate=())
     with pytest.raises(InputError, match="finite"):
         run_modality_ablation(case, lambda _: float("nan"))
+
+
+def test_compute_classification_curves_and_bootstrap_ci_analytical() -> None:
+    import json
+
+    y_true = [0, 0, 1, 1]
+    y_score = [0.1, 0.4, 0.4, 0.8]
+    metrics = evaluate_classification(y_true, y_score, threshold=0.4)
+    curves = compute_classification_curves(y_true, y_score, threshold=0.4)
+
+    assert np.allclose(curves.fpr, [0.0, 0.0, 0.5, 1.0])
+    assert np.allclose(curves.tpr, [0.0, 0.5, 1.0, 1.0])
+    assert np.isinf(curves.roc_thresholds[0])
+    assert np.allclose(curves.roc_thresholds[1:], [0.8, 0.4, 0.1])
+    assert np.allclose(curves.recall, [0.0, 0.5, 1.0, 1.0])
+    assert np.allclose(curves.precision, [1.0, 1.0, 2.0 / 3.0, 0.5])
+    assert np.allclose(curves.pr_thresholds, [0.8, 0.4, 0.1])
+
+    # Numerical area from returned curve arrays must match analytical AUROC & AUPRC
+    roc_area = float(np.trapezoid(curves.tpr, curves.fpr))
+    pr_area = float(np.sum((curves.recall[1:] - curves.recall[:-1]) * curves.precision[1:]))
+    assert curves.auroc == pytest.approx(0.875)
+    assert roc_area == pytest.approx(0.875)
+    assert curves.auprc == pytest.approx(5.0 / 6.0)
+    assert pr_area == pytest.approx(5.0 / 6.0)
+    assert curves.operating_fpr == pytest.approx(1.0 - (metrics.specificity or 0.0))
+    assert curves.operating_tpr == pytest.approx(metrics.sensitivity or 0.0)
+    assert curves.operating_precision == pytest.approx(metrics.ppv or 0.0)
+    assert curves.operating_recall == pytest.approx(metrics.sensitivity or 0.0)
+
+    # Strict RFC 8259 JSON serializes non-finite roc_thresholds[0] as None
+    serialized = curves.to_dict()
+    assert serialized["roc_thresholds"][0] is None
+    json.dumps(serialized, allow_nan=False)
+
+    # Arrays are frozen / immutable
+    with pytest.raises(ValueError, match="read-only"):
+        curves.fpr[0] = 0.25
+
+    # Single-class cohort returns explicit empty curves + warning (never fabricated)
+    single_neg = compute_classification_curves([0, 0, 0], [0.1, 0.2, 0.3], threshold=0.2)
+    assert single_neg.auroc is None
+    assert single_neg.auprc is None
+    assert single_neg.fpr.size == 0
+    assert single_neg.tpr.size == 0
+    assert single_neg.precision.size == 0
+    assert single_neg.recall.size == 0
+    assert single_neg.operating_fpr == pytest.approx(2.0 / 3.0)
+    assert single_neg.operating_tpr is None
+    assert any(f.code == "single_class_cohort" for f in single_neg.findings)
+
+    # Invalid inputs rejected explicitly
+    with pytest.raises(InputError, match="binary"):
+        compute_classification_curves([0, 2], [0.1, 0.9])
+    with pytest.raises(InputError, match="finite"):
+        compute_classification_curves([0, 1], [0.1, np.inf])
+    with pytest.raises(ContractViolationError, match="not booleans"):
+        compute_classification_curves([0, 1], [False, True])
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        compute_classification_curves([0, 1], [0.2, 0.8], threshold=True)
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        compute_classification_curves([0, 1], [0.2, 0.8], threshold=np.bool_(True))  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        compute_classification_curves([0, 1], [0.2, 0.8], threshold=1 + 0j)  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        compute_classification_curves([0, 1], [0.2, 0.8], threshold="0.5")  # type: ignore[arg-type]
+
+    # Deterministic stratified bootstrap CI helper
+    y_boot = [0, 0, 0, 0, 1, 1, 1, 1]
+    s_boot = [0.1, 0.2, 0.55, 0.35, 0.45, 0.7, 0.8, 0.9]
+    ci_a = bootstrap_classification_ci(y_boot, s_boot, n_bootstrap=100, ci_level=0.95, seed=123)
+    ci_b = bootstrap_classification_ci(y_boot, s_boot, n_bootstrap=100, ci_level=0.95, seed=123)
+    assert ci_a == ci_b
+    assert ci_a.auroc is not None
+    assert ci_a.auroc_ci_low is not None
+    assert ci_a.auroc_ci_high is not None
+    assert ci_a.auroc_ci_low <= ci_a.auroc <= ci_a.auroc_ci_high
+    assert ci_a.auprc is not None
+    assert ci_a.auprc_ci_low is not None
+    assert ci_a.auprc_ci_high is not None
+    assert ci_a.auprc_ci_low <= ci_a.auprc <= ci_a.auprc_ci_high
+    json.dumps(ci_a.to_dict(), allow_nan=False)
+
+    ci_single = bootstrap_classification_ci([1, 1, 1], [0.2, 0.4, 0.9], n_bootstrap=20, seed=0)
+    assert ci_single.auroc is None
+    assert ci_single.auroc_ci_low is None
+    assert any(f.code == "single_class_cohort" for f in ci_single.findings)
+
+    with pytest.raises(ContractViolationError, match="n_bootstrap"):
+        bootstrap_classification_ci(y_boot, s_boot, n_bootstrap=5)
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        bootstrap_classification_ci(y_boot, s_boot, ci_level=1.0)
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        bootstrap_classification_ci(y_boot, s_boot, ci_level=np.bool_(True))  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        bootstrap_classification_ci(y_boot, s_boot, ci_level="0.95")  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="finite real scalar"):
+        bootstrap_classification_ci(y_boot, s_boot, ci_level=0.9 + 0j)  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="seed"):
+        bootstrap_classification_ci(y_boot, s_boot, seed=True)
+
+
+def test_compute_kaplan_meier_analytical_ties_greenwood_and_edges() -> None:
+    import json
+
+    # Hand-derived events-before-censoring tie at t=5.0 and zero-survival edge at t=8.0:
+    # t=0: n=4, S=1.0, CI=[1.0, 1.0]
+    # t=2: n=4, d=1 -> S=0.75, gw=1/(4*3)=1/12, se=0.75*sqrt(1/12)
+    # t=5: n=3, d=1, c=1 -> S=0.50, gw=1/12 + 1/(3*2)=1/4, se=0.25; censor tick at S=0.50
+    # t=8: n=1, d=1 -> S=0.0, CI=[0.0, 0.0] (no division-by-zero NaN/Inf)
+    km = compute_kaplan_meier(
+        [2.0, 5.0, 5.0, 8.0],
+        [1, 1, 0, 1],
+        time_unit="days",
+        ci_level=0.95,
+    )
+    z = float(NormalDist().inv_cdf(0.975))
+    assert km.n_samples == 4
+    assert km.n_events == 3
+    assert km.n_censored == 1
+    assert km.time_unit == "days"
+    assert km.ci_level == pytest.approx(0.95)
+    assert np.allclose(km.times, [0.0, 2.0, 5.0, 8.0])
+    assert np.allclose(km.survival, [1.0, 0.75, 0.5, 0.0])
+
+    se_2 = 0.75 * np.sqrt(1.0 / 12.0)
+    se_5 = 0.5 * np.sqrt(0.25)
+    assert np.allclose(
+        km.ci_low,
+        [1.0, max(0.0, 0.75 - z * se_2), max(0.0, 0.5 - z * se_5), 0.0],
+    )
+    assert np.allclose(
+        km.ci_high,
+        [1.0, min(1.0, 0.75 + z * se_2), min(1.0, 0.5 + z * se_5), 0.0],
+    )
+    assert np.allclose(km.censored_times, [5.0])
+    assert np.allclose(km.censored_survival, [0.5])
+    assert km.median_survival == pytest.approx(5.0)
+    assert len(km.at_risk_table) == 4
+    assert [row["n_at_risk"] for row in km.at_risk_table] == [4, 4, 3, 1]
+    assert km.at_risk_table[2]["n_events"] == 1
+    assert km.at_risk_table[2]["n_censored"] == 1
+    json.dumps(km.to_dict(), allow_nan=False)
+
+    # Arrays & risk table entries are immutable
+    with pytest.raises(ValueError, match="read-only"):
+        km.survival[0] = 0.1
+    with pytest.raises(TypeError):
+        km.at_risk_table[0]["n_at_risk"] = 99  # type: ignore[index]
+
+    # All-censored cohort: flat S=1.0, median None, warning finding
+    all_c = compute_kaplan_meier([1.0, 3.0, 6.0], [False, False, False], time_unit="years")
+    assert all_c.n_events == 0
+    assert all_c.n_censored == 3
+    assert np.allclose(all_c.times, [0.0, 6.0])
+    assert np.allclose(all_c.survival, [1.0, 1.0])
+    assert np.allclose(all_c.ci_low, [1.0, 1.0])
+    assert np.allclose(all_c.ci_high, [1.0, 1.0])
+    assert np.allclose(all_c.censored_times, [1.0, 3.0, 6.0])
+    assert np.allclose(all_c.censored_survival, [1.0, 1.0, 1.0])
+    assert all_c.median_survival is None
+    assert any(f.code == "km_all_censored" for f in all_c.findings)
+
+    # Survival stays above 0.5 -> median_survival is None & trailing censoring extends curve
+    hi_s = compute_kaplan_meier([1.0, 2.0, 4.0, 5.0], [1, 0, 0, 0])
+    assert np.allclose(hi_s.times, [0.0, 1.0, 5.0])
+    assert np.allclose(hi_s.survival, [1.0, 0.75, 0.75])
+    assert hi_s.median_survival is None
+
+    # Invalid inputs rejected explicitly
+    with pytest.raises(InputError, match="non-negative"):
+        compute_kaplan_meier([-2.0, 1.0], [1, 0])
+    with pytest.raises(InputError, match="binary"):
+        compute_kaplan_meier([1.0, 2.0], [0, 2])
+    with pytest.raises(ContractViolationError, match="time_unit"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], time_unit=" ")
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=0.0)
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=True)
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=np.bool_(True))  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level="0.95")  # type: ignore[arg-type]
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        compute_kaplan_meier([1.0, 2.0], [1, 0], ci_level=0.95 + 0j)  # type: ignore[arg-type]
+
+
+def test_compute_kaplan_meier_exact_rational_median_survival() -> None:
+    # CA-003: telescoping exact survival at t = n // 2 equals Fraction(1, 2),
+    # whereas iterative float64 multiplication drifts slightly above 0.5.
+    for n in (24, 28, 30, 38, 44, 46, 54, 62, 66, 74):
+        half = n // 2
+        ev_times = list(range(1, n + 1))
+        ev_obs = [1] * half + [0] * half
+        km = compute_kaplan_meier(ev_times, ev_obs)
+        assert km.median_survival == pytest.approx(float(half)), f"failed median for n={n}"
+
+    # Counterexample strictly above 0.5 (13/25 = 0.52 > 0.5) must return None.
+    km_above = compute_kaplan_meier(list(range(1, 26)), [1] * 12 + [0] * 13)
+    assert km_above.median_survival is None

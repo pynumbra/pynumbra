@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Time-to-event survival evaluation: Harrell's C-index and Graf IPCW Brier score."""
+"""Time-to-event survival evaluation: Kaplan-Meier, Harrell C, IPCW Brier & competing risks."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from statistics import NormalDist
 from types import MappingProxyType
 from typing import Any
 
@@ -16,7 +18,9 @@ from pynumbra.errors import ContractViolationError, InputError
 
 __all__ = [
     "CompetingRisksResult",
+    "KaplanMeierResult",
     "SurvivalMetrics",
+    "compute_kaplan_meier",
     "evaluate_competing_risks",
     "evaluate_survival",
 ]
@@ -473,5 +477,321 @@ def evaluate_competing_risks(
         naive_one_minus_km=naive_arr,
         cif_by_horizon=MappingProxyType(cif_horizons),
         cause_specific_c_index=c_idx,
+        findings=tuple(findings),
+    )
+
+
+def _validate_time_event_arrays(
+    event_times: Sequence[float] | NDArray[Any] | ArrayLike,
+    event_observed: Sequence[int] | Sequence[bool] | NDArray[Any] | ArrayLike,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Validate 1D finite non-negative follow-up times and binary event indicators."""
+    t_raw = np.asarray(event_times)
+    e_raw = np.asarray(event_observed)
+    if t_raw.ndim != 1 or e_raw.ndim != 1:
+        raise ContractViolationError("event_times and event_observed must both be 1D arrays.")
+    if t_raw.size == 0 or t_raw.size != e_raw.size:
+        raise InputError("event_times and event_observed must be non-empty and equal length.")
+    if np.issubdtype(t_raw.dtype, np.bool_):
+        raise ContractViolationError("event_times must be numeric, not booleans.")
+    try:
+        times = np.asarray(t_raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ContractViolationError(f"event_times must be numeric: {exc}") from exc
+    if not np.all(np.isfinite(times)) or np.any(times < 0.0):
+        raise InputError("event_times must be finite and non-negative.")
+
+    if np.issubdtype(e_raw.dtype, np.bool_):
+        events = e_raw.astype(np.bool_)
+    else:
+        try:
+            e_float = np.asarray(e_raw, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ContractViolationError(
+                f"event_observed must be binary numeric or bool: {exc}"
+            ) from exc
+        if not np.all(np.isfinite(e_float)) or not np.all((e_float == 0.0) | (e_float == 1.0)):
+            raise InputError("event_observed must contain only binary values {0, 1}.")
+        events = e_float == 1.0
+    return times, events
+
+
+@dataclass(frozen=True)
+class KaplanMeierResult:
+    """Right-censored Kaplan-Meier survival step curve with Greenwood pointwise CIs.
+
+    Parameters
+    ----------
+    n_samples : int
+        Total number of subjects at baseline.
+    n_events : int
+        Total number of observed events.
+    n_censored : int
+        Total number of right-censored observations.
+    time_unit : str
+        Explicit follow-up time unit (e.g., ``"months"``, ``"days"``, ``"years"``).
+    ci_level : float
+        Two-sided pointwise confidence level strictly in ``(0, 1)``.
+    times : numpy.ndarray
+        1D non-decreasing time coordinates (in ``time_unit``) starting at ``0.0``,
+        including all unique event times and extended flatly to maximum follow-up
+        time when censoring occurs after the last event.
+    survival : numpy.ndarray
+        1D survival probabilities ``S(t)`` in ``[0, 1]`` aligned with ``times``.
+    ci_low : numpy.ndarray
+        1D Greenwood pointwise lower confidence bounds clamped to ``[0, 1]``.
+    ci_high : numpy.ndarray
+        1D Greenwood pointwise upper confidence bounds clamped to ``[0, 1]``.
+    censored_times : numpy.ndarray
+        1D unique follow-up times (in ``time_unit``) with at least one censored subject.
+    censored_survival : numpy.ndarray
+        1D survival probabilities ``S(t)`` evaluated after simultaneous events at
+        each censoring time (events-before-censoring tie handling).
+    at_risk_table : tuple[Mapping[str, float | int], ...]
+        Immutable per-timepoint risk table entries containing ``"time"``,
+        ``"n_at_risk"``, ``"n_events"``, and ``"n_censored"``.
+    median_survival : float | None
+        Earliest time ``t`` where ``S(t) <= 0.5``, or ``None`` if survival never
+        reaches ``<= 0.5``.
+    findings : tuple[Finding, ...]
+        Diagnostic findings (e.g., ``km_all_censored`` when zero events occur).
+    """
+
+    n_samples: int
+    n_events: int
+    n_censored: int
+    time_unit: str
+    ci_level: float
+    times: NDArray[np.float64]
+    survival: NDArray[np.float64]
+    ci_low: NDArray[np.float64]
+    ci_high: NDArray[np.float64]
+    censored_times: NDArray[np.float64]
+    censored_survival: NDArray[np.float64]
+    at_risk_table: tuple[Mapping[str, float | int], ...]
+    median_survival: float | None
+    findings: tuple[Finding, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Copy and freeze internal NumPy arrays and risk-table mappings."""
+        for attr in (
+            "times",
+            "survival",
+            "ci_low",
+            "ci_high",
+            "censored_times",
+            "censored_survival",
+        ):
+            arr = np.array(getattr(self, attr), dtype=np.float64, copy=True)
+            arr.flags.writeable = False
+            object.__setattr__(self, attr, arr)
+        frozen_table = tuple(MappingProxyType(dict(row)) for row in self.at_risk_table)
+        object.__setattr__(self, "at_risk_table", frozen_table)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize Kaplan-Meier curve and risk table to a strict JSON dictionary."""
+        return {
+            "n_samples": self.n_samples,
+            "n_events": self.n_events,
+            "n_censored": self.n_censored,
+            "time_unit": self.time_unit,
+            "ci_level": self.ci_level,
+            "times": self.times.tolist(),
+            "survival": self.survival.tolist(),
+            "ci_low": self.ci_low.tolist(),
+            "ci_high": self.ci_high.tolist(),
+            "censored_times": self.censored_times.tolist(),
+            "censored_survival": self.censored_survival.tolist(),
+            "at_risk_table": [dict(row) for row in self.at_risk_table],
+            "median_survival": self.median_survival,
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def _validate_ci_level(ci_level: Any) -> float:
+    """Validate that ``ci_level`` is a finite real scalar strictly inside ``(0, 1)``."""
+    if isinstance(ci_level, bool | np.bool_) or not isinstance(
+        ci_level, int | float | np.integer | np.floating
+    ):
+        raise ContractViolationError(
+            f"ci_level must be a finite real scalar in (0, 1), got {ci_level!r}."
+        )
+    level = float(ci_level.item() if isinstance(ci_level, np.generic) else ci_level)
+    if not math.isfinite(level) or not (0.0 < level < 1.0):
+        raise ContractViolationError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
+    return level
+
+
+def compute_kaplan_meier(
+    event_times: Sequence[float] | NDArray[Any] | ArrayLike,
+    event_observed: Sequence[int] | Sequence[bool] | NDArray[Any] | ArrayLike,
+    *,
+    time_unit: str = "months",
+    ci_level: float = 0.95,
+) -> KaplanMeierResult:
+    r"""Compute a Kaplan-Meier survival step curve with Greenwood pointwise CIs.
+
+    Uses standard **events-before-censoring** tie handling: subjects censored at
+    time ``t`` remain in the risk set ``n_at_risk`` for events occurring at ``t``,
+    and censoring ticks are placed at the post-event survival level ``S(t)``.
+
+    Greenwood's variance estimate is:
+
+    .. math::
+
+        \mathrm{Var}(\hat{S}(t)) = \hat{S}(t)^2
+        \sum_{t_k \le t} \frac{d_k}{n_k (n_k - d_k)}
+
+    with normal (Wald) pointwise bounds clamped to ``[0, 1]``. When all subjects
+    still at risk experience an event simultaneously (``d_k == n_k``, so
+    ``S(t_k) = 0``), the zero-denominator term is skipped and confidence bounds
+    collapse cleanly to ``[0.0, 0.0]`` without producing ``NaN`` or ``Inf``.
+
+    Parameters
+    ----------
+    event_times : array_like
+        1D finite non-negative follow-up / event times (in ``time_unit``).
+    event_observed : array_like
+        1D binary event indicators aligned with ``event_times`` (``1``/``True`` =
+        observed event, ``0``/``False`` = right-censored).
+    time_unit : str, optional
+        Non-empty unit label for ``event_times`` (default ``"months"``).
+    ci_level : float, optional
+        Two-sided pointwise confidence level strictly in ``(0, 1)`` (default ``0.95``).
+
+    Returns
+    -------
+    KaplanMeierResult
+        Step curve arrays, Greenwood CIs, censoring tick coordinates, risk table,
+        median survival time, and diagnostic findings.
+    """
+    times, events = _validate_time_event_arrays(event_times, event_observed)
+    if type(time_unit) is not str or not time_unit.strip():
+        raise ContractViolationError("time_unit must be a non-empty string.")
+    level = _validate_ci_level(ci_level)
+
+    unit = time_unit.strip()
+    z_crit = float(NormalDist().inv_cdf(1.0 - (1.0 - level) / 2.0))
+
+    n_samples = int(times.size)
+    n_events = int(np.count_nonzero(events))
+    n_censored = n_samples - n_events
+    max_t = float(np.max(times))
+
+    uniq_event_times = np.sort(np.unique(times[events]))
+    uniq_cens_times = np.sort(np.unique(times[~events]))
+    uniq_all_times = np.sort(np.unique(times))
+
+    curve_t: list[float] = [0.0]
+    curve_s: list[float] = [1.0]
+    curve_lo: list[float] = [1.0]
+    curve_hi: list[float] = [1.0]
+
+    s_curr = 1.0
+    # Track exact reduced rational survival strictly for S(t) <= 1/2 median detection.
+    surv_num = 1
+    surv_den = 1
+    gw_sum = 0.0
+    median_survival: float | None = None
+    event_s_by_time: list[tuple[float, float]] = []
+
+    for ut in uniq_event_times:
+        t_val = float(ut)
+        n_risk = int(np.count_nonzero(times >= ut))
+        d_ev = int(np.count_nonzero((times == ut) & events))
+        step_num = n_risk - d_ev
+        step_den = n_risk
+        g1 = math.gcd(surv_num, step_den)
+        g2 = math.gcd(step_num, surv_den)
+        surv_num = (surv_num // g1) * (step_num // g2)
+        surv_den = (surv_den // g2) * (step_den // g1)
+        s_curr *= 1.0 - (d_ev / float(n_risk))
+        if s_curr <= 0.0 or surv_num == 0:
+            s_curr = 0.0
+            lo = 0.0
+            hi = 0.0
+        elif d_ev < n_risk:
+            gw_sum += d_ev / float(n_risk * (n_risk - d_ev))
+            se = s_curr * math.sqrt(gw_sum)
+            lo = max(0.0, s_curr - z_crit * se)
+            hi = min(1.0, s_curr + z_crit * se)
+        else:  # pragma: no cover - defensive fallback if floating roundoff leaves tiny s_curr
+            lo = 0.0
+            hi = 0.0
+
+        curve_t.append(t_val)
+        curve_s.append(s_curr)
+        curve_lo.append(lo)
+        curve_hi.append(hi)
+        event_s_by_time.append((t_val, s_curr))
+        if median_survival is None and 2 * surv_num <= surv_den:
+            median_survival = t_val
+
+    if max_t > curve_t[-1]:
+        curve_t.append(max_t)
+        curve_s.append(curve_s[-1])
+        curve_lo.append(curve_lo[-1])
+        curve_hi.append(curve_hi[-1])
+
+    ev_t_arr = np.array([p[0] for p in event_s_by_time], dtype=np.float64)
+    ev_s_arr = np.array([p[1] for p in event_s_by_time], dtype=np.float64)
+    cens_t_list: list[float] = []
+    cens_s_list: list[float] = []
+    for ct in uniq_cens_times:
+        ct_val = float(ct)
+        # side="right" gives survival after any events tied at ct_val
+        pos = int(np.searchsorted(ev_t_arr, ct_val, side="right")) - 1
+        s_at_c = float(ev_s_arr[pos]) if pos >= 0 else 1.0
+        cens_t_list.append(ct_val)
+        cens_s_list.append(s_at_c)
+
+    at_risk_rows: list[Mapping[str, float | int]] = []
+    if uniq_all_times[0] > 0.0:
+        at_risk_rows.append(
+            {
+                "time": 0.0,
+                "n_at_risk": n_samples,
+                "n_events": 0,
+                "n_censored": 0,
+            }
+        )
+    for ut in uniq_all_times:
+        t_val = float(ut)
+        at_risk_rows.append(
+            {
+                "time": t_val,
+                "n_at_risk": int(np.count_nonzero(times >= ut)),
+                "n_events": int(np.count_nonzero((times == ut) & events)),
+                "n_censored": int(np.count_nonzero((times == ut) & ~events)),
+            }
+        )
+
+    findings: list[Finding] = []
+    if n_events == 0:
+        findings.append(
+            Finding(
+                code="km_all_censored",
+                message=(
+                    "All observations are right-censored; survival remains 1.0 throughout "
+                    "follow-up and median survival is not reached."
+                ),
+                severity="warning",
+            )
+        )
+
+    return KaplanMeierResult(
+        n_samples=n_samples,
+        n_events=n_events,
+        n_censored=n_censored,
+        time_unit=unit,
+        ci_level=level,
+        times=np.asarray(curve_t, dtype=np.float64),
+        survival=np.asarray(curve_s, dtype=np.float64),
+        ci_low=np.asarray(curve_lo, dtype=np.float64),
+        ci_high=np.asarray(curve_hi, dtype=np.float64),
+        censored_times=np.asarray(cens_t_list, dtype=np.float64),
+        censored_survival=np.asarray(cens_s_list, dtype=np.float64),
+        at_risk_table=tuple(at_risk_rows),
+        median_survival=median_survival,
         findings=tuple(findings),
     )

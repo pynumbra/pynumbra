@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,13 +43,28 @@ from pynumbra.core.image import SpatialImage
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
 from pynumbra.errors import ContractViolationError, InputError
-from pynumbra.evaluation.classification import ClassificationMetrics, evaluate_classification
+from pynumbra.evaluation.classification import (
+    ClassificationCI,
+    ClassificationCurves,
+    ClassificationMetrics,
+    bootstrap_classification_ci,
+    compute_classification_curves,
+    evaluate_classification,
+)
 from pynumbra.evaluation.cohort import CaseMetricRecord, CohortResult, aggregate_cohort_metrics
+from pynumbra.evaluation.decision import DecisionCurveResult, decision_curve_analysis
 from pynumbra.evaluation.dose import DoseEvaluationResult, evaluate_dose_prediction
 from pynumbra.evaluation.external import ExternalValidationReport, evaluate_external_validation
 from pynumbra.evaluation.extraction import ExtractionAuditResult, evaluate_structured_extraction
 from pynumbra.evaluation.segmentation import build_error_map, evaluate_segmentation
-from pynumbra.evaluation.survival import SurvivalMetrics, evaluate_survival
+from pynumbra.evaluation.survival import (
+    CompetingRisksResult,
+    KaplanMeierResult,
+    SurvivalMetrics,
+    compute_kaplan_meier,
+    evaluate_competing_risks,
+    evaluate_survival,
+)
 from pynumbra.models.callable import CallableModelAdapter
 from pynumbra.models.contracts import ModelSpec, ModelTask, TargetSpec
 from pynumbra.models.graph import ExecutedGraph, trace_executed_graph
@@ -68,6 +84,246 @@ _VALID_OVERLAY_KINDS: frozenset[str] = frozenset(
     {"attribution", "uncertainty", "dose", "dose_diff", "generic"}
 )
 _VALID_COLORMAPS: frozenset[str] = frozenset({"inferno", "viridis", "rdbu", "turbo"})
+_REF_MASK_KEY_RE = re.compile(r"^ref_mask__\d+$")
+_DVH_TARGET_TOKENS: frozenset[str] = frozenset({"ptv", "gtv", "ctv", "itv", "target"})
+_DVH_OAR_TOKENS: frozenset[str] = frozenset(
+    {
+        "oar",
+        "cord",
+        "spinal",
+        "spinalcord",
+        "brainstem",
+        "parotid",
+        "lung",
+        "heart",
+        "esophagus",
+        "chiasm",
+        "optic",
+        "cochlea",
+        "lens",
+        "retina",
+    }
+)
+
+
+def _select_dvh_reference_roi(dvh_keys: list[str] | tuple[str, ...]) -> str | None:
+    """Return a single unambiguous target ROI key for DVH D95 annotation, or ``None``.
+
+    Inspects the ROI portion after any ``<case_id>:`` prefix, excludes any ROI
+    containing organ-at-risk tokens, and requires exactly one target match.
+    """
+    candidates: list[str] = []
+    for key in sorted(dvh_keys):
+        roi_part = key.split(":", 1)[1] if ":" in key else key
+        raw_lower = roi_part.lower()
+        tokens = {tok for tok in re.split(r"[^a-z0-9]+", raw_lower) if tok}
+        if tokens & _DVH_OAR_TOKENS or any(
+            sub in raw_lower for sub in ("spinalcord", "brainstem", "esophagus", "parotid")
+        ):
+            continue
+        if tokens & _DVH_TARGET_TOKENS:
+            candidates.append(key)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _summarize_km_at_risk(
+    km_payload: Mapping[str, Any] | None,
+    *,
+    max_exact_rows: int = 24,
+    max_bins: int = 12,
+) -> list[dict[str, Any]] | None:
+    """Build display-ready KM at-risk rows that never drop events or censorings.
+
+    Returns exact timepoint rows when ``len(at_risk_table) <= max_exact_rows``.
+    For larger tables, aggregates contiguous non-overlapping intervals strictly
+    in Python so summed ``n_events`` and ``n_censored`` reconcile exactly with
+    the cohort totals.
+    """
+    if not isinstance(km_payload, Mapping):
+        return None
+    raw_rows = km_payload.get("at_risk_table")
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return None
+    rows = cast(list[dict[str, Any]], raw_rows)
+    if len(rows) <= max_exact_rows:
+        return [
+            {
+                "time": float(r["time"]),
+                "time_end": float(r["time"]),
+                "n_at_risk": int(r["n_at_risk"]),
+                "n_events": int(r["n_events"]),
+                "n_censored": int(r["n_censored"]),
+                "is_binned": False,
+            }
+            for r in rows
+        ]
+    n_bins = min(max_bins, len(rows))
+    out: list[dict[str, Any]] = []
+    for b_idx in range(n_bins):
+        start = (b_idx * len(rows)) // n_bins
+        end = ((b_idx + 1) * len(rows)) // n_bins
+        chunk = rows[start:end]
+        out.append(
+            {
+                "time": float(chunk[0]["time"]),
+                "time_end": float(chunk[-1]["time"]),
+                "n_at_risk": int(chunk[0]["n_at_risk"]),
+                "n_events": sum(int(r["n_events"]) for r in chunk),
+                "n_censored": sum(int(r["n_censored"]) for r in chunk),
+                "is_binned": True,
+            }
+        )
+    return out
+
+
+def _enrich_survival_endpoints(raw_endpoints: Any) -> dict[str, Any]:
+    """Ensure each survival endpoint carries a non-truncating KM at-risk summary."""
+    if not isinstance(raw_endpoints, Mapping):
+        return {}
+    enriched: dict[str, Any] = {}
+    for ep_key, ep_val in cast(Mapping[str, Any], raw_endpoints).items():
+        if isinstance(ep_val, Mapping):
+            ep_copy = dict(cast(Mapping[str, Any], ep_val))
+            if not ep_copy.get("kaplan_meier_at_risk_summary") and isinstance(
+                ep_copy.get("kaplan_meier"), Mapping
+            ):
+                ep_copy["kaplan_meier_at_risk_summary"] = _summarize_km_at_risk(
+                    cast(Mapping[str, Any], ep_copy["kaplan_meier"])
+                )
+            enriched[str(ep_key)] = ep_copy
+        else:
+            enriched[str(ep_key)] = ep_val
+    return enriched
+
+
+def _resolve_reference_mask(
+    bundle: StudioCaseBundle,
+    case_id: str,
+    mask_key: str | None,
+) -> tuple[str | None, SpatialImage | None]:
+    """Resolve an optional reference mask selector against ``bundle``."""
+    if mask_key is None or mask_key == "":
+        return bundle.reference_mask_key, bundle.reference_mask
+    if mask_key in bundle.reference_masks:
+        return mask_key, bundle.reference_masks[mask_key]
+    raise InputError(f"Unknown mask_key {mask_key!r} for case {case_id!r}.")
+
+
+def _resolve_session_array_path(base_dir: Path, raw_array_file: Any) -> Path:
+    """Validate and resolve a relative case array path strictly inside ``base_dir``."""
+    if not isinstance(raw_array_file, str) or not raw_array_file.strip():
+        raise ContractViolationError(
+            "Studio session case entry 'array_file' must be a non-empty relative path string."
+        )
+    if "\x00" in raw_array_file:
+        raise ContractViolationError(
+            "Studio session case entry 'array_file' must not contain null bytes."
+        )
+    candidate_rel = Path(raw_array_file)
+    if candidate_rel.is_absolute() or raw_array_file.startswith(("/", "\\")):
+        raise InputError(
+            f"Studio session 'array_file' must be relative, got absolute path {raw_array_file!r}."
+        )
+    resolved_base = base_dir.resolve()
+    resolved_target = (resolved_base / candidate_rel).resolve()
+    if not resolved_target.is_relative_to(resolved_base):
+        raise InputError(
+            f"Studio session 'array_file' escapes session directory: {raw_array_file!r}."
+        )
+    if not resolved_target.is_file():
+        raise InputError(
+            f"Studio session 'array_file' does not reference an existing file: {raw_array_file!r}."
+        )
+    return resolved_target
+
+
+def _compute_initial_crosshair(
+    image: SpatialImage,
+    reference_mask: SpatialImage | None,
+) -> dict[str, Any]:
+    """Compute a deterministic initial (s, r, c) crosshair avoiding empty air padding."""
+    arr = np.asarray(image.array)
+    n_s, n_r, n_c = arr.shape
+    unit = image.intensity_unit.strip().upper()
+    # Count foreground slices using a strided 2D view for large CT/MR stacks.
+    step_r = max(1, n_r // 64)
+    step_c = max(1, n_c // 64)
+    sub = np.asarray(arr[:, ::step_r, ::step_c], dtype=np.float64)
+    finite_sub = np.isfinite(sub)
+    n_sub_px = max(1, sub.shape[1] * sub.shape[2])
+    min_fg_px = max(2, int(0.005 * n_sub_px))
+    if unit == "HU":
+        fg_sub = finite_sub & (sub > -900.0)
+        fg_counts = np.count_nonzero(fg_sub, axis=(1, 2))
+        fg_slices = np.flatnonzero(fg_counts >= min_fg_px)
+        if fg_slices.size == 0:
+            fg_slices = np.flatnonzero(fg_counts > 0)
+        air_padded = int(n_s - fg_slices.size) if fg_slices.size > 0 else n_s
+    else:
+        valid = sub[finite_sub]
+        if valid.size > 0:
+            lo = float(np.percentile(valid, 5.0))
+            hi = float(np.max(valid))
+            thr = lo + 0.05 * (hi - lo) if hi > lo else lo
+            fg_sub = finite_sub & (sub > thr) if hi > lo else finite_sub
+            fg_counts = np.count_nonzero(fg_sub, axis=(1, 2))
+            fg_slices = np.flatnonzero(fg_counts >= min_fg_px)
+            if fg_slices.size == 0:
+                fg_slices = np.flatnonzero(fg_counts > 0)
+        else:
+            fg_slices = np.empty(0, dtype=np.int64)
+        # Count strictly constant/near-constant empty slices for non-HU padding note.
+        s_ptp = np.ptp(np.where(finite_sub, sub, 0.0), axis=(1, 2))
+        air_padded = int(np.count_nonzero(s_ptp <= 1e-6))
+
+    if reference_mask is not None:
+        m_arr = np.asarray(reference_mask.array, dtype=np.bool_)
+        pts = np.argwhere(m_arr)
+        if pts.size > 0:
+            cs, cr, cc = np.mean(pts, axis=0)
+            return {
+                "s": int(np.clip(round(float(cs)), 0, n_s - 1)),
+                "r": int(np.clip(round(float(cr)), 0, n_r - 1)),
+                "c": int(np.clip(round(float(cc)), 0, n_c - 1)),
+                "reason": "reference_mask_centroid",
+                "air_padded_slices": max(0, air_padded),
+            }
+
+    if fg_slices.size > 0:
+        med_s = int(fg_slices[fg_slices.size // 2])
+        sl_2d = np.asarray(arr[med_s], dtype=np.float64)
+        if unit == "HU":
+            sl_fg = np.isfinite(sl_2d) & (sl_2d > -900.0)
+        else:
+            sl_fin = sl_2d[np.isfinite(sl_2d)]
+            if sl_fin.size > 0:
+                s_lo = float(np.percentile(sl_fin, 5.0))
+                s_hi = float(np.max(sl_fin))
+                s_thr = s_lo + 0.05 * (s_hi - s_lo) if s_hi > s_lo else s_lo
+                sl_fg = np.isfinite(sl_2d) & (sl_2d > s_thr)
+            else:
+                sl_fg = np.zeros_like(sl_2d, dtype=np.bool_)
+        sl_pts = np.argwhere(sl_fg)
+        if sl_pts.size > 0:
+            cr = int(np.clip(round(float(np.mean(sl_pts[:, 0]))), 0, n_r - 1))
+            cc = int(np.clip(round(float(np.mean(sl_pts[:, 1]))), 0, n_c - 1))
+        else:
+            cr, cc = n_r // 2, n_c // 2
+        return {
+            "s": med_s,
+            "r": cr,
+            "c": cc,
+            "reason": "foreground_midpoint",
+            "air_padded_slices": max(0, air_padded),
+        }
+
+    return {
+        "s": n_s // 2,
+        "r": n_r // 2,
+        "c": n_c // 2,
+        "reason": "volume_center",
+        "air_padded_slices": max(0, air_padded),
+    }
 
 
 def _downsample_2d(arr: np.ndarray, *, max_dim: int = 256) -> tuple[np.ndarray, int, int]:
@@ -158,6 +414,12 @@ class StudioCaseBundle:
     modalities_present: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
     timepoint: str | None = None
     notes: str = ""
+    reference_masks: Mapping[str, SpatialImage] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    reference_mask_key: str | None = None
+    rtplan_summary: Mapping[str, Any] | None = None
+    split: str | None = None
 
     def __post_init__(self) -> None:
         """Validate identifiers, geometry shapes, and freeze immutable containers."""
@@ -174,6 +436,45 @@ class StudioCaseBundle:
                     f"StudioCaseBundle {label} shape {extra.geometry.shape} != image {ref_shape}."
                 )
 
+        ref_masks_map = dict(self.reference_masks)
+        for m_key, m_img in ref_masks_map.items():
+            if not m_key.strip():
+                raise ContractViolationError(
+                    "StudioCaseBundle reference_masks key must be a non-empty string."
+                )
+            if m_img.geometry.shape != ref_shape:
+                raise ContractViolationError(
+                    f"StudioCaseBundle reference_masks[{m_key!r}] shape "
+                    f"{m_img.geometry.shape} != image {ref_shape}."
+                )
+        resolved_ref_mask = self.reference_mask
+        resolved_ref_key = self.reference_mask_key
+        if resolved_ref_mask is not None and not ref_masks_map:
+            ref_masks_map["primary"] = resolved_ref_mask
+            resolved_ref_key = "primary"
+        elif resolved_ref_key is not None:
+            if resolved_ref_key not in ref_masks_map:
+                raise ContractViolationError(
+                    f"StudioCaseBundle reference_mask_key {resolved_ref_key!r} is not present "
+                    "in reference_masks."
+                )
+            if resolved_ref_mask is None:
+                resolved_ref_mask = ref_masks_map[resolved_ref_key]
+        elif ref_masks_map:
+            if resolved_ref_mask is None:
+                resolved_ref_key = sorted(ref_masks_map)[0]
+                resolved_ref_mask = ref_masks_map[resolved_ref_key]
+            else:
+                for m_key in sorted(ref_masks_map):
+                    if ref_masks_map[m_key] is resolved_ref_mask:
+                        resolved_ref_key = m_key
+                        break
+                if resolved_ref_key is None:
+                    for m_key in sorted(ref_masks_map):
+                        if np.array_equal(ref_masks_map[m_key].array, resolved_ref_mask.array):
+                            resolved_ref_key = m_key
+                            break
+
         ov_map = dict(self.overlays)
         for key, ov in ov_map.items():
             if not key.strip():
@@ -189,6 +490,9 @@ class StudioCaseBundle:
                 image=self.overlay_map,
             )
 
+        object.__setattr__(self, "reference_mask", resolved_ref_mask)
+        object.__setattr__(self, "reference_masks", MappingProxyType(ref_masks_map))
+        object.__setattr__(self, "reference_mask_key", resolved_ref_key)
         object.__setattr__(self, "overlays", MappingProxyType(ov_map))
         object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
         object.__setattr__(
@@ -196,6 +500,8 @@ class StudioCaseBundle:
             "modalities_present",
             MappingProxyType({str(k): bool(v) for k, v in self.modalities_present.items()}),
         )
+        if self.rtplan_summary is not None:
+            object.__setattr__(self, "rtplan_summary", MappingProxyType(dict(self.rtplan_summary)))
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize non-array case metadata and metrics for overview responses."""
@@ -206,16 +512,23 @@ class StudioCaseBundle:
             "coordinate_system": self.image.geometry.coordinate_system,
             "intensity_unit": self.image.intensity_unit,
             "subgroup": self.subgroup,
+            "split": self.split,
             "timepoint": self.timepoint,
             "notes": self.notes,
             "metrics": dict(self.metrics),
             "modalities_present": {k: bool(v) for k, v in sorted(self.modalities_present.items())},
             "has_reference_mask": self.reference_mask is not None,
+            "available_reference_masks": sorted(self.reference_masks),
+            "default_reference_mask_key": self.reference_mask_key,
             "has_prediction_mask": self.prediction_mask is not None,
             "has_error_map": self.error_map is not None,
             "has_overlay_map": bool(self.overlays) or self.overlay_map is not None,
             "overlay_label": self.overlay_label,
             "available_overlays": {k: ov.to_meta_dict() for k, ov in sorted(self.overlays.items())},
+            "rtplan_summary": dict(self.rtplan_summary)
+            if self.rtplan_summary is not None
+            else None,
+            "initial_crosshair": _compute_initial_crosshair(self.image, self.reference_mask),
         }
 
 
@@ -241,7 +554,12 @@ class StudioSession:
     dvh_curves: Mapping[str, DVHResult] = field(default_factory=lambda: MappingProxyType({}))
     dose_evaluation: DoseEvaluationResult | None = None
     classification: ClassificationMetrics | None = None
+    classification_curves: ClassificationCurves | None = None
+    classification_ci: ClassificationCI | None = None
     survival: SurvivalMetrics | None = None
+    kaplan_meier: KaplanMeierResult | None = None
+    competing_risks: CompetingRisksResult | None = None
+    decision_curve: DecisionCurveResult | None = None
     external_validation: ExternalValidationReport | None = None
     occlusion_result: AnalysisResult | None = None
     attribution_result: AnalysisResult | None = None
@@ -250,6 +568,11 @@ class StudioSession:
     representation_points: tuple[Mapping[str, Any], ...] = ()
     extraction_audit: ExtractionAuditResult | None = None
     case_manifests: tuple[CaseManifest, ...] = ()
+    is_synthetic_demo: bool = False
+    modality_ablation_meta: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    tabular_cohort: Mapping[str, Any] | None = None
+    stratified_km: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    survival_endpoints: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     _cached_sections: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
@@ -266,11 +589,25 @@ class StudioSession:
         return bounds
 
     def __post_init__(self) -> None:
-        """Freeze session mappings and verify non-empty case dictionary."""
+        """Freeze session mappings and verify non-empty cases or tabular cohort data."""
         if not self.title.strip():
             raise ContractViolationError("StudioSession.title must be non-empty.")
-        if not self.cases:
-            raise InputError("StudioSession must contain at least one StudioCaseBundle.")
+        normalized_tabular: Mapping[str, Any] | None = None
+        if self.tabular_cohort is not None:
+            if not isinstance(cast(Any, self.tabular_cohort), Mapping):
+                raise ContractViolationError(
+                    "StudioSession.tabular_cohort must be a mapping or None."
+                )
+            normalized_tabular = MappingProxyType(dict(self.tabular_cohort))
+        cached_tab = self._cached_sections.get("tabular_cohort")
+        has_tabular = bool(normalized_tabular) or (
+            isinstance(cached_tab, Mapping) and bool(cast(Mapping[str, Any], cached_tab))
+        )
+        if not self.cases and not has_tabular:
+            raise InputError(
+                "StudioSession must contain at least one StudioCaseBundle or a non-empty "
+                "tabular_cohort payload."
+            )
         object.__setattr__(self, "cases", MappingProxyType(dict(self.cases)))
         object.__setattr__(self, "dvh_curves", MappingProxyType(dict(self.dvh_curves)))
         object.__setattr__(
@@ -278,7 +615,31 @@ class StudioSession:
             "representation_points",
             tuple(dict(p) for p in self.representation_points),
         )
+        object.__setattr__(self, "is_synthetic_demo", bool(self.is_synthetic_demo))
+        object.__setattr__(
+            self,
+            "modality_ablation_meta",
+            MappingProxyType(dict(self.modality_ablation_meta)),
+        )
+        object.__setattr__(self, "tabular_cohort", normalized_tabular)
+        object.__setattr__(
+            self,
+            "stratified_km",
+            MappingProxyType(dict(self.stratified_km)),
+        )
+        object.__setattr__(
+            self,
+            "survival_endpoints",
+            MappingProxyType(dict(self.survival_endpoints)),
+        )
         object.__setattr__(self, "_cached_sections", MappingProxyType(dict(self._cached_sections)))
+
+    def tabular_payload(self) -> dict[str, Any] | None:
+        """Return serialized tabular or multi-omic cohort payload, if present."""
+        if self.tabular_cohort is not None:
+            return dict(self.tabular_cohort)
+        cached = self._cached_sections.get("tabular_cohort")
+        return dict(cast(Mapping[str, Any], cached)) if isinstance(cached, Mapping) else None
 
     def cohort_payload(self) -> dict[str, Any] | None:
         """Return serialized cohort evaluation payload, if present."""
@@ -324,6 +685,20 @@ class StudioSession:
         """Return serialized calibration, risk-coverage, DVH, dose, classification & survival."""
         cached = self._cached_sections.get("analytics")
         cached_map = dict(cast(dict[str, Any], cached)) if isinstance(cached, dict) else {}
+        raw_dvh_payload = (
+            {k: _serialize_dvh(v) for k, v in sorted(self.dvh_curves.items())}
+            if self.dvh_curves
+            else cached_map.get("dvh_curves", {})
+        )
+        dvh_payload: dict[str, Any] = (
+            cast(dict[str, Any], raw_dvh_payload) if isinstance(raw_dvh_payload, dict) else {}
+        )
+        dvh_ref_roi = _select_dvh_reference_roi(sorted(dvh_payload)) if dvh_payload else None
+        km_payload = (
+            self.kaplan_meier.to_dict()
+            if self.kaplan_meier is not None
+            else cached_map.get("kaplan_meier")
+        )
         return {
             "calibration": (
                 self.calibration.to_dict()
@@ -335,11 +710,8 @@ class StudioSession:
                 if self.risk_coverage is not None
                 else cached_map.get("risk_coverage")
             ),
-            "dvh_curves": (
-                {k: _serialize_dvh(v) for k, v in sorted(self.dvh_curves.items())}
-                if self.dvh_curves
-                else cached_map.get("dvh_curves", {})
-            ),
+            "dvh_curves": dvh_payload,
+            "dvh_reference_roi": dvh_ref_roi,
             "dose_evaluation": (
                 self.dose_evaluation.to_dict()
                 if self.dose_evaluation is not None
@@ -350,8 +722,40 @@ class StudioSession:
                 if self.classification is not None
                 else cached_map.get("classification")
             ),
+            "classification_curves": (
+                self.classification_curves.to_dict()
+                if self.classification_curves is not None
+                else cached_map.get("classification_curves")
+            ),
+            "classification_ci": (
+                self.classification_ci.to_dict()
+                if self.classification_ci is not None
+                else cached_map.get("classification_ci")
+            ),
             "survival": (
                 self.survival.to_dict() if self.survival is not None else cached_map.get("survival")
+            ),
+            "kaplan_meier": km_payload,
+            "kaplan_meier_at_risk_summary": _summarize_km_at_risk(km_payload),
+            "stratified_km": (
+                dict(self.stratified_km)
+                if self.stratified_km
+                else cached_map.get("stratified_km", {})
+            ),
+            "survival_endpoints": _enrich_survival_endpoints(
+                self.survival_endpoints
+                if self.survival_endpoints
+                else cached_map.get("survival_endpoints", {})
+            ),
+            "competing_risks": (
+                self.competing_risks.to_dict()
+                if self.competing_risks is not None
+                else cached_map.get("competing_risks")
+            ),
+            "decision_curve": (
+                self.decision_curve.to_dict()
+                if self.decision_curve is not None
+                else cached_map.get("decision_curve")
             ),
             "external_validation": (
                 self.external_validation.to_dict()
@@ -364,6 +768,11 @@ class StudioSession:
         """Return serialized attribution, occlusion, and multi-modal ablation payloads."""
         cached = self._cached_sections.get("interventions")
         cached_map = dict(cast(dict[str, Any], cached)) if isinstance(cached, dict) else {}
+        mod_meta = (
+            dict(self.modality_ablation_meta)
+            if self.modality_ablation_meta
+            else cached_map.get("modality_ablation_meta")
+        )
         return {
             "occlusion": (
                 self.occlusion_result.to_summary_dict()
@@ -380,6 +789,7 @@ class StudioSession:
                 if self.modality_ablation is not None
                 else cached_map.get("modality_ablation")
             ),
+            "modality_ablation_meta": mod_meta,
         }
 
     def discovery_payload(self) -> dict[str, Any]:
@@ -446,6 +856,7 @@ class StudioSession:
             "interventions": self.interventions_payload(),
             "discovery": self.discovery_payload(),
             "extraction_audit": self.nlp_payload(),
+            "tabular_cohort": self.tabular_payload(),
             "run_manifests": self.manifests_payload(),
             "case_manifests": self.case_manifests_payload(),
         }
@@ -455,9 +866,17 @@ class StudioSession:
         analytics = self.analytics_payload()
         interventions = self.interventions_payload()
         discovery = self.discovery_payload()
+        tabular = self.tabular_payload()
+        raw_tab_n: Any = tabular.get("n_samples", 0) if isinstance(tabular, Mapping) else 0
+        n_tabular_samples = (
+            int(raw_tab_n) if isinstance(raw_tab_n, int) and not isinstance(raw_tab_n, bool) else 0
+        )
         return {
             "title": self.title,
+            "is_synthetic_demo": bool(self.is_synthetic_demo),
             "n_cases": len(self.cases),
+            "has_tabular": tabular is not None,
+            "n_tabular_samples": n_tabular_samples,
             "cases": [self.cases[cid].to_summary_dict() for cid in sorted(self.cases)],
             "model_spec": self.model_spec_payload(),
             "has_cohort": self.cohort_payload() is not None,
@@ -465,7 +884,10 @@ class StudioSession:
             "has_channels": any(v is not None for v in self.channels_payload().values()),
             "has_comparison": self.comparison_payload() is not None,
             "has_analytics": any(bool(v) for v in analytics.values()),
-            "has_interventions": any(v is not None for v in interventions.values()),
+            "has_interventions": any(
+                interventions.get(k) is not None
+                for k in ("occlusion", "attribution", "modality_ablation")
+            ),
             "has_discovery": (
                 discovery.get("failure_discovery") is not None
                 or bool(discovery.get("representation_points"))
@@ -483,11 +905,13 @@ class StudioSession:
         plane: PlaneName = "axial",
         index: int | None = None,
         overlay_key: str | None = None,
+        mask_key: str | None = None,
     ) -> dict[str, Any]:
         """Extract one 2D orthogonal slice with aligned contours, error map, and overlay."""
         if case_id not in self.cases:
             raise InputError(f"Unknown case_id {case_id!r}.")
         bundle = self.cases[case_id]
+        selected_mask_key, selected_mask = _resolve_reference_mask(bundle, case_id, mask_key)
         axis_map = {"axial": 0, "coronal": 1, "sagittal": 2}
         if plane not in axis_map:
             raise InputError(f"Unsupported plane {plane!r}; choose axial, coronal, or sagittal.")
@@ -586,7 +1010,8 @@ class StudioSession:
             "volume_min": v_min,
             "volume_max": v_max,
             "image": img_rounded,
-            "reference_mask": _opt_2d(bundle.reference_mask, integer=True),
+            "reference_mask": _opt_2d(selected_mask, integer=True),
+            "reference_mask_key": selected_mask_key,
             "prediction_mask": _opt_2d(bundle.prediction_mask, integer=True),
             "error_map": _opt_2d(bundle.error_map, integer=True),
             "overlay_key": selected_key,
@@ -597,11 +1022,20 @@ class StudioSession:
             "overlay_max": ov_max,
         }
 
-    def voxel_payload(self, case_id: str, *, s: int, r: int, c: int) -> dict[str, Any]:
+    def voxel_payload(
+        self,
+        case_id: str,
+        *,
+        s: int,
+        r: int,
+        c: int,
+        mask_key: str | None = None,
+    ) -> dict[str, Any]:
         """Return exact physical LPS coordinates, CT value, masks, and overlays at ``(s, r, c)``."""
         if case_id not in self.cases:
             raise InputError(f"Unknown case_id {case_id!r}.")
         bundle = self.cases[case_id]
+        selected_mask_key, selected_mask = _resolve_reference_mask(bundle, case_id, mask_key)
         shape = bundle.image.geometry.shape
         if not (0 <= s < shape[0] and 0 <= r < shape[1] and 0 <= c < shape[2]):
             raise InputError(f"Voxel index ({s}, {r}, {c}) out of bounds for shape {shape}.")
@@ -621,10 +1055,9 @@ class StudioSession:
             "coordinate_system": bundle.image.geometry.coordinate_system,
             "intensity": float(bundle.image.array[s, r, c]),
             "intensity_unit": bundle.image.intensity_unit,
+            "reference_mask_key": selected_mask_key,
             "in_reference_mask": (
-                bool(bundle.reference_mask.array[s, r, c])
-                if bundle.reference_mask is not None
-                else None
+                bool(selected_mask.array[s, r, c]) if selected_mask is not None else None
             ),
             "in_prediction_mask": (
                 bool(bundle.prediction_mask.array[s, r, c])
@@ -641,8 +1074,9 @@ class StudioSession:
         """Persist session metadata and compressed numeric case arrays cleanly to disk."""
         out_dir = Path(directory)
         out_dir.mkdir(parents=True, exist_ok=True)
-        arrays_dir = out_dir / "cases"
-        arrays_dir.mkdir(exist_ok=True)
+        if self.cases:
+            arrays_dir = out_dir / "cases"
+            arrays_dir.mkdir(exist_ok=True)
 
         case_entries: list[dict[str, Any]] = []
         for cid in sorted(self.cases):
@@ -663,6 +1097,18 @@ class StudioSession:
                 npz_kwargs[f"overlay__{ov_key}"] = np.asarray(ov.image.array, dtype=np.float32)
                 ov_meta_entries[ov_key] = ov.to_meta_dict()
 
+            ref_masks_meta: list[dict[str, str]] = []
+            for m_idx, (mask_name, mask_img) in enumerate(sorted(b.reference_masks.items())):
+                mask_arr_key = f"ref_mask__{m_idx}"
+                npz_kwargs[mask_arr_key] = np.asarray(mask_img.array, dtype=np.uint8)
+                ref_masks_meta.append(
+                    {
+                        "name": mask_name,
+                        "array_key": mask_arr_key,
+                        "intensity_unit": mask_img.intensity_unit,
+                    }
+                )
+
             np.savez_compressed(out_dir / arr_file, **npz_kwargs)
             case_entries.append(
                 {
@@ -672,6 +1118,7 @@ class StudioSession:
                     if b.overlay_map
                     else "attribution",
                     "overlays_meta": ov_meta_entries,
+                    "reference_masks_meta": ref_masks_meta,
                     "array_file": arr_file,
                 }
             )
@@ -691,8 +1138,15 @@ class StudioSession:
             "interventions": self.interventions_payload(),
             "discovery": self.discovery_payload(),
             "extraction_audit": self.nlp_payload(),
+            "tabular_cohort": self.tabular_payload(),
             "manifests": self.manifests_payload(),
             "case_manifests": self.case_manifests_payload(),
+            "is_synthetic_demo": bool(self.is_synthetic_demo),
+            "modality_ablation_meta": (
+                dict(self.modality_ablation_meta)
+                if self.modality_ablation_meta
+                else self.interventions_payload().get("modality_ablation_meta")
+            ),
         }
         session_path = out_dir / "session.json"
         write_json_atomic(
@@ -723,7 +1177,8 @@ class StudioSession:
                 affine=np.asarray(item["affine"], dtype=np.float64),
                 coordinate_system=item["coordinate_system"],
             )
-            with np.load(base_dir / item["array_file"]) as npz:
+            array_path = _resolve_session_array_path(base_dir, item.get("array_file"))
+            with np.load(array_path, allow_pickle=False) as npz:
                 img = SpatialImage(
                     array=np.asarray(npz["image"], dtype=np.float32),
                     geometry=geom,
@@ -782,10 +1237,65 @@ class StudioSession:
                             notes=str(meta.get("notes", "")),
                         )
 
+                ref_masks_loaded: dict[str, SpatialImage] = {}
+                raw_rm_meta = item.get("reference_masks_meta")
+                if raw_rm_meta is not None:
+                    if not isinstance(raw_rm_meta, list):
+                        raise ContractViolationError(
+                            "Studio session 'reference_masks_meta' must be a list."
+                        )
+                    for rm_entry in cast(list[Any], raw_rm_meta):
+                        if not isinstance(rm_entry, dict):
+                            raise ContractViolationError(
+                                "Each 'reference_masks_meta' entry must be a JSON object."
+                            )
+                        rm_dict = cast(dict[str, Any], rm_entry)
+                        rm_name = rm_dict.get("name")
+                        rm_arr_key = rm_dict.get("array_key")
+                        if not isinstance(rm_name, str) or not rm_name.strip():
+                            raise ContractViolationError(
+                                "Each 'reference_masks_meta' entry must have a non-empty 'name'."
+                            )
+                        if (
+                            not isinstance(rm_arr_key, str)
+                            or _REF_MASK_KEY_RE.match(rm_arr_key) is None
+                        ):
+                            raise ContractViolationError(
+                                "Invalid 'reference_masks_meta' array_key "
+                                f"{rm_arr_key!r}; expected 'ref_mask__<index>'."
+                            )
+                        if rm_name in ref_masks_loaded:
+                            raise ContractViolationError(
+                                f"Duplicate reference mask name {rm_name!r} in session."
+                            )
+                        if rm_arr_key in npz:
+                            ref_masks_loaded[rm_name] = SpatialImage(
+                                array=np.asarray(npz[rm_arr_key], dtype=np.bool_),
+                                geometry=geom,
+                                intensity_unit=str(rm_dict.get("intensity_unit", "mask")),
+                            )
+
+            raw_default_mask_key = item.get("default_reference_mask_key")
+            default_mask_key = (
+                raw_default_mask_key
+                if isinstance(raw_default_mask_key, str)
+                and raw_default_mask_key in ref_masks_loaded
+                else None
+            )
+            raw_rtplan = item.get("rtplan_summary")
+            rtplan_loaded = (
+                dict(cast(Mapping[str, Any], raw_rtplan))
+                if isinstance(raw_rtplan, Mapping)
+                else None
+            )
+            raw_split = item.get("split")
+            split_loaded = str(raw_split) if isinstance(raw_split, str) and raw_split else None
             cases[item["case_id"]] = StudioCaseBundle(
                 case_id=item["case_id"],
                 image=img,
                 reference_mask=ref_m,
+                reference_masks=ref_masks_loaded,
+                reference_mask_key=default_mask_key,
                 prediction_mask=pred_m,
                 error_map=err_m,
                 overlay_map=ov_m,
@@ -796,6 +1306,8 @@ class StudioSession:
                 modalities_present=item.get("modalities_present", {}),
                 timepoint=item.get("timepoint"),
                 notes=item.get("notes", ""),
+                rtplan_summary=rtplan_loaded,
+                split=split_loaded,
             )
 
         cached = {
@@ -816,7 +1328,44 @@ class StudioSession:
             )
             if raw.get(k) is not None
         }
-        return cls(title=raw["title"], cases=cases, _cached_sections=cached)
+        raw_is_demo = raw.get("is_synthetic_demo", False)
+        if not isinstance(raw_is_demo, bool):
+            raise ContractViolationError(
+                "Studio session 'is_synthetic_demo' must be a boolean when present."
+            )
+        is_synthetic_demo = raw_is_demo
+        raw_mod_meta = raw.get("modality_ablation_meta")
+        if raw_mod_meta is None:
+            interventions_raw = raw.get("interventions")
+            if isinstance(interventions_raw, Mapping):
+                raw_mod_meta = cast(Mapping[str, Any], interventions_raw).get(
+                    "modality_ablation_meta"
+                )
+        if raw_mod_meta is None:
+            mod_meta: dict[str, Any] = {}
+        elif isinstance(raw_mod_meta, Mapping):
+            mod_meta = dict(cast(Mapping[str, Any], raw_mod_meta))
+        else:
+            raise ContractViolationError(
+                "Studio session 'modality_ablation_meta' must be a JSON object or null."
+            )
+        raw_tabular = raw.get("tabular_cohort")
+        if raw_tabular is None:
+            tabular_loaded: dict[str, Any] | None = None
+        elif isinstance(raw_tabular, Mapping):
+            tabular_loaded = dict(cast(Mapping[str, Any], raw_tabular))
+        else:
+            raise ContractViolationError(
+                "Studio session 'tabular_cohort' must be a JSON object or null."
+            )
+        return cls(
+            title=raw["title"],
+            cases=cases,
+            is_synthetic_demo=is_synthetic_demo,
+            modality_ablation_meta=mod_meta,
+            tabular_cohort=tabular_loaded,
+            _cached_sections=cached,
+        )
 
 
 def build_demo_session() -> StudioSession:
@@ -893,10 +1442,14 @@ def build_demo_session() -> StudioSession:
         seg = evaluate_segmentation(pred_img, ref_img, structure_name="target")
 
         ref_dose_arr = (60.0 * np.exp(-dist2_gt / 36.0)).astype(np.float32)
+        dose_shift_x = 0.85 if cid == "DEMO_01" else 0.5 * shift_x
+        dose_amp_drop = 2.6 if cid == "DEMO_01" else 1.5 * abs(shift_x)
+        dose_sigma2 = 38.5 if cid == "DEMO_01" else 36.0
         pred_dose_arr = (
-            (60.0 - 1.5 * abs(shift_x))
+            (60.0 - dose_amp_drop)
             * np.exp(
-                -((zz - 10.0) ** 2 + (yy - 28.0) ** 2 + (xx - (20.0 + 0.5 * shift_x)) ** 2) / 36.0
+                -((zz - 10.0) ** 2 + (yy - 28.0) ** 2 + (xx - (20.0 + dose_shift_x)) ** 2)
+                / dose_sigma2
             )
         ).astype(np.float32)
         dose_img = SpatialImage(array=pred_dose_arr, geometry=geom, intensity_unit="Gy")
@@ -1007,8 +1560,9 @@ def build_demo_session() -> StudioSession:
     )
 
     # Analytical calibration, risk-coverage, DVH, dose evaluation, classification & survival
-    cal_probs = np.array([0.05, 0.12, 0.28, 0.42, 0.58, 0.72, 0.85, 0.93, 0.18, 0.79, 0.35, 0.90])
-    cal_labels = np.array([0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1], dtype=np.int64)
+    # Intentionally imperfect synthetic probabilities & risk scores (deterministic across runs).
+    cal_probs = np.array([0.08, 0.16, 0.31, 0.44, 0.57, 0.71, 0.84, 0.91, 0.62, 0.76, 0.38, 0.88])
+    cal_labels = np.array([0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
     calibration = calibration_metrics(cal_probs, cal_labels, n_bins=5)
     unc_vals = 1.0 - np.abs(cal_probs - 0.5) * 2.0
     err_vals = ((cal_probs >= 0.5) != (cal_labels == 1)).astype(np.float64)
@@ -1029,9 +1583,14 @@ def build_demo_session() -> StudioSession:
     cls_metrics = evaluate_classification(
         cal_labels, cal_probs, threshold=0.5, probabilities_calibrated=True
     )
+    cls_curves = compute_classification_curves(cal_labels, cal_probs, threshold=0.5)
+    cls_ci = bootstrap_classification_ci(
+        cal_labels, cal_probs, n_bootstrap=500, ci_level=0.95, seed=42
+    )
+    dca = decision_curve_analysis(cal_labels, cal_probs)
     surv_times = np.array([6.0, 9.5, 12.0, 15.0, 18.0, 21.0, 24.0, 28.0, 30.0, 34.0])
     surv_events = np.array([True, True, False, True, False, True, False, True, False, False])
-    surv_risks = np.array([0.92, 0.85, 0.70, 0.62, 0.55, 0.42, 0.35, 0.25, 0.18, 0.10])
+    surv_risks = np.array([0.88, 0.64, 0.71, 0.79, 0.52, 0.43, 0.36, 0.50, 0.22, 0.14])
     surv_metrics = evaluate_survival(
         surv_times,
         surv_events,
@@ -1040,6 +1599,16 @@ def build_demo_session() -> StudioSession:
             12.0: 1.0 - surv_risks * 0.45,
             24.0: 1.0 - surv_risks * 0.75,
         },
+    )
+    km_res = compute_kaplan_meier(surv_times, surv_events, time_unit="months", ci_level=0.95)
+    # event_types: 0=censored, 1=target progression/failure, 2=competing non-target mortality
+    cr_event_types = np.array([1, 2, 0, 1, 0, 2, 0, 1, 0, 0], dtype=np.int64)
+    competing_res = evaluate_competing_risks(
+        surv_times,
+        cr_event_types,
+        target_event=1,
+        risk_scores=surv_risks,
+        horizons=[12.0, 24.0],
     )
 
     # Multi-modal case & controlled modality ablation
@@ -1075,6 +1644,20 @@ def build_demo_session() -> StudioSession:
         return score
 
     mod_ablation = run_modality_ablation(mm_case, _mm_risk, target_name="recurrence_risk_prob")
+    mod_ablation_meta: dict[str, Any] = {
+        "scope": "single_case",
+        "case_id": "DEMO_01",
+        "target_name": "recurrence_risk_prob",
+        "target_unit": "probability (unitless, [0, 1])",
+        "baseline_score": float(mod_ablation.baseline_score),
+        "source": "synthetic_demo_heuristic",
+        "is_heuristic": True,
+        "is_synthetic_demo": True,
+        "note": (
+            "Single-case additive heuristic formula evaluated on synthetic DEMO_01; "
+            "not a trained cohort model."
+        ),
+    }
 
     # Reference-fit PCA + failure discovery
     emb_arr = np.asarray(embeddings_rows, dtype=np.float64)
@@ -1126,11 +1709,13 @@ def build_demo_session() -> StudioSession:
                         field_name="t_stage",
                         value="pT2",
                         evidence=(
-                            EvidenceSpan(doc_id="DOC_01", start=50, end=53, quoted_text="pT2"),
+                            EvidenceSpan(doc_id="DOC_01", start=53, end=56, quoted_text="pT2"),
                         ),
                         confidence=0.95,
                         rationale_unverified="Explicit pathology line states pT2.",
                     ),
+                    # Intentionally drifted offset (33:48 vs exact 36:51) to demonstrate
+                    # citation-span offset mismatch auditing alongside 100% claim accuracy.
                     ExtractedClaim(
                         field_name="margin_status",
                         value="negative",
@@ -1342,7 +1927,12 @@ def build_demo_session() -> StudioSession:
         dvh_curves={"PTV": dvh_ptv, "OAR_SpinalCord": dvh_oar},
         dose_evaluation=dose_eval,
         classification=cls_metrics,
+        classification_curves=cls_curves,
+        classification_ci=cls_ci,
         survival=surv_metrics,
+        kaplan_meier=km_res,
+        competing_risks=competing_res,
+        decision_curve=dca,
         external_validation=ext_val,
         occlusion_result=occ_result,
         attribution_result=attr_result,
@@ -1350,4 +1940,6 @@ def build_demo_session() -> StudioSession:
         failure_discovery=fail_disc,
         representation_points=tuple(rep_points),
         extraction_audit=nlp_audit,
+        is_synthetic_demo=True,
+        modality_ablation_meta=mod_ablation_meta,
     )

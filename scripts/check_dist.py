@@ -13,6 +13,8 @@ def _check_wheel(wheel_path: Path) -> None:
         names = zf.namelist()
     if "pynumbra/py.typed" not in names:
         raise AssertionError(f"Wheel missing pynumbra/py.typed: {wheel_path.name}")
+    if "pynumbra/studio/_static/index.html" not in names:
+        raise AssertionError(f"Wheel missing pynumbra/studio/_static/index.html: {wheel_path.name}")
     if not any(n.endswith(".dist-info/licenses/LICENSE") for n in names):
         raise AssertionError(f"Wheel missing .dist-info/licenses/LICENSE: {wheel_path.name}")
     ep_files = [n for n in names if n.endswith(".dist-info/entry_points.txt")]

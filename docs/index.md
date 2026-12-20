@@ -13,7 +13,7 @@
 
 ## Overview
 
-PyNumbra provides framework-independent spatial data contracts, validated DICOM CT and DICOM-RT ingestion, spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped dataset splitting, capability-negotiated model adapters, 3D segmentation & cohort evaluation, target-specific attribution & controlled interventions, uncertainty/calibration diagnostics, and reproducible provenance manifests — with a roadmap extending to genomics/multi-omics, multi-axis fusion, and the optional **PyNumbra Studio** model explorer.
+PyNumbra provides framework-independent spatial data contracts, validated multi-modality DICOM ingestion (`CT`/`MR`/`PET`/`CBCT`/`SEG`/DICOM-RT), spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped dataset splitting, capability-negotiated model adapters (`PyTorch`, `MONAI`, `scikit-learn`), 3D segmentation, dose/Gamma QA, radiobiology (BED/EQD2, TG-263, IBSI-aligned radiomics), multi-omic tabular/cBioPortal contracts, classification/survival/competing-risks/DCA analytics, clinical NLP provenance auditing, target-specific attribution & controlled interventions, uncertainty/calibration diagnostics, reproducible provenance manifests, and the zero-dependency localhost **PyNumbra Studio** research workbench.
 
 ```{toctree}
 :maxdepth: 2
@@ -57,6 +57,7 @@ methods/multiomics-classification-and-survival
 methods/dose-prediction-and-longitudinal-qc
 methods/clinical-nlp-representation-and-failure-discovery
 methods/executed-graph-channel-ablation-and-studio
+methods/radiobiology-multimodality-and-clinical-qa
 ```
 
 ```{toctree}
