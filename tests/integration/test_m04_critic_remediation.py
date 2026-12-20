@@ -12,6 +12,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,10 @@ def _get_json(url: str) -> tuple[int, dict[str, Any]]:
         with urllib.request.urlopen(url, timeout=15) as resp:
             return int(resp.status), json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        return int(exc.code), json.loads(exc.read().decode("utf-8"))
+        try:
+            return int(exc.code), json.loads(exc.read().decode("utf-8"))
+        finally:
+            exc.close()
 
 
 def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -46,7 +50,10 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return int(resp.status), json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        return int(exc.code), json.loads(exc.read().decode("utf-8"))
+        try:
+            return int(exc.code), json.loads(exc.read().decode("utf-8"))
+        finally:
+            exc.close()
 
 
 def _make_single_modality_session(
@@ -249,7 +256,11 @@ def test_uc023_rt_demo_empirical_ece_exceeds_miscalibration_threshold() -> None:
 
 
 def test_m04_studio_html_remediation_contracts() -> None:
-    html = Path("src/pynumbra/studio/_static/index.html").read_text(encoding="utf-8")
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
 
     # UC-023 / UI-014: never render an unqualified green CALIBRATED pill
     assert ">CALIBRATED<" not in html
@@ -358,7 +369,11 @@ def test_ca001_ca002_ca003_studio_js_behavior_via_node() -> None:
     if shutil.which("node") is None:
         pytest.skip("node runtime not available")
 
-    html = Path("src/pynumbra/studio/_static/index.html").read_text(encoding="utf-8")
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
 
     def _extract(pattern: str, name: str) -> str:
         m = re.search(pattern, html, re.S)
@@ -555,7 +570,13 @@ assert.ok(
         tf.write(harness)
         js_path = Path(tf.name)
     try:
-        proc = subprocess.run(["node", str(js_path)], capture_output=True, text=True, timeout=15)
+        proc = subprocess.run(
+            ["node", str(js_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
         assert proc.returncode == 0, f"node failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"
         assert "CA-001/002/003 JS regression tests OK" in proc.stdout
     finally:

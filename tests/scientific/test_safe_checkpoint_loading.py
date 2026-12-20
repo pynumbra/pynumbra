@@ -24,17 +24,17 @@ pytestmark = pytest.mark.skipif(
 
 
 def _make_tiny_3d_seg_net() -> Any:
-    import torch
-    import torch.nn as nn
+    pytest.importorskip("torch")
+    nn = pytest.importorskip("torch.nn")
 
-    class _TinySphereSeg3D(nn.Module):
+    class _TinySphereSeg3D(nn.Module):  # type: ignore[misc]
         def __init__(self) -> None:
             super().__init__()
             self.conv1 = nn.Conv3d(1, 4, kernel_size=3, padding=1)
             self.act = nn.ReLU()
             self.head = nn.Conv3d(4, 1, kernel_size=1)
 
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
+        def forward(self, x: Any) -> Any:
             return self.head(self.act(self.conv1(x)))
 
     return _TinySphereSeg3D()
@@ -68,8 +68,8 @@ def test_load_torch_state_dict_exported_and_no_unsafe_flag() -> None:
 
 def test_trained_3d_module_safe_checkpoint_roundtrip(tmp_path: Path) -> None:
     """A trained tiny 3D module saves/reloads via weights_only=True with exact SHA-256."""
-    import torch
-    import torch.nn.functional as f
+    torch = pytest.importorskip("torch")
+    f = pytest.importorskip("torch.nn.functional")
 
     torch.manual_seed(42)
     model = _make_tiny_3d_seg_net()
@@ -142,7 +142,7 @@ def test_trained_3d_module_safe_checkpoint_roundtrip(tmp_path: Path) -> None:
 
 def test_malicious_reduce_pickle_rejected_without_execution(tmp_path: Path) -> None:
     """Untrusted pickle payloads using __reduce__ fail loudly and NEVER execute code."""
-    import torch
+    torch = pytest.importorskip("torch")
 
     marker = tmp_path / "pwned_marker.txt"
 
@@ -178,7 +178,7 @@ def test_malicious_reduce_pickle_rejected_without_execution(tmp_path: Path) -> N
 
 def test_invalid_checkpoint_payloads_and_paths_fail_loudly(tmp_path: Path) -> None:
     """Missing files, non-modules, corrupt bytes, non-tensor dicts, and mismatches fail loudly."""
-    import torch
+    torch = pytest.importorskip("torch")
 
     model = _make_tiny_3d_seg_net()
 

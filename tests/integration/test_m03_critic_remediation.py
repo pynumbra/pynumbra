@@ -9,6 +9,7 @@ import re
 import threading
 import urllib.error
 import urllib.request
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,10 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return int(resp.status), json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        return int(exc.code), json.loads(exc.read().decode("utf-8"))
+        try:
+            return int(exc.code), json.loads(exc.read().decode("utf-8"))
+        finally:
+            exc.close()
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +459,10 @@ def test_byo_checkpoint_recipe_matches_and_executes(
     torch = pytest.importorskip("torch")
     nn = pytest.importorskip("torch.nn")
 
-    readme_text = Path("README.md").read_text(encoding="utf-8")
+    readme_path = Path(__file__).resolve().parents[2] / "README.md"
+    if not readme_path.is_file():
+        pytest.skip("README.md not present next to tests directory.")
+    readme_text = readme_path.read_text(encoding="utf-8")
     m_readme = re.search(
         r"### Attach Your Own Checkpoint in Studio.*?```python\n(.*?)\n```",
         readme_text,
@@ -464,7 +471,11 @@ def test_byo_checkpoint_recipe_matches_and_executes(
     assert m_readme is not None
     readme_recipe = m_readme.group(1).strip()
 
-    html = Path("src/pynumbra/studio/_static/index.html").read_text(encoding="utf-8")
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
     m_html = re.search(r'<pre id="byo-recipe-code"[^>]*>(.*?)</pre>', html, re.S)
     assert m_html is not None
     html_recipe = m_html.group(1).strip()
@@ -746,7 +757,11 @@ def test_compare_adapters_output_bucket_order_matches_analysis() -> None:
 
 
 def test_studio_html_wcag_aa_contrast_and_accessibility_contracts() -> None:
-    html = Path("src/pynumbra/studio/_static/index.html").read_text(encoding="utf-8")
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
 
     # WCAG 2.1 AA >= 4.5:1 on semantic tokens in both dark & light themes
     def hex_to_rgb(h: str) -> tuple[int, int, int]:

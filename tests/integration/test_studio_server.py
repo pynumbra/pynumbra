@@ -1438,9 +1438,9 @@ def test_studio_foreground_extraction_and_adapter_registration_validation() -> N
 )
 def test_studio_external_adapters_pytorch_monai_and_live_evaluation(tmp_path: Path) -> None:
     """End-to-end safe PyTorch & MONAI registration, output_name='output', and live evaluation."""
-    import torch
-    import torch.nn as nn
-    import torch.nn.functional as f
+    torch = pytest.importorskip("torch")
+    nn = pytest.importorskip("torch.nn")
+    f = pytest.importorskip("torch.nn.functional")
 
     from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
     from pynumbra.artifacts.hashing import sha256_file
@@ -1448,14 +1448,14 @@ def test_studio_external_adapters_pytorch_monai_and_live_evaluation(tmp_path: Pa
     from pynumbra.models import ModelTask, PyTorchModelAdapter
     from pynumbra.studio.workspace import _UNEVALUATED_ERROR_CODE, _extract_model_crop
 
-    class _TinySeg3D(nn.Module):
+    class _TinySeg3D(nn.Module):  # type: ignore[misc]
         def __init__(self) -> None:
             super().__init__()
             self.stem = nn.Conv3d(1, 4, kernel_size=3, padding=1)
             self.relu = nn.ReLU()
             self.head = nn.Conv3d(4, 1, kernel_size=1)
 
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
+        def forward(self, x: Any) -> Any:
             return self.head(self.relu(self.stem(x)))
 
     def _sphere_case(
@@ -1836,8 +1836,8 @@ def test_studio_external_adapters_pytorch_monai_and_live_evaluation(tmp_path: Pa
 )
 def test_studio_4d_channel_less_ablation_rejected_and_patient_clustering_preserved() -> None:
     """CA-001: 4D (1,S,R,C) ablation fails loudly; CA-002: patient_id clustering persists."""
-    import torch
-    import torch.nn as nn
+    torch = pytest.importorskip("torch")
+    nn = pytest.importorskip("torch.nn")
 
     from pynumbra import CaseRef, SpatialGeometry, SpatialImage, StudioCaseBundle
     from pynumbra.errors import UnsupportedInputError
@@ -1846,7 +1846,7 @@ def test_studio_4d_channel_less_ablation_rejected_and_patient_clustering_preserv
     from pynumbra.studio.workspace import _extract_foreground_volume
 
     # --- CA-001: 4D (1, S, R, C) module where slice 0 differs sharply from slices 1..S-1 ---
-    class _Squeeze4DSeg(nn.Module):
+    class _Squeeze4DSeg(nn.Module):  # type: ignore[misc]
         def __init__(self) -> None:
             super().__init__()
             self.conv = nn.Conv3d(1, 1, kernel_size=1)
@@ -1855,7 +1855,7 @@ def test_studio_4d_channel_less_ablation_rejected_and_patient_clustering_preserv
                 if self.conv.bias is not None:
                     self.conv.bias.zero_()
 
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
+        def forward(self, x: Any) -> Any:
             return self.conv(x).squeeze(1)
 
     geom = SpatialGeometry(shape=(4, 6, 6), affine=np.eye(4), coordinate_system="LPS")
@@ -2469,8 +2469,7 @@ def test_studio_append_onto_reloaded_session_and_colon_roi_names(tmp_path: Path)
 
 def test_brain_fusion_rejects_non_four_channel_and_zero_branch_skips_t1c_enc() -> None:
     """_BrainFusionSegClsNet rejects !=4 channels and avoids t1c_enc when all branches are off."""
-    pytest.importorskip("torch")
-    import torch
+    torch = pytest.importorskip("torch")
 
     from pynumbra.errors import ContractViolationError
     from pynumbra.studio.workspace import _make_torch_brain_fusion_adapter
@@ -3050,7 +3049,11 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
             + "]));"
         )
         proc = subprocess.run(
-            ["node", "-e", node_probe], capture_output=True, text=True, check=True
+            ["node", "-e", node_probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
         )
         labels = json.loads(proc.stdout)
         assert labels == [
@@ -3151,18 +3154,103 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
     from pynumbra.cli.main import _load_tabular_for_studio, main
     from pynumbra.errors import CapabilityError
 
-    hnsc_path = Path("data/public_validation/cbioportal_hnsc_tcga/hnsc_tcga_sample.json")
-    assert hnsc_path.is_file(), "Expected public hnsc_tcga_sample.json fixture in repo."
+    patient_ids = [f"TCGA-XX-{i:04d}" for i in range(1, 13)]
+    raw_unique_keys = [f"hnsc_tcga:{pid}" for pid in patient_ids]
+    sequenced_ids = patient_ids[:8]
+    clinical_rows: list[dict[str, Any]] = []
+    stages = ("Stage II", "Stage III", "Stage IV")
+    for idx, pid in enumerate(patient_ids):
+        ukey = raw_unique_keys[idx]
+        clinical_rows.append(
+            {
+                "patientId": pid,
+                "uniquePatientKey": ukey,
+                "clinicalAttributeId": "OS_MONTHS",
+                "value": str(4.0 + idx * 3.0),
+            }
+        )
+        clinical_rows.append(
+            {
+                "patientId": pid,
+                "uniquePatientKey": ukey,
+                "clinicalAttributeId": "OS_STATUS",
+                "value": "1:DECEASED" if idx < 6 else "0:LIVING",
+            }
+        )
+        if idx < 10:
+            clinical_rows.append(
+                {
+                    "patientId": pid,
+                    "uniquePatientKey": ukey,
+                    "clinicalAttributeId": "DFS_MONTHS",
+                    "value": str(3.0 + idx * 2.5),
+                }
+            )
+            clinical_rows.append(
+                {
+                    "patientId": pid,
+                    "uniquePatientKey": ukey,
+                    "clinicalAttributeId": "DFS_STATUS",
+                    "value": "1:Recurred/Progressed" if idx < 4 else "0:DiseaseFree",
+                }
+            )
+        clinical_rows.append(
+            {
+                "patientId": pid,
+                "uniquePatientKey": ukey,
+                "clinicalAttributeId": "CLINICAL_STAGE",
+                "value": stages[idx % len(stages)],
+            }
+        )
+        clinical_rows.append(
+            {
+                "patientId": pid,
+                "uniquePatientKey": ukey,
+                "clinicalAttributeId": "SEX",
+                "value": "Male" if idx % 2 == 0 else "Female",
+            }
+        )
+        if idx < 6:
+            clinical_rows.append(
+                {
+                    "patientId": pid,
+                    "uniquePatientKey": ukey,
+                    "clinicalAttributeId": "HPV_STATUS_P16",
+                    "value": "Positive" if idx % 2 == 0 else "Negative",
+                }
+            )
+        if idx < 8:
+            clinical_rows.append(
+                {
+                    "patientId": pid,
+                    "uniquePatientKey": ukey,
+                    "clinicalAttributeId": "SMOKING_PACK_YEARS",
+                    "value": str(10.0 + idx * 5.0),
+                }
+            )
 
-    raw_hnsc = json.loads(hnsc_path.read_text(encoding="utf-8"))
-    raw_unique_keys = sorted(
-        {
-            str(r["uniquePatientKey"])
-            for r in raw_hnsc.get("clinical", [])
-            if r.get("uniquePatientKey")
-        }
+    mutations_rows: list[dict[str, Any]] = [
+        {"patientId": pid, "gene": {"hugoGeneSymbol": "TP53"}} for pid in sequenced_ids[:4]
+    ] + [{"patientId": pid, "gene": {"hugoGeneSymbol": "PIK3CA"}} for pid in sequenced_ids[:2]]
+    mrna_rows: list[dict[str, Any]] = [
+        {"patientId": pid, "hugoGeneSymbol": "EGFR", "value": float(idx) * 0.5 - 1.0}
+        for idx, pid in enumerate(sequenced_ids)
+    ]
+
+    hnsc_path = tmp_path / "hnsc_tcga_synth.json"
+    hnsc_path.write_text(
+        json.dumps(
+            {
+                "study_id": "hnsc_tcga",
+                "patient_ids": patient_ids,
+                "sample_by_patient": {pid: f"{pid}-01" for pid in sequenced_ids},
+                "clinical": clinical_rows,
+                "mutations": mutations_rows,
+                "mrna_zscores": mrna_rows,
+            }
+        ),
+        encoding="utf-8",
     )
-    assert raw_unique_keys, "Expected raw uniquePatientKey entries in source fixture."
 
     # 1. CLI --cbioportal --export-demo path
     export_dir = tmp_path / "hnsc_cli_export"
@@ -3175,32 +3263,40 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
     ov = cli_sess.overview_dict()
     assert ov["n_cases"] == 0
     assert ov["has_tabular"] is True
-    assert ov["n_tabular_samples"] == 120
+    assert ov["n_tabular_samples"] == 12
 
-    # Verify exact clinical/transcriptomic missingness and survival counts
+    # Verify exact clinical/mutation/transcriptomic missingness and survival counts
     tab = cli_sess.tabular_payload()
     assert tab is not None
     assert tab["cohort_name"] == "hnsc_tcga"
-    assert tab["n_samples"] == 120
-    assert tab["n_patients"] == 120
-    assert tab["n_events"] == 61
-    assert tab["n_censored"] == 59
+    assert tab["n_samples"] == 12
+    assert tab["n_patients"] == 12
+    assert tab["n_events"] == 6
+    assert tab["n_censored"] == 6
     assert tab["has_labels"] is False
     assert tab["has_scores"] is False
 
     mod_by_name = {m["modality"]: m for m in tab["modalities"]}
     clin_feats = {f["name"]: f for f in mod_by_name["clinical"]["features"]}
     rna_feats = {f["name"]: f for f in mod_by_name["transcriptomics"]["features"]}
-    assert clin_feats["HPV_STATUS_P16"]["missing_fraction"] == pytest.approx(95 / 120, abs=1e-4)
-    assert clin_feats["SMOKING_PACK_YEARS"]["missing_fraction"] == pytest.approx(53 / 120, abs=1e-4)
-    assert rna_feats["EGFR"]["missing_fraction"] == pytest.approx(34 / 120, abs=1e-4)
+    assert clin_feats["HPV_STATUS_P16"]["missing_fraction"] == pytest.approx(6 / 12, abs=1e-4)
+    assert clin_feats["SMOKING_PACK_YEARS"]["missing_fraction"] == pytest.approx(4 / 12, abs=1e-4)
+    assert rna_feats["EGFR"]["missing_fraction"] == pytest.approx(4 / 12, abs=1e-4)
+    assert mod_by_name["mutations"]["overall_missing_fraction"] == pytest.approx(4 / 12, abs=1e-4)
 
-    # Real KM curve computed; NO fabricated risk scores / C-index / ROC / DCA
+    # Real KM + OS/DFS endpoints + stratified KM; NO fabricated risk scores / C-index / ROC / DCA
     an = cli_sess.analytics_payload()
     assert an["kaplan_meier"] is not None
-    assert an["kaplan_meier"]["n_samples"] == 120
-    assert an["kaplan_meier"]["n_events"] == 61
+    assert an["kaplan_meier"]["n_samples"] == 12
+    assert an["kaplan_meier"]["n_events"] == 6
     assert an["kaplan_meier"]["time_unit"] == "months"
+    assert "OS" in an["survival_endpoints"]
+    assert "DFS" in an["survival_endpoints"]
+    assert an["survival_endpoints"]["DFS"]["n_samples"] == 10
+    assert an["survival_endpoints"]["DFS"]["n_events"] == 4
+    assert an["survival_endpoints"]["DFS"]["n_censored"] == 6
+    assert "CLINICAL_STAGE" in an["stratified_km"]
+    assert "TP53_MUT" in an["stratified_km"]
     assert an["survival"] is None
     assert an["classification"] is None
     assert an["classification_curves"] is None
@@ -3219,7 +3315,7 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
         assert "TCGA-" not in blob, f"Raw TCGA barcode leaked in {label}!"
         assert host_dir not in blob, f"Host directory leaked in {label}!"
         assert str(hnsc_path.resolve()) not in blob, f"Host file path leaked in {label}!"
-        for ukey in raw_unique_keys[:20]:
+        for ukey in raw_unique_keys:
             assert ukey not in blob, f"Raw uniquePatientKey leaked in {label}!"
 
     # RunManifest records SHA-256 without host paths
@@ -3248,11 +3344,14 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
         srv_no_tab.server_close()
         t0.join(timeout=2.0)
 
-    # 3. HTTP workspace WITH tabular_loader loads hnsc_tcga & enforces HTTP 422 on imaging routes
+    # 3. HTTP workspace WITH tabular_loader loads synthetic cohort & enforces 422 on imaging routes
     ws = StudioWorkspace(build_demo_session(), tabular_loader=_load_tabular_for_studio)
     status_info = ws.status_dict()
     assert status_info["can_load_tabular"] is True
-    assert any(h.endswith("hnsc_tcga_sample.json") for h in status_info["local_tabular_hints"])
+    assert isinstance(status_info["local_tabular_hints"], list)
+    local_hnsc = Path("data/public_validation/cbioportal_hnsc_tcga/hnsc_tcga_sample.json")
+    if local_hnsc.is_file():
+        assert any(h.endswith("hnsc_tcga_sample.json") for h in status_info["local_tabular_hints"])
 
     srv = create_studio_server(ws, host="127.0.0.1", port=0)
     port = int(srv.server_address[1])
@@ -3278,14 +3377,14 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
         load_ov = json.loads(load_rb)
         assert st_load == 200
         assert load_ov["n_cases"] == 0
-        assert load_ov["n_tabular_samples"] == 120
+        assert load_ov["n_tabular_samples"] == 12
         assert load_ov["is_synthetic_demo"] is False
 
         st_tab, _ct, tab_rb = _http_get(f"{base}/api/tabular")
         http_tab = json.loads(tab_rb)
         assert st_tab == 200
-        assert http_tab["n_samples"] == 120
-        assert http_tab["n_events"] == 61
+        assert http_tab["n_samples"] == 12
+        assert http_tab["n_events"] == 6
         assert "TCGA-" not in json.dumps(http_tab)
 
         # Imaging-only routes return explicit HTTP 422 (never IndexError / 500)
