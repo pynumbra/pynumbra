@@ -4,14 +4,16 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pynumbra.analysis.contracts import AnalysisRequest, AnalysisResult
+from pynumbra.core._metrics import spearman_rank_correlation
 from pynumbra.core.findings import Finding
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import SpatialImage
@@ -19,13 +21,16 @@ from pynumbra.errors import ContractViolationError, InputError
 from pynumbra.models.contracts import ModelAdapter, ModelCapability, TargetSpec
 
 __all__ = [
+    "AttributionLocalizationResult",
     "AttributionSanityResult",
     "DeletionFaithfulnessPoint",
     "DeletionFaithfulnessResult",
     "IntegratedGradientsPlugin",
+    "ROIAttributionSummary",
     "compare_attribution_randomization",
     "evaluate_deletion_faithfulness",
     "integrated_gradients",
+    "summarize_attribution_by_roi",
 ]
 
 
@@ -304,38 +309,13 @@ class DeletionFaithfulnessResult:
         }
 
 
-def _avg_ranks(arr: NDArray[np.float64]) -> NDArray[np.float64]:
-    order = np.argsort(arr, kind="mergesort")
-    sorted_vals = arr[order]
-    ranks = np.empty(sorted_vals.size, dtype=np.float64)
-    idx = 0
-    n = int(sorted_vals.size)
-    while idx < n:
-        end = idx + 1
-        while end < n and sorted_vals[end] == sorted_vals[idx]:
-            end += 1
-        ranks[order[idx:end]] = 0.5 * ((idx + 1) + end)
-        idx = end
-    return ranks
-
-
 def _spearman_corr(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
     """Compute dependency-free tie-aware Spearman rank correlation."""
     x = np.asarray(a, dtype=np.float64).ravel()
     y = np.asarray(b, dtype=np.float64).ravel()
     if x.shape != y.shape or x.size < 3:
         raise InputError("Arrays must share identical shape with at least 3 elements.")
-    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
-        raise InputError("Arrays must contain only finite values for Spearman correlation.")
-
-    rx = _avg_ranks(x)
-    ry = _avg_ranks(y)
-    rx = rx - rx.mean()
-    ry = ry - ry.mean()
-    denom = float(np.sqrt(np.sum(rx * rx) * np.sum(ry * ry)))
-    if denom <= 1e-15:
-        return 0.0
-    return float(np.sum(rx * ry) / denom)
+    return spearman_rank_correlation(x, y, constant_value=0.0)
 
 
 def _validate_threshold(name: str, value: Any) -> float:
@@ -631,5 +611,196 @@ def evaluate_deletion_faithfulness(
         points=tuple(points),
         n_random_trials=n_trials,
         seed=seed_int,
+        findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ROIAttributionSummary:
+    """Spatial attribution localization statistics for a single ROI."""
+
+    roi_name: str
+    n_voxels: int
+    volume_fraction: float
+    abs_mass_fraction: float
+    enrichment_ratio: float | None
+    signed_sum: float
+    signed_mean: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the ROI attribution summary to a strict JSON-safe dictionary."""
+        return {
+            "roi_name": self.roi_name,
+            "n_voxels": self.n_voxels,
+            "volume_fraction": self.volume_fraction,
+            "abs_mass_fraction": self.abs_mass_fraction,
+            "enrichment_ratio": self.enrichment_ratio,
+            "signed_sum": self.signed_sum,
+            "signed_mean": self.signed_mean,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AttributionLocalizationResult:
+    """ROI-level localization and channel-share summary for a 3D or 4D attribution map."""
+
+    total_abs_attribution: float
+    roi_summaries: tuple[ROIAttributionSummary, ...]
+    channel_abs_shares: Mapping[str, float]
+    findings: tuple[Finding, ...]
+
+    def __post_init__(self) -> None:
+        """Freeze channel-share mapping as ``MappingProxyType``."""
+        object.__setattr__(
+            self,
+            "channel_abs_shares",
+            MappingProxyType({str(k): float(v) for k, v in self.channel_abs_shares.items()}),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize localization metrics and channel shares to a strict JSON-safe dictionary."""
+        return {
+            "total_abs_attribution": self.total_abs_attribution,
+            "roi_summaries": [summary.to_dict() for summary in self.roi_summaries],
+            "channel_abs_shares": dict(self.channel_abs_shares),
+            "findings": [finding.to_dict() for finding in self.findings],
+        }
+
+
+def summarize_attribution_by_roi(
+    attribution: NDArray[Any] | SpatialImage,
+    masks: Mapping[str, NDArray[np.bool_] | SpatialImage],
+    *,
+    channel_names: Sequence[str] | None = None,
+) -> AttributionLocalizationResult:
+    """Summarize attribution mass fraction, volume enrichment, and per-channel shares.
+
+    Parameters
+    ----------
+    attribution : numpy.ndarray | SpatialImage
+        3D ``(slice, row, column)`` or 4D ``(channel, slice, row, column)`` finite
+        attribution map.
+    masks : Mapping[str, numpy.ndarray | SpatialImage]
+        Non-empty mapping from ROI name to boolean 3D mask matching spatial shape.
+    channel_names : Sequence[str] | None, optional
+        Optional channel labels for 4D inputs (defaults to ``ch_0``, ``ch_1``, ...).
+
+    Returns
+    -------
+    AttributionLocalizationResult
+        Per-ROI localization summaries, per-channel absolute shares, and findings.
+    """
+    raw_attr = attribution.array if isinstance(attribution, SpatialImage) else attribution
+    try:
+        arr = np.asarray(raw_attr, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise InputError(f"attribution must be numeric: {exc}") from exc
+    if not np.all(np.isfinite(arr)):
+        raise InputError("attribution must contain only finite values.")
+
+    if arr.ndim == 3:
+        if channel_names is not None:
+            raise InputError("channel_names is only valid for 4D (C, D, H, W) attributions.")
+        spatial_signed = arr
+        spatial_abs = np.abs(arr)
+        ch_shares: dict[str, float] = {}
+        spatial_shape = arr.shape
+    elif arr.ndim == 4:
+        n_ch = int(arr.shape[0])
+        names = (
+            tuple(channel_names)
+            if channel_names is not None
+            else tuple(f"ch_{i}" for i in range(n_ch))
+        )
+        if len(names) != n_ch:
+            raise InputError(
+                f"channel_names length ({len(names)}) must match channel axis ({n_ch})."
+            )
+        abs_4d = np.abs(arr)
+        tot_4d = float(np.sum(abs_4d))
+        ch_shares = {
+            names[i]: (float(np.sum(abs_4d[i]) / tot_4d) if tot_4d > 1e-15 else 0.0)
+            for i in range(n_ch)
+        }
+        spatial_signed = np.sum(arr, axis=0)
+        spatial_abs = np.sum(abs_4d, axis=0)
+        spatial_shape = arr.shape[1:]
+    else:
+        raise InputError("attribution must be 3D (D, H, W) or 4D (C, D, H, W).")
+
+    if not masks:
+        raise InputError("masks mapping must be non-empty.")
+
+    total_abs = float(np.sum(spatial_abs))
+    total_vox = int(np.prod(spatial_shape))
+    roi_summaries: list[ROIAttributionSummary] = []
+    findings: list[Finding] = []
+    if total_abs <= 1e-15:
+        findings.append(
+            Finding(
+                code="zero_attribution_map",
+                severity="warning",
+                message=(
+                    "Total absolute attribution mass is zero; localization ratios are degenerate."
+                ),
+            )
+        )
+
+    for rname in sorted(masks):
+        raw_mask = masks[rname]
+        if isinstance(raw_mask, SpatialImage):
+            if raw_mask.array.dtype != np.dtype(np.bool_) or raw_mask.intensity_unit != "mask":
+                raise ContractViolationError(
+                    f"Mask '{rname}' SpatialImage must have bool dtype and intensity_unit='mask'."
+                )
+            m = np.asarray(raw_mask.array, dtype=np.bool_)
+        else:
+            m_arr = np.asarray(raw_mask)
+            if m_arr.dtype != np.dtype(np.bool_):
+                raise ContractViolationError(
+                    f"Mask '{rname}' must have bool dtype, got {m_arr.dtype}."
+                )
+            m = m_arr
+        if m.shape != spatial_shape:
+            raise InputError(
+                f"Mask '{rname}' shape {m.shape} does not match attribution spatial shape "
+                f"{spatial_shape}."
+            )
+        n_vox = int(np.count_nonzero(m))
+        vol_frac = float(n_vox / total_vox)
+        if n_vox == 0:
+            roi_summaries.append(
+                ROIAttributionSummary(
+                    roi_name=rname,
+                    n_voxels=0,
+                    volume_fraction=0.0,
+                    abs_mass_fraction=0.0,
+                    enrichment_ratio=None,
+                    signed_sum=0.0,
+                    signed_mean=0.0,
+                )
+            )
+            continue
+
+        mass_frac = float(np.sum(spatial_abs[m]) / total_abs) if total_abs > 1e-15 else 0.0
+        enrich = float(mass_frac / vol_frac) if (total_abs > 1e-15 and vol_frac > 0.0) else None
+        s_sum = float(np.sum(spatial_signed[m]))
+        s_mean = float(s_sum / n_vox)
+        roi_summaries.append(
+            ROIAttributionSummary(
+                roi_name=rname,
+                n_voxels=n_vox,
+                volume_fraction=vol_frac,
+                abs_mass_fraction=mass_frac,
+                enrichment_ratio=enrich,
+                signed_sum=s_sum,
+                signed_mean=s_mean,
+            )
+        )
+
+    return AttributionLocalizationResult(
+        total_abs_attribution=total_abs,
+        roi_summaries=tuple(roi_summaries),
+        channel_abs_shares=ch_shares,
         findings=tuple(findings),
     )

@@ -3,19 +3,42 @@
 
 from __future__ import annotations
 
+import importlib
 import math
-from typing import Any
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pynumbra.analysis.contracts import AnalysisRequest, AnalysisResult
+from pynumbra.core._metrics import icc_absolute_agreement, spearman_rank_correlation
+from pynumbra.core.findings import Finding
 from pynumbra.core.identity import CaseRef
-from pynumbra.core.image import SpatialImage
-from pynumbra.errors import CapabilityError, ContractViolationError, InputError
+from pynumbra.core.image import ProcessingStep, SpatialImage
+from pynumbra.core.tabular import FeatureTable
+from pynumbra.errors import CapabilityError, ContractViolationError, GeometryError, InputError
 from pynumbra.models.contracts import ModelAdapter, ModelCapability, PredictionBundle, TargetSpec
 
-__all__ = ["OcclusionInterventionPlugin", "run_occlusion_intervention"]
+__all__ = [
+    "MaskPerturbationResult",
+    "OcclusionInterventionPlugin",
+    "PerturbMode",
+    "PerturbationStabilityResult",
+    "evaluate_perturbation_stability",
+    "perturb_mask_mm",
+    "run_occlusion_intervention",
+    "summarize_feature_perturbation_stability",
+]
+
+PerturbMode = Literal["dilate", "erode", "shift"]
+
+
+def _json_opt_float(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return float(value) if math.isfinite(value) else None
 
 
 def _extract_target_scalar(
@@ -278,3 +301,559 @@ class OcclusionInterventionPlugin:
             seed=request.seed,
             case_ref=request.case_ref,
         )
+
+
+def _edt_1d_weighted(f: NDArray[np.float64], spacing: float) -> NDArray[np.float64]:
+    """Exact 1D Felzenszwalb-Huttenlocher squared Euclidean distance transform."""
+    n = int(f.size)
+    if n == 0:
+        return f.copy()
+    v = np.zeros(n, dtype=np.int64)
+    z = np.empty(n + 1, dtype=np.float64)
+    s_sq = spacing * spacing
+    k = 0
+    z[0] = -math.inf
+    z[1] = math.inf
+    for q in range(1, n):
+        fq = float(f[q])
+        if not math.isfinite(fq):
+            continue
+        if not math.isfinite(float(f[v[k]])):
+            v[k] = q
+            z[k] = -math.inf
+            z[k + 1] = math.inf
+            continue
+        while True:
+            p = int(v[k])
+            fp = float(f[p])
+            s_val = ((fq + s_sq * (q * q)) - (fp + s_sq * (p * p))) / (2.0 * s_sq * (q - p))
+            if s_val > z[k]:
+                break
+            k -= 1
+            if k < 0:
+                k = 0
+                v[0] = q
+                z[0] = -math.inf
+                z[1] = math.inf
+                break
+        else:
+            continue
+        if v[k] != q:
+            k += 1
+            v[k] = q
+            z[k] = s_val
+            z[k + 1] = math.inf
+
+    out = np.empty(n, dtype=np.float64)
+    k_idx = 0
+    for q in range(n):
+        while z[k_idx + 1] < q:
+            k_idx += 1
+        p = int(v[k_idx])
+        diff = float(q - p)
+        out[q] = s_sq * diff * diff + float(f[p])
+    return out
+
+
+def _edt_3d_numpy(
+    mask_bool: NDArray[np.bool_],
+    spacing: tuple[float, float, float],
+) -> NDArray[np.float64]:
+    """Exact pure-NumPy 3D anisotropic Euclidean distance transform (zeros at ``False``)."""
+    dist_sq = np.where(mask_bool, math.inf, 0.0).astype(np.float64)
+    if not np.any(dist_sq == 0.0):
+        return np.full(mask_bool.shape, math.inf, dtype=np.float64)
+    if not np.any(mask_bool):
+        return np.zeros(mask_bool.shape, dtype=np.float64)
+
+    s0, s1, s2 = mask_bool.shape
+    for j in range(s1):
+        for i in range(s2):
+            dist_sq[:, j, i] = _edt_1d_weighted(dist_sq[:, j, i], spacing[0])
+    for k in range(s0):
+        for i in range(s2):
+            dist_sq[k, :, i] = _edt_1d_weighted(dist_sq[k, :, i], spacing[1])
+    for k in range(s0):
+        for j in range(s1):
+            dist_sq[k, j, :] = _edt_1d_weighted(dist_sq[k, j, :], spacing[2])
+    return np.asarray(np.sqrt(dist_sq), dtype=np.float64)
+
+
+def _distance_transform_edt_3d(
+    mask_bool: NDArray[np.bool_],
+    spacing: tuple[float, float, float],
+) -> NDArray[np.float64]:
+    """Compute physical-mm 3D EDT using lazy ``scipy.ndimage`` with pure-NumPy fallback."""
+    try:
+        ndimage: Any = importlib.import_module("scipy.ndimage")
+    except ImportError:
+        return _edt_3d_numpy(mask_bool, spacing)
+    return np.asarray(ndimage.distance_transform_edt(mask_bool, sampling=spacing), dtype=np.float64)
+
+
+def _shift_trilinear_numpy(
+    mask_bool: NDArray[np.bool_],
+    vox_shift: tuple[float, float, float],
+) -> NDArray[np.bool_]:
+    """Pure-NumPy pull-mapped 3D trilinear shift matching ``cval=0.0`` and ``>= 0.5``."""
+    s0, s1, s2 = mask_bool.shape
+    src = mask_bool.astype(np.float64)
+    dz, dy, dx = vox_shift
+    kk, jj, ii = np.meshgrid(
+        np.arange(s0, dtype=np.float64) - dz,
+        np.arange(s1, dtype=np.float64) - dy,
+        np.arange(s2, dtype=np.float64) - dx,
+        indexing="ij",
+    )
+    in_bounds = (
+        (kk >= 0.0)
+        & (kk <= float(s0 - 1))
+        & (jj >= 0.0)
+        & (jj <= float(s1 - 1))
+        & (ii >= 0.0)
+        & (ii <= float(s2 - 1))
+    )
+    out = np.zeros(mask_bool.shape, dtype=np.float64)
+    if not np.any(in_bounds):
+        return np.zeros(mask_bool.shape, dtype=np.bool_)
+
+    def _bracket(
+        coords: NDArray[np.float64], size: int
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
+        if size == 1:
+            zeros = np.zeros(coords.shape, dtype=np.int64)
+            return zeros, zeros, np.zeros(coords.shape, dtype=np.float64)
+        lo = np.minimum(np.floor(coords).astype(np.int64), size - 2)
+        hi = lo + 1
+        return lo, hi, coords - lo
+
+    k0, k1, wk = _bracket(kk[in_bounds], s0)
+    j0, j1, wj = _bracket(jj[in_bounds], s1)
+    i0, i1, wi = _bracket(ii[in_bounds], s2)
+
+    acc = (
+        (1.0 - wk) * (1.0 - wj) * (1.0 - wi) * src[k0, j0, i0]
+        + (1.0 - wk) * (1.0 - wj) * wi * src[k0, j0, i1]
+        + (1.0 - wk) * wj * (1.0 - wi) * src[k0, j1, i0]
+        + (1.0 - wk) * wj * wi * src[k0, j1, i1]
+        + wk * (1.0 - wj) * (1.0 - wi) * src[k1, j0, i0]
+        + wk * (1.0 - wj) * wi * src[k1, j0, i1]
+        + wk * wj * (1.0 - wi) * src[k1, j1, i0]
+        + wk * wj * wi * src[k1, j1, i1]
+    )
+    out[in_bounds] = acc
+    return np.asarray(out >= 0.5, dtype=np.bool_)
+
+
+def _shift_mask_trilinear(
+    mask_bool: NDArray[np.bool_],
+    vox_shift: tuple[float, float, float],
+) -> NDArray[np.bool_]:
+    """Shift a boolean 3D mask using lazy ``scipy.ndimage`` with pure-NumPy fallback."""
+    try:
+        ndimage: Any = importlib.import_module("scipy.ndimage")
+    except ImportError:
+        return _shift_trilinear_numpy(mask_bool, vox_shift)
+    shifted = ndimage.shift(
+        mask_bool.astype(np.float32),
+        shift=vox_shift,
+        order=1,
+        mode="constant",
+        cval=0.0,
+    )
+    return np.asarray(shifted >= 0.5, dtype=np.bool_)
+
+
+@dataclass(frozen=True, slots=True)
+class MaskPerturbationResult:
+    """Result of a spacing-aware physical-millimeter 3D binary mask perturbation."""
+
+    perturbed_mask: SpatialImage
+    mode: PerturbMode
+    radius_mm: float | None
+    shift_mm: tuple[float, float, float] | None
+    original_voxels: int
+    perturbed_voxels: int
+    volume_change_fraction: float | None
+    findings: tuple[Finding, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize perturbation metadata and findings to a strict JSON-safe dictionary."""
+        return {
+            "geometry": self.perturbed_mask.geometry.to_dict(),
+            "mode": self.mode,
+            "radius_mm": _json_opt_float(self.radius_mm),
+            "shift_mm": list(self.shift_mm) if self.shift_mm is not None else None,
+            "original_voxels": self.original_voxels,
+            "perturbed_voxels": self.perturbed_voxels,
+            "volume_change_fraction": _json_opt_float(self.volume_change_fraction),
+            "findings": [finding.to_dict() for finding in self.findings],
+        }
+
+
+def perturb_mask_mm(
+    mask: SpatialImage,
+    *,
+    mode: PerturbMode,
+    radius_mm: float = 2.0,
+    shift_mm: tuple[float, float, float] | None = None,
+    preserve_non_empty: bool = False,
+) -> MaskPerturbationResult:
+    """Perturb a 3D boolean ROI mask using physical-millimeter geometry spacing.
+
+    Uses anisotropic Euclidean distance transform (``sampling=mask.geometry.spacing``)
+    so isotropic margins are exact on both anisotropic and isotropic grids. Erosion
+    pads all six volume faces with 1 voxel of ``False`` (``border_value=0``).
+
+    Parameters
+    ----------
+    mask : SpatialImage
+        Boolean 3D ROI mask with ``intensity_unit == "mask"`` and
+        ``axes == ("slice", "row", "column")``.
+    mode : Literal["dilate", "erode", "shift"]
+        Physical perturbation operation.
+    radius_mm : float, optional
+        Non-negative isotropic margin in millimeters for ``"dilate"`` / ``"erode"``.
+        Defaults to ``2.0``.
+    shift_mm : tuple[float, float, float] | None, optional
+        Required ``(dz_mm, dy_mm, dx_mm)`` shift vector in millimeters when
+        ``mode == "shift"``.
+    preserve_non_empty : bool, optional
+        When ``True``, restore the original mask if erosion or shift empties the ROI
+        (still emitting the warning finding). Defaults to ``False``.
+
+    Returns
+    -------
+    MaskPerturbationResult
+        Non-mutating perturbed mask with appended lineage, voxel delta, and findings.
+    """
+    if not isinstance(cast(Any, mask), SpatialImage):
+        raise ContractViolationError("mask must be a SpatialImage instance.")
+    if mask.array.dtype != np.dtype(np.bool_) or mask.intensity_unit != "mask":
+        raise ContractViolationError(
+            "perturb_mask_mm requires a boolean SpatialImage with intensity_unit='mask'."
+        )
+    if mask.geometry.axes != ("slice", "row", "column"):
+        raise GeometryError(
+            f"Expected mask axes ('slice', 'row', 'column'), got {mask.geometry.axes}."
+        )
+    if mode not in ("dilate", "erode", "shift"):
+        raise InputError(f"Unsupported perturbation mode: {mode!r}.")
+
+    m = np.asarray(mask.array, dtype=np.bool_)
+    spacing = mask.geometry.spacing
+    orig_vox = int(np.count_nonzero(m))
+    findings: list[Finding] = []
+    used_radius: float | None = None
+    used_shift: tuple[float, float, float] | None = None
+
+    if mode in ("dilate", "erode"):
+        raw_r: Any = radius_mm
+        if isinstance(raw_r, bool | np.bool_) or not isinstance(
+            raw_r, int | float | np.integer | np.floating
+        ):
+            raise InputError(f"radius_mm must be a finite float >= 0, got {radius_mm!r}.")
+        used_radius = float(raw_r.item() if isinstance(raw_r, np.generic) else raw_r)
+        if not math.isfinite(used_radius) or used_radius < 0.0:
+            raise InputError(f"radius_mm must be finite and >= 0, got {radius_mm!r}.")
+    else:
+        if shift_mm is None or len(shift_mm) != 3:
+            raise InputError("shift_mm=(dz_mm, dy_mm, dx_mm) is required when mode='shift'.")
+        s_list: list[float] = []
+        for entry in shift_mm:
+            raw_s: Any = entry
+            if isinstance(raw_s, bool | np.bool_) or not isinstance(
+                raw_s, int | float | np.integer | np.floating
+            ):
+                raise InputError(f"shift_mm entries must be finite floats, got {shift_mm!r}.")
+            sval = float(raw_s.item() if isinstance(raw_s, np.generic) else raw_s)
+            if not math.isfinite(sval):
+                raise InputError(f"shift_mm entries must be finite floats, got {shift_mm!r}.")
+            s_list.append(sval)
+        used_shift = (s_list[0], s_list[1], s_list[2])
+
+    if orig_vox == 0:
+        findings.append(
+            Finding(
+                code="empty_input_mask",
+                severity="warning",
+                message="Input mask is empty; returning empty mask unchanged.",
+            )
+        )
+        out = m.copy()
+    elif mode == "dilate":
+        assert used_radius is not None
+        if used_radius == 0.0:
+            out = m.copy()
+        else:
+            dist_out = _distance_transform_edt_3d(~m, spacing)
+            out = m | (dist_out <= used_radius + 1e-9)
+    elif mode == "erode":
+        assert used_radius is not None
+        if used_radius == 0.0:
+            out = m.copy()
+        else:
+            padded = np.pad(m, pad_width=1, mode="constant", constant_values=False)
+            dist_in = _distance_transform_edt_3d(padded, spacing)[1:-1, 1:-1, 1:-1]
+            out = m & (dist_in > used_radius + 1e-9)
+            if not np.any(out):
+                findings.append(
+                    Finding(
+                        code="erosion_emptied_mask",
+                        severity="warning",
+                        message=f"Erosion by {used_radius:.2f} mm emptied the ROI mask.",
+                    )
+                )
+                if preserve_non_empty:
+                    out = m.copy()
+    else:
+        assert used_shift is not None
+        vox_shift = (
+            used_shift[0] / spacing[0],
+            used_shift[1] / spacing[1],
+            used_shift[2] / spacing[2],
+        )
+        out = _shift_mask_trilinear(m, vox_shift)
+        if not np.any(out):
+            findings.append(
+                Finding(
+                    code="shift_emptied_mask",
+                    severity="warning",
+                    message=f"Physical shift {used_shift} mm moved the ROI outside the volume.",
+                )
+            )
+            if preserve_non_empty:
+                out = m.copy()
+
+    pert_vox = int(np.count_nonzero(out))
+    vol_frac = float((pert_vox - orig_vox) / orig_vox) if orig_vox > 0 else None
+    step = ProcessingStep(
+        name="interventions.perturb_mask_mm",
+        parameters={
+            "mode": mode,
+            "radius_mm": used_radius,
+            "shift_mm": list(used_shift) if used_shift is not None else None,
+            "spacing_mm": list(spacing),
+            "preserve_non_empty": bool(preserve_non_empty),
+            "original_voxels": orig_vox,
+            "perturbed_voxels": pert_vox,
+        },
+    )
+    perturbed_img = SpatialImage(
+        array=np.asarray(out, dtype=np.bool_),
+        geometry=mask.geometry,
+        intensity_unit="mask",
+        lineage=(*mask.lineage, step),
+    )
+    return MaskPerturbationResult(
+        perturbed_mask=perturbed_img,
+        mode=mode,
+        radius_mm=used_radius,
+        shift_mm=used_shift,
+        original_voxels=orig_vox,
+        perturbed_voxels=pert_vox,
+        volume_change_fraction=vol_frac,
+        findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PerturbationStabilityResult:
+    """Rank stability, ICC(A,1), delta distribution, and reclassification summary."""
+
+    perturbation_name: str
+    n_samples: int
+    spearman_rho: float
+    icc_agreement: float
+    mean_abs_delta: float
+    median_abs_delta: float
+    p95_abs_delta: float
+    max_abs_delta: float
+    threshold: float | None
+    n_reclassified: int | None
+    reclassification_rate: float | None
+    findings: tuple[Finding, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize perturbation stability metrics to a strict JSON-safe dictionary."""
+        return {
+            "perturbation_name": self.perturbation_name,
+            "n_samples": self.n_samples,
+            "spearman_rho": _json_opt_float(self.spearman_rho),
+            "icc_agreement": _json_opt_float(self.icc_agreement),
+            "mean_abs_delta": _json_opt_float(self.mean_abs_delta),
+            "median_abs_delta": _json_opt_float(self.median_abs_delta),
+            "p95_abs_delta": _json_opt_float(self.p95_abs_delta),
+            "max_abs_delta": _json_opt_float(self.max_abs_delta),
+            "threshold": _json_opt_float(self.threshold),
+            "n_reclassified": self.n_reclassified,
+            "reclassification_rate": _json_opt_float(self.reclassification_rate),
+            "findings": [finding.to_dict() for finding in self.findings],
+        }
+
+
+def evaluate_perturbation_stability(
+    baseline_scores: Sequence[float] | NDArray[Any],
+    perturbed_scores: Sequence[float] | NDArray[Any],
+    *,
+    perturbation_name: str = "perturbed",
+    threshold: float | None = None,
+    min_spearman_warning: float = 0.85,
+    max_reclassification_warning: float = 0.15,
+) -> PerturbationStabilityResult:
+    """Quantify prediction stability under physical contour or input perturbation.
+
+    Parameters
+    ----------
+    baseline_scores, perturbed_scores : array_like
+        Non-empty 1D equal-length finite numeric score vectors.
+    perturbation_name : str, optional
+        Label identifying the perturbation. Defaults to ``"perturbed"``.
+    threshold : float | None, optional
+        Optional decision threshold used to count binary reclassifications.
+    min_spearman_warning : float, optional
+        Lower bound on Spearman ``rho`` below which ``perturbation_rank_instability``
+        is emitted. Defaults to ``0.85``.
+    max_reclassification_warning : float, optional
+        Reclassification rate threshold emitting ``perturbation_reclassification_high``.
+        Defaults to ``0.15``.
+
+    Returns
+    -------
+    PerturbationStabilityResult
+        Rank correlation, ICC(A,1), absolute delta quantiles, reclassification, and findings.
+    """
+    if type(perturbation_name) is not str or not perturbation_name.strip():
+        raise InputError("perturbation_name must be a non-empty string.")
+    try:
+        a = np.asarray(baseline_scores, dtype=np.float64)
+        b = np.asarray(perturbed_scores, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise InputError(f"Scores must be numeric: {exc}") from exc
+
+    if a.ndim != 1 or b.ndim != 1 or a.size != b.size or a.size == 0:
+        raise InputError(
+            "baseline_scores and perturbed_scores must be non-empty 1D arrays of equal length."
+        )
+    if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        raise InputError("Scores must contain only finite values.")
+
+    deltas = np.abs(b - a)
+    rho = spearman_rank_correlation(a, b)
+    icc = icc_absolute_agreement(a, b)
+
+    n_recl: int | None = None
+    recl_rate: float | None = None
+    thr_out: float | None = None
+    findings: list[Finding] = []
+
+    if threshold is not None:
+        raw_thr: Any = threshold
+        if isinstance(raw_thr, bool | np.bool_) or not isinstance(
+            raw_thr, int | float | np.integer | np.floating
+        ):
+            raise InputError(f"threshold must be a finite scalar, got {threshold!r}.")
+        thr_out = float(raw_thr.item() if isinstance(raw_thr, np.generic) else raw_thr)
+        if not math.isfinite(thr_out):
+            raise InputError(f"threshold must be finite, got {threshold!r}.")
+        flips = (a >= thr_out) != (b >= thr_out)
+        n_recl = int(np.count_nonzero(flips))
+        recl_rate = float(n_recl / a.size)
+        if recl_rate >= max_reclassification_warning:
+            findings.append(
+                Finding(
+                    code="perturbation_reclassification_high",
+                    severity="warning",
+                    message=(
+                        f"Perturbation '{perturbation_name}' reclassified {recl_rate * 100:.1f}% "
+                        f"({n_recl}/{a.size}) across threshold {thr_out:.3f}."
+                    ),
+                )
+            )
+
+    if math.isfinite(rho) and rho < min_spearman_warning:
+        findings.append(
+            Finding(
+                code="perturbation_rank_instability",
+                severity="warning",
+                message=(
+                    f"Perturbation '{perturbation_name}' rank correlation fell to rho={rho:.3f} "
+                    f"(< {min_spearman_warning:.2f})."
+                ),
+            )
+        )
+
+    return PerturbationStabilityResult(
+        perturbation_name=perturbation_name,
+        n_samples=int(a.size),
+        spearman_rho=rho,
+        icc_agreement=icc,
+        mean_abs_delta=float(np.mean(deltas)),
+        median_abs_delta=float(np.median(deltas)),
+        p95_abs_delta=float(np.percentile(deltas, 95)),
+        max_abs_delta=float(np.max(deltas)),
+        threshold=thr_out,
+        n_reclassified=n_recl,
+        reclassification_rate=recl_rate,
+        findings=tuple(findings),
+    )
+
+
+def summarize_feature_perturbation_stability(
+    baseline_table: FeatureTable,
+    perturbed_tables: Mapping[str, FeatureTable],
+) -> dict[str, float]:
+    """Compute worst-case minimum finite Spearman ``rho`` per feature across perturbations.
+
+    The returned mapping plugs directly into
+    :func:`pynumbra.analysis.signal_audit.audit_feature_signals` via
+    ``perturbation_stability=...``.
+
+    Parameters
+    ----------
+    baseline_table : FeatureTable
+        Unperturbed reference feature matrix.
+    perturbed_tables : Mapping[str, FeatureTable]
+        One or more perturbed feature tables aligned on ``sample_ids`` and ``feature_names``.
+
+    Returns
+    -------
+    dict[str, float]
+        Per-feature minimum finite Spearman rank correlation across perturbations
+        (features with no finite correlation under any perturbation are omitted).
+    """
+    if not isinstance(cast(Any, baseline_table), FeatureTable):
+        raise ContractViolationError("baseline_table must be a FeatureTable instance.")
+    if not perturbed_tables:
+        raise InputError("perturbed_tables must contain at least one FeatureTable.")
+
+    for name, table in perturbed_tables.items():
+        if not isinstance(cast(Any, table), FeatureTable):
+            raise ContractViolationError(
+                f"perturbed_tables[{name!r}] must be a FeatureTable instance."
+            )
+        if table.sample_ids != baseline_table.sample_ids:
+            raise ContractViolationError(
+                f"perturbed_tables[{name!r}].sample_ids do not match baseline_table.sample_ids."
+            )
+        if table.feature_names != baseline_table.feature_names:
+            raise ContractViolationError(
+                f"perturbed_tables[{name!r}].feature_names do not match "
+                "baseline_table.feature_names."
+            )
+
+    stability: dict[str, float] = {}
+    for col_idx, feat_name in enumerate(baseline_table.feature_names):
+        base_col = baseline_table.values[:, col_idx]
+        rhos: list[float] = []
+        for table in perturbed_tables.values():
+            pert_col = table.values[:, col_idx]
+            valid = np.isfinite(base_col) & np.isfinite(pert_col)
+            if int(np.count_nonzero(valid)) < 3:
+                continue
+            rho = spearman_rank_correlation(base_col[valid], pert_col[valid])
+            if math.isfinite(rho):
+                rhos.append(rho)
+        if rhos:
+            stability[feat_name] = float(min(rhos))
+    return stability

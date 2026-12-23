@@ -27,5 +27,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0021](0021-multimodality-radiobiology-clinical-qa-and-viz.md) | Multi-modality DICOM/SEG ingestion, radiobiology, clinical QA analytics, and `[viz]` extra | Accepted |
 | [0022](0022-signal-audit-attribution-sanity-and-out-of-sample-combat.md) | Label-conditioned signal audit, attribution sanity gates, and out-of-sample ComBat | Accepted |
 | [0023](0023-multisite-splits-tripod-calibration-triage-and-serialization.md) | Multi-site splits, TRIPOD+AI calibration & recalibration, selective abstention, and safe serialization | Accepted |
+| [0024](0024-contour-perturbation-preprocessing-multimodal-radiomics-and-roi-attribution.md) | Spacing-aware contour perturbation QA, affine-preserving preprocessing, deduplicated multimodal radiomics, and ROI attribution localization | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

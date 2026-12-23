@@ -7,7 +7,13 @@ from pydicom.valuerep import DSfloat
 
 from fixtures.dicom import index_encoded_stored_values, save_datasets, write_mutated_ct_series
 from fixtures.rt import build_synthetic_rtdose, save_rt_dataset
-from pynumbra.core import SpatialGeometry, SpatialImage, resample_image
+from pynumbra.core import (
+    BoundingBox3D,
+    SpatialGeometry,
+    SpatialImage,
+    crop_spatial_image,
+    resample_image,
+)
 from pynumbra.evaluation import evaluate_segmentation
 from pynumbra.imaging import (
     SyntheticCTSpec,
@@ -233,3 +239,53 @@ def test_sitk_parity_mr_series(tmp_path) -> None:
     np.testing.assert_allclose(
         sitk.GetArrayFromImage(sitk_img).astype(np.float32), mr.image.array, atol=1e-4, rtol=0.0
     )
+
+
+def test_sitk_parity_crop_spatial_image_oblique() -> None:
+    dir_mat = np.array(
+        [
+            [0.36, 0.80, -0.48],
+            [0.48, -0.60, -0.64],
+            [0.80, 0.00, 0.60],
+        ],
+        dtype=np.float64,
+    )
+    spacing = np.array([2.5, 1.2, 0.8], dtype=np.float64)
+    affine = np.eye(4, dtype=np.float64)
+    affine[:3, :3] = dir_mat * spacing[None, :]
+    affine[:3, 3] = [10.0, -20.0, 30.0]
+    shape = (8, 10, 12)
+    arr = np.arange(int(np.prod(shape)), dtype=np.float32).reshape(shape)
+    geom = SpatialGeometry(shape=shape, affine=affine, coordinate_system="LPS")
+    img = SpatialImage(array=arr, geometry=geom, intensity_unit="HU")
+
+    bbox = BoundingBox3D(
+        slice_start=2,
+        slice_stop=6,
+        row_start=3,
+        row_stop=8,
+        col_start=4,
+        col_stop=11,
+        margin_mm=(0.0, 0.0, 0.0),
+    )
+    cropped = crop_spatial_image(img, bbox)
+
+    sitk_src = sitk.GetImageFromArray(arr)
+    sitk_src.SetOrigin(tuple(float(v) for v in geom.origin))
+    sitk_src.SetSpacing(geom.spacing[::-1])
+    sitk_src.SetDirection(tuple(float(v) for v in geom.direction[:, ::-1].ravel()))
+    sitk_cropped = sitk.RegionOfInterest(
+        sitk_src,
+        size=(
+            bbox.col_stop - bbox.col_start,
+            bbox.row_stop - bbox.row_start,
+            bbox.slice_stop - bbox.slice_start,
+        ),
+        index=(bbox.col_start, bbox.row_start, bbox.slice_start),
+    )
+
+    np.testing.assert_allclose(sitk_cropped.GetOrigin(), cropped.geometry.origin, atol=1e-6)
+    np.testing.assert_allclose(sitk_cropped.GetSpacing(), cropped.geometry.spacing[::-1], atol=1e-6)
+    sitk_dir = np.asarray(sitk_cropped.GetDirection(), dtype=np.float64).reshape(3, 3)
+    np.testing.assert_allclose(sitk_dir[:, ::-1], cropped.geometry.direction, atol=1e-6)
+    np.testing.assert_allclose(sitk.GetArrayFromImage(sitk_cropped), cropped.array, atol=1e-5)

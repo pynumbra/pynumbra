@@ -553,14 +553,16 @@ class ActivationSummary:
             "shape": list(self.shape),
             "dtype": self.dtype,
             "nbytes": self.nbytes,
-            "mean": self.mean,
-            "std": self.std,
-            "min": self.min,
-            "max": self.max,
-            "l2_norm": self.l2_norm,
-            "zero_fraction": self.zero_fraction,
+            "mean": _to_json_safe(self.mean),
+            "std": _to_json_safe(self.std),
+            "min": _to_json_safe(self.min),
+            "max": _to_json_safe(self.max),
+            "l2_norm": _to_json_safe(self.l2_norm),
+            "zero_fraction": _to_json_safe(self.zero_fraction),
             "nonfinite_count": self.nonfinite_count,
-            "channel_means": list(self.channel_means) if self.channel_means is not None else None,
+            "channel_means": (
+                _to_json_safe(self.channel_means) if self.channel_means is not None else None
+            ),
             "array_retained": self.array is not None,
         }
 
@@ -591,6 +593,10 @@ class InspectionResult:
             "activations": [act.to_dict() for act in self.activations],
             "warnings": [w.to_dict() for w in self.warnings],
         }
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        """Alias for :meth:`to_dict` matching ``PredictionBundle`` and ``AnalysisResult``."""
+        return self.to_dict()
 
 
 @dataclass(frozen=True, eq=False)

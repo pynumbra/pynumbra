@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pynumbra.errors import ContractViolationError
 
-__all__ = ["CaseRef"]
+__all__ = ["CaseRef", "sanitize_identifiers"]
 
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def validate_identifier(name: str, value: str) -> str:
@@ -21,6 +23,53 @@ def validate_identifier(name: str, value: str) -> str:
             "use pseudonymous identifiers without spaces or sensitive characters."
         )
     return value
+
+
+def sanitize_identifiers(
+    raw_ids: Sequence[str],
+    *,
+    prefix: str = "ID_",
+) -> dict[str, str]:
+    """Deterministically map raw strings to valid PyNumbra identifiers, rejecting collisions.
+
+    Parameters
+    ----------
+    raw_ids : Sequence[str]
+        Input identifier strings (duplicates are mapped identically).
+    prefix : str, optional
+        Fallback prefix used when a sanitized string is empty or starts with a
+        non-alphanumeric character. Defaults to ``"ID_"``.
+
+    Returns
+    -------
+    dict[str, str]
+        Mapping from each unique raw string to a validated pseudonymous identifier
+        matching ``^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$``.
+    """
+    if type(prefix) is not str or not _PREFIX_PATTERN.match(prefix):
+        raise ContractViolationError(
+            "prefix must start with an alphanumeric character and use only [A-Za-z0-9._-]."
+        )
+
+    mapping: dict[str, str] = {}
+    reverse: dict[str, str] = {}
+    for raw in raw_ids:
+        raw_s = str(raw)
+        if raw_s in mapping:
+            continue
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_s.strip()).strip("._-")
+        if not cleaned or not cleaned[0].isalnum():
+            cleaned = f"{prefix}{cleaned}" if cleaned else f"{prefix}item"
+        cleaned = cleaned[:64]
+        validate_identifier("sanitized_id", cleaned)
+        existing = reverse.get(cleaned)
+        if existing is not None and existing != raw_s:
+            raise ContractViolationError(
+                f"Sanitization collision: both {existing!r} and {raw_s!r} map to {cleaned!r}."
+            )
+        mapping[raw_s] = cleaned
+        reverse[cleaned] = raw_s
+    return mapping
 
 
 @dataclass(frozen=True)

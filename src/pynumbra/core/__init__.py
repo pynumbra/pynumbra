@@ -11,8 +11,18 @@ from pynumbra.core.geometry import (
     SpatialGeometry,
     lps_to_ras_points,
 )
-from pynumbra.core.identity import CaseRef
-from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
+from pynumbra.core.identity import CaseRef, sanitize_identifiers
+from pynumbra.core.image import (
+    BoundingBox3D,
+    JSONValue,
+    NormMethod,
+    ProcessingStep,
+    SpatialImage,
+    compute_mask_bounding_box_mm,
+    crop_spatial_image,
+    crop_to_mask_mm,
+    normalize_intensity,
+)
 from pynumbra.core.longitudinal import (
     LongitudinalSeries,
     RegistrationQCResult,
@@ -36,7 +46,13 @@ from pynumbra.core.radiobiology import (
     compute_eqd2,
     evaluate_dose_constraints,
 )
-from pynumbra.core.radiomics import RadiomicsResult, extract_radiomics_features
+from pynumbra.core.radiomics import (
+    MultimodalRadiomicsResult,
+    RadiomicsResult,
+    build_radiomics_feature_table,
+    extract_multimodal_radiomics,
+    extract_radiomics_features,
+)
 from pynumbra.core.resampling import InterpolationMethod, resample_image, warp_image_dvf
 from pynumbra.core.splits import (
     CaseRecord,
@@ -59,6 +75,7 @@ from pynumbra.core.transforms import AffineTransform
 
 __all__ = [
     "AffineTransform",
+    "BoundingBox3D",
     "CaseRecord",
     "CaseRef",
     "ClaimValue",
@@ -83,6 +100,8 @@ __all__ = [
     "JSONValue",
     "LongitudinalSeries",
     "MultimodalCase",
+    "MultimodalRadiomicsResult",
+    "NormMethod",
     "ProcessingStep",
     "RadiomicsResult",
     "RegistrationQCResult",
@@ -94,18 +113,25 @@ __all__ = [
     "TimepointRecord",
     "accumulate_eqd2_doses",
     "audit_tg263_names",
+    "build_radiomics_feature_table",
     "compute_bed",
     "compute_displacement_jacobian",
     "compute_dvh",
     "compute_eqd2",
+    "compute_mask_bounding_box_mm",
+    "crop_spatial_image",
+    "crop_to_mask_mm",
     "evaluate_dose_constraints",
     "evaluate_registration_qc",
+    "extract_multimodal_radiomics",
     "extract_radiomics_features",
     "group_kfold_cases",
     "group_split_cases",
     "leave_site_out_splits",
     "lps_to_ras_points",
     "map_roi_names",
+    "normalize_intensity",
     "resample_image",
+    "sanitize_identifiers",
     "warp_image_dvf",
 ]

@@ -9,13 +9,16 @@ from pynumbra.analysis.ablation import (
     run_modality_ablation,
 )
 from pynumbra.analysis.attribution import (
+    AttributionLocalizationResult,
     AttributionSanityResult,
     DeletionFaithfulnessPoint,
     DeletionFaithfulnessResult,
     IntegratedGradientsPlugin,
+    ROIAttributionSummary,
     compare_attribution_randomization,
     evaluate_deletion_faithfulness,
     integrated_gradients,
+    summarize_attribution_by_roi,
 )
 from pynumbra.analysis.channels import (
     ChannelAblationEntry,
@@ -36,8 +39,14 @@ from pynumbra.analysis.discovery import (
     discover_failure_modes,
 )
 from pynumbra.analysis.interventions import (
+    MaskPerturbationResult,
     OcclusionInterventionPlugin,
+    PerturbationStabilityResult,
+    PerturbMode,
+    evaluate_perturbation_stability,
+    perturb_mask_mm,
     run_occlusion_intervention,
+    summarize_feature_perturbation_stability,
 )
 from pynumbra.analysis.representation import (
     CKAResult,
@@ -76,6 +85,7 @@ __all__ = [
     "AnalysisPlugin",
     "AnalysisRequest",
     "AnalysisResult",
+    "AttributionLocalizationResult",
     "AttributionSanityResult",
     "CKAResult",
     "CalibrationResult",
@@ -95,10 +105,14 @@ __all__ = [
     "GroupSignalRecord",
     "IntegratedGradientsPlugin",
     "LayerChannelDiagnostics",
+    "MaskPerturbationResult",
     "ModalityAblationEntry",
     "ModalityAblationResult",
     "OcclusionInterventionPlugin",
+    "PerturbMode",
+    "PerturbationStabilityResult",
     "ProbabilityRecalibrator",
+    "ROIAttributionSummary",
     "RecalibrationMethod",
     "ReferencePCA",
     "RiskCoverageResult",
@@ -116,11 +130,13 @@ __all__ = [
     "discover_failure_modes",
     "ensemble_uncertainty",
     "evaluate_deletion_faithfulness",
+    "evaluate_perturbation_stability",
     "find_exact_duplicate_features",
     "fit_probability_recalibrator",
     "fit_reference_pca",
     "integrated_gradients",
     "linear_cka",
+    "perturb_mask_mm",
     "predictive_entropy",
     "rbf_cka",
     "risk_coverage_curve",
@@ -128,4 +144,6 @@ __all__ = [
     "run_modality_ablation",
     "run_occlusion_intervention",
     "selective_classification_curve",
+    "summarize_attribution_by_roi",
+    "summarize_feature_perturbation_stability",
 ]

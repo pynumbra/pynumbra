@@ -4,16 +4,25 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, cast
 
 import numpy as np
 
+from pynumbra.core.findings import Finding
 from pynumbra.core.image import ProcessingStep, SpatialImage
 from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import ContractViolationError, GeometryError, InputError
 
-__all__ = ["RadiomicsResult", "extract_radiomics_features"]
+__all__ = [
+    "MultimodalRadiomicsResult",
+    "RadiomicsResult",
+    "build_radiomics_feature_table",
+    "extract_multimodal_radiomics",
+    "extract_radiomics_features",
+]
 
 _FEATURE_UNITS: dict[str, str] = {
     "fo_mean": "intensity",
@@ -286,3 +295,347 @@ def extract_radiomics_features(
         units=units,
         lineage=(*image.lineage, step),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class MultimodalRadiomicsResult:
+    """Single-case deduplicated multi-modal, multi-ROI radiomics bundle.
+
+    Parameters
+    ----------
+    features : Mapping[str, float]
+        Read-only mapping from namespaced feature name to scalar value.
+    feature_groups : Mapping[str, tuple[str, ...]]
+        Read-only mapping from group key (``family:*``, ``modality:*``, ``roi:*``)
+        to ordered feature names.
+    modalities : tuple[str, ...]
+        Sorted modality names extracted for this case.
+    roi_names : tuple[str, ...]
+        Sorted ROI names evaluated for this case.
+    skipped_rois : tuple[str, ...]
+        ROIs skipped because voxel count fell below ``min_voxels``.
+    findings : tuple[Finding, ...]
+        Non-fatal findings (e.g., ``roi_below_min_voxels``).
+    """
+
+    features: Mapping[str, float]
+    feature_groups: Mapping[str, tuple[str, ...]]
+    modalities: tuple[str, ...]
+    roi_names: tuple[str, ...]
+    skipped_rois: tuple[str, ...]
+    findings: tuple[Finding, ...]
+
+    def __post_init__(self) -> None:
+        """Freeze internal feature and group mappings."""
+        object.__setattr__(
+            self,
+            "features",
+            MappingProxyType({str(k): float(v) for k, v in self.features.items()}),
+        )
+        object.__setattr__(
+            self,
+            "feature_groups",
+            MappingProxyType({str(k): tuple(v) for k, v in self.feature_groups.items()}),
+        )
+        object.__setattr__(self, "modalities", tuple(self.modalities))
+        object.__setattr__(self, "roi_names", tuple(self.roi_names))
+        object.__setattr__(self, "skipped_rois", tuple(self.skipped_rois))
+        object.__setattr__(self, "findings", tuple(self.findings))
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize multimodal radiomics features and groups to strict JSON."""
+        return {
+            "features": {
+                k: (float(v) if math.isfinite(v) else None)
+                for k, v in sorted(self.features.items())
+            },
+            "feature_groups": {k: list(v) for k, v in sorted(self.feature_groups.items())},
+            "modalities": list(self.modalities),
+            "roi_names": list(self.roi_names),
+            "skipped_rois": list(self.skipped_rois),
+            "findings": [finding.to_dict() for finding in self.findings],
+        }
+
+
+def _check_geom_match(
+    ref_img: SpatialImage,
+    other_img: SpatialImage,
+    label: str,
+    *,
+    affine_atol: float,
+) -> None:
+    rg = ref_img.geometry
+    og = other_img.geometry
+    if rg.shape != og.shape or rg.axes != og.axes:
+        raise GeometryError(
+            f"{label} shape/axes {(og.shape, og.axes)} do not match reference "
+            f"{(rg.shape, rg.axes)}."
+        )
+    if rg.coordinate_system != og.coordinate_system:
+        raise GeometryError(
+            f"{label} coordinate_system ({og.coordinate_system}) does not match "
+            f"reference ({rg.coordinate_system})."
+        )
+    if not np.allclose(rg.affine, og.affine, atol=affine_atol, rtol=0.0):
+        raise GeometryError(
+            f"{label} affine does not match reference within {affine_atol} mm tolerance."
+        )
+
+
+def extract_multimodal_radiomics(
+    images: Mapping[str, SpatialImage],
+    masks: Mapping[str, SpatialImage],
+    *,
+    bin_width: float = 25.0,
+    max_glcm_levels: int = 64,
+    min_voxels: int = 10,
+    deduplicate_shape: bool = True,
+    include_cross_modality_deltas: bool = False,
+    affine_atol: float = 1e-4,
+) -> MultimodalRadiomicsResult:
+    """Extract deduplicated multi-modal, multi-ROI 3D radiomics features.
+
+    When ``deduplicate_shape=True``, mask-only ``shape_*`` features are recorded
+    once per ROI as ``{roi}__shape_*`` rather than repeated per modality.
+
+    Parameters
+    ----------
+    images : Mapping[str, SpatialImage]
+        Non-empty mapping from modality name to co-registered 3D scalar volume.
+    masks : Mapping[str, SpatialImage]
+        Non-empty mapping from ROI name to co-registered boolean mask
+        (``intensity_unit == "mask"``).
+    bin_width : float, optional
+        Fixed intensity bin width forwarded to :func:`extract_radiomics_features`.
+        Defaults to ``25.0``.
+    max_glcm_levels : int, optional
+        GLCM quantization cap forwarded to :func:`extract_radiomics_features`.
+        Defaults to ``64``.
+    min_voxels : int, optional
+        Minimum active voxels required to extract an ROI (smaller ROIs are skipped
+        with a ``roi_below_min_voxels`` warning). Defaults to ``10``.
+    deduplicate_shape : bool, optional
+        Extract mask-only ``shape_*`` features once per ROI when ``True``. Defaults to ``True``.
+    include_cross_modality_deltas : bool, optional
+        When ``True`` and ``len(images) >= 2``, append pairwise mean differences
+        ``xmod__{roi}__{m2}_minus_{m1}_mean``. Defaults to ``False``.
+    affine_atol : float, optional
+        Affine matching tolerance in mm. Defaults to ``1e-4``.
+
+    Returns
+    -------
+    MultimodalRadiomicsResult
+        Deduplicated features, structured ``feature_groups``, skipped ROIs, and findings.
+    """
+    if not images:
+        raise InputError("images mapping must be non-empty.")
+    if not masks:
+        raise InputError("masks mapping must be non-empty.")
+    if isinstance(min_voxels, bool) or type(min_voxels) is not int or min_voxels < 2:
+        raise ContractViolationError(f"min_voxels must be an integer >= 2, got {min_voxels!r}.")
+
+    mod_names = tuple(sorted(str(k) for k in images))
+    roi_names = tuple(sorted(str(k) for k in masks))
+    ref_img = images[mod_names[0]]
+    if not isinstance(cast(Any, ref_img), SpatialImage):
+        raise ContractViolationError(f"images[{mod_names[0]!r}] must be a SpatialImage.")
+    for mod in mod_names[1:]:
+        img = images[mod]
+        if not isinstance(cast(Any, img), SpatialImage):
+            raise ContractViolationError(f"images[{mod!r}] must be a SpatialImage.")
+        _check_geom_match(ref_img, img, f"Modality {mod!r}", affine_atol=affine_atol)
+    for roi in roi_names:
+        msk = masks[roi]
+        if not isinstance(cast(Any, msk), SpatialImage):
+            raise ContractViolationError(f"masks[{roi!r}] must be a SpatialImage.")
+        if msk.array.dtype != np.dtype(np.bool_) or msk.intensity_unit != "mask":
+            raise ContractViolationError(
+                f"masks[{roi!r}] must be a boolean SpatialImage with intensity_unit='mask'."
+            )
+        _check_geom_match(ref_img, msk, f"Mask {roi!r}", affine_atol=affine_atol)
+
+    features: dict[str, float] = {}
+    groups: dict[str, list[str]] = {
+        "family:shape": [],
+        "family:first_order": [],
+        "family:glcm": [],
+    }
+    for mod in mod_names:
+        groups[f"modality:{mod}"] = []
+    for roi in roi_names:
+        groups[f"roi:{roi}"] = []
+    if include_cross_modality_deltas and len(mod_names) >= 2:
+        groups["family:cross_modality_delta"] = []
+
+    skipped_rois: list[str] = []
+    findings: list[Finding] = []
+
+    def _register(
+        feat_name: str,
+        val: float,
+        *,
+        family: str,
+        modality: str | None,
+        roi: str,
+    ) -> None:
+        features[feat_name] = float(val)
+        groups[family].append(feat_name)
+        groups[f"roi:{roi}"].append(feat_name)
+        if modality is not None:
+            groups[f"modality:{modality}"].append(feat_name)
+
+    for roi in roi_names:
+        msk_img = masks[roi]
+        m_arr = np.asarray(msk_img.array, dtype=np.bool_)
+        n_vox = int(np.count_nonzero(m_arr))
+        if n_vox < min_voxels:
+            skipped_rois.append(roi)
+            findings.append(
+                Finding(
+                    code="roi_below_min_voxels",
+                    severity="warning",
+                    message=(
+                        f"ROI '{roi}' has {n_vox} voxel(s) (< min_voxels={min_voxels}); skipped."
+                    ),
+                )
+            )
+            continue
+
+        shape_recorded = False
+        mod_means: dict[str, float] = {}
+        for mod in mod_names:
+            img = images[mod]
+            single = extract_radiomics_features(
+                img,
+                msk_img,
+                roi_name=roi,
+                bin_width=bin_width,
+                max_glcm_levels=max_glcm_levels,
+                affine_atol=affine_atol,
+            )
+            mod_means[mod] = single.features["fo_mean"]
+            for fk, fv in sorted(single.features.items()):
+                if fk.startswith("shape_"):
+                    if deduplicate_shape:
+                        if not shape_recorded:
+                            _register(
+                                f"{roi}__{fk}",
+                                fv,
+                                family="family:shape",
+                                modality=None,
+                                roi=roi,
+                            )
+                    else:
+                        _register(
+                            f"{mod}__{roi}__{fk}",
+                            fv,
+                            family="family:shape",
+                            modality=mod,
+                            roi=roi,
+                        )
+                elif fk.startswith("fo_"):
+                    _register(
+                        f"{mod}__{roi}__{fk}",
+                        fv,
+                        family="family:first_order",
+                        modality=mod,
+                        roi=roi,
+                    )
+                else:
+                    _register(
+                        f"{mod}__{roi}__{fk}",
+                        fv,
+                        family="family:glcm",
+                        modality=mod,
+                        roi=roi,
+                    )
+            shape_recorded = True
+
+        if include_cross_modality_deltas and len(mod_names) >= 2:
+            for i in range(len(mod_names)):
+                for j in range(i + 1, len(mod_names)):
+                    m1, m2 = mod_names[i], mod_names[j]
+                    _register(
+                        f"xmod__{roi}__{m2}_minus_{m1}_mean",
+                        mod_means[m2] - mod_means[m1],
+                        family="family:cross_modality_delta",
+                        modality=None,
+                        roi=roi,
+                    )
+
+    non_empty_groups = {k: tuple(v) for k, v in groups.items() if v}
+    return MultimodalRadiomicsResult(
+        features=features,
+        feature_groups=non_empty_groups,
+        modalities=mod_names,
+        roi_names=roi_names,
+        skipped_rois=tuple(skipped_rois),
+        findings=tuple(findings),
+    )
+
+
+def build_radiomics_feature_table(
+    records: Sequence[tuple[str, str, MultimodalRadiomicsResult]],
+    *,
+    modality_name: str = "multimodal_radiomics",
+) -> tuple[FeatureTable, dict[str, tuple[str, ...]]]:
+    """Assemble cohort-level :class:`FeatureTable` and merged ``feature_groups``.
+
+    Aligns the sorted union of feature names across all records, filling skipped
+    or absent ROI features explicitly with ``np.nan``.
+
+    Parameters
+    ----------
+    records : Sequence[tuple[str, str, MultimodalRadiomicsResult]]
+        Non-empty sequence of ``(sample_id, patient_id, result)`` tuples.
+    modality_name : str, optional
+        Modality label attached to the returned :class:`FeatureTable`.
+        Defaults to ``"multimodal_radiomics"``.
+
+    Returns
+    -------
+    tuple[FeatureTable, dict[str, tuple[str, ...]]]
+        Pair ``(feature_table, merged_feature_groups)``.
+    """
+    if not records:
+        raise InputError("records must contain at least one radiomics result.")
+
+    sample_ids: list[str] = []
+    patient_ids: list[str] = []
+    all_features: set[str] = set()
+    merged_groups: dict[str, set[str]] = {}
+    seen_samples: set[str] = set()
+
+    for sample_id, patient_id, res in records:
+        if not isinstance(cast(Any, res), MultimodalRadiomicsResult):
+            raise ContractViolationError(
+                "All record payloads must be MultimodalRadiomicsResult instances."
+            )
+        if sample_id in seen_samples:
+            raise ContractViolationError(f"Duplicate sample_id {sample_id!r} in radiomics records.")
+        seen_samples.add(sample_id)
+        sample_ids.append(sample_id)
+        patient_ids.append(patient_id)
+        all_features.update(res.features.keys())
+        for gname, gcols in res.feature_groups.items():
+            merged_groups.setdefault(gname, set()).update(gcols)
+
+    feature_names = tuple(sorted(all_features))
+    if not feature_names:
+        raise InputError("No extracted radiomic features found across input records.")
+
+    values = np.full((len(records), len(feature_names)), np.nan, dtype=np.float64)
+    col_idx = {name: idx for idx, name in enumerate(feature_names)}
+    for row_idx, (_sid, _pid, res) in enumerate(records):
+        for fname, fval in res.features.items():
+            values[row_idx, col_idx[fname]] = float(fval)
+
+    table = FeatureTable(
+        modality=modality_name,
+        sample_ids=tuple(sample_ids),
+        patient_ids=tuple(patient_ids),
+        feature_names=feature_names,
+        values=values,
+    )
+    groups_out = {k: tuple(sorted(v)) for k, v in sorted(merged_groups.items())}
+    return table, groups_out

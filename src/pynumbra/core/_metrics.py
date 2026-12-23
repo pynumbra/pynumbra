@@ -20,8 +20,10 @@ __all__ = [
     "fit_calibration_intercept",
     "fit_logistic_recalibration_2d",
     "fit_temperature_scaling",
+    "icc_absolute_agreement",
     "logit",
     "sigmoid",
+    "spearman_rank_correlation",
     "tie_aware_auroc",
 ]
 
@@ -470,3 +472,119 @@ def compute_binned_calibration(
         bin_accs.append(acc)
 
     return ece, mce, tuple(bin_counts), tuple(bin_confs), tuple(bin_accs)
+
+
+def _average_ranks(arr: NDArray[np.float64]) -> NDArray[np.float64]:
+    order = np.argsort(arr, kind="mergesort")
+    sorted_vals = arr[order]
+    ranks = np.empty(sorted_vals.size, dtype=np.float64)
+    idx = 0
+    n = int(sorted_vals.size)
+    while idx < n:
+        end = idx + 1
+        while end < n and sorted_vals[end] == sorted_vals[idx]:
+            end += 1
+        ranks[order[idx:end]] = 0.5 * ((idx + 1) + end)
+        idx = end
+    return ranks
+
+
+def spearman_rank_correlation(
+    a: NDArray[Any] | Sequence[float],
+    b: NDArray[Any] | Sequence[float],
+    *,
+    constant_value: float = float("nan"),
+) -> float:
+    """Compute dependency-free tie-aware Spearman rank correlation.
+
+    Parameters
+    ----------
+    a, b : array_like
+        Finite numeric arrays sharing identical shape. Flattened prior to ranking.
+    constant_value : float, optional
+        Value returned when either array has zero rank variance. Defaults to ``NaN``.
+
+    Returns
+    -------
+    float
+        Spearman rank correlation in ``[-1.0, 1.0]``, ``NaN`` if fewer than 3
+        elements are provided, or ``constant_value`` for degenerate constant inputs.
+    """
+    try:
+        x = np.asarray(a, dtype=np.float64).ravel()
+        y = np.asarray(b, dtype=np.float64).ravel()
+    except (TypeError, ValueError) as exc:
+        raise InputError(f"Arrays must be numeric for Spearman correlation: {exc}") from exc
+
+    if x.shape != y.shape:
+        raise InputError(
+            f"Arrays must share identical shape for Spearman correlation; "
+            f"got {x.shape} and {y.shape}."
+        )
+    if x.size < 3:
+        return float("nan")
+    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+        raise InputError("Arrays must contain only finite values for Spearman correlation.")
+
+    rx = _average_ranks(x)
+    ry = _average_ranks(y)
+    rx = rx - rx.mean()
+    ry = ry - ry.mean()
+    denom = float(np.sqrt(np.sum(rx * rx) * np.sum(ry * ry)))
+    if denom <= 1e-15:
+        return float(constant_value)
+    return float(np.sum(rx * ry) / denom)
+
+
+def icc_absolute_agreement(
+    a: NDArray[Any] | Sequence[float],
+    b: NDArray[Any] | Sequence[float],
+) -> float:
+    """Compute two-way random-effects absolute-agreement single-measure ICC(A,1).
+
+    Evaluated for ``k = 2`` paired measurements (e.g., baseline vs. perturbed).
+
+    Parameters
+    ----------
+    a, b : array_like
+        1D equal-length finite numeric arrays.
+
+    Returns
+    -------
+    float
+        ICC(A,1) coefficient (``1.0`` for identical constant vectors, ``NaN`` when
+        ``n < 3`` or when the denominator is degenerate).
+    """
+    try:
+        x = np.asarray(a, dtype=np.float64)
+        y = np.asarray(b, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise InputError(f"Arrays must be numeric for ICC(A,1): {exc}") from exc
+
+    if x.ndim != 1 or y.ndim != 1 or x.shape != y.shape:
+        raise InputError(
+            f"Arrays must be 1D with equal length for ICC(A,1); got {x.shape} and {y.shape}."
+        )
+    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+        raise InputError("Arrays must contain only finite values for ICC(A,1).")
+
+    n = int(x.size)
+    if n < 3:
+        return float("nan")
+
+    mat = np.column_stack([x, y])
+    k = 2
+    grand_mean = float(np.mean(mat))
+    row_means = np.mean(mat, axis=1)
+    col_means = np.mean(mat, axis=0)
+    ss_rows = k * float(np.sum((row_means - grand_mean) ** 2))
+    ss_cols = n * float(np.sum((col_means - grand_mean) ** 2))
+    ss_tot = float(np.sum((mat - grand_mean) ** 2))
+    ss_err = max(0.0, ss_tot - ss_rows - ss_cols)
+    ms_r = ss_rows / (n - 1)
+    ms_c = ss_cols / (k - 1)
+    ms_e = ss_err / ((n - 1) * (k - 1))
+    denom = ms_r + (k - 1) * ms_e + (k / n) * (ms_c - ms_e)
+    if denom <= 1e-15:
+        return 1.0 if ss_tot <= 1e-15 else float("nan")
+    return float((ms_r - ms_e) / denom)
