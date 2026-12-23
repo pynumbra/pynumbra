@@ -859,7 +859,7 @@ def test_studio_html_wcag_aa_contrast_and_accessibility_contracts() -> None:
         "drawNeutralDeltaCanvas",
         "copyWithFeedback",
         'id="exp-arch-shell"',
-        "min-width:${Math.min(totalW, 640)}px",
+        "const isNarrow = availW < 720;",
         "zero_fraction",
         "placedLabels",
     ):

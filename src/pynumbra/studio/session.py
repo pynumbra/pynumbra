@@ -699,6 +699,22 @@ class StudioSession:
             if self.kaplan_meier is not None
             else cached_map.get("kaplan_meier")
         )
+        cls_dict = (
+            self.classification.to_dict()
+            if self.classification is not None
+            else cached_map.get("classification")
+        )
+        surv_dict = (
+            self.survival.to_dict() if self.survival is not None else cached_map.get("survival")
+        )
+        cls_n: Any = (
+            cast(dict[str, Any], cls_dict).get("n_samples") if isinstance(cls_dict, dict) else None
+        )
+        surv_n: Any = (
+            cast(dict[str, Any], surv_dict).get("n_samples")
+            if isinstance(surv_dict, dict)
+            else None
+        )
         return {
             "calibration": (
                 self.calibration.to_dict()
@@ -717,11 +733,7 @@ class StudioSession:
                 if self.dose_evaluation is not None
                 else cached_map.get("dose_evaluation")
             ),
-            "classification": (
-                self.classification.to_dict()
-                if self.classification is not None
-                else cached_map.get("classification")
-            ),
+            "classification": cls_dict,
             "classification_curves": (
                 self.classification_curves.to_dict()
                 if self.classification_curves is not None
@@ -732,9 +744,7 @@ class StudioSession:
                 if self.classification_ci is not None
                 else cached_map.get("classification_ci")
             ),
-            "survival": (
-                self.survival.to_dict() if self.survival is not None else cached_map.get("survival")
-            ),
+            "survival": surv_dict,
             "kaplan_meier": km_payload,
             "kaplan_meier_at_risk_summary": _summarize_km_at_risk(km_payload),
             "stratified_km": (
@@ -762,6 +772,20 @@ class StudioSession:
                 if self.external_validation is not None
                 else cached_map.get("external_validation")
             ),
+            "cohort_scope_notes": {
+                "classification": (
+                    f"Standalone n={cls_n} synthetic classification "
+                    f"fixture (not derived from the {len(self.cases)} Tab 4 imaging cases)."
+                )
+                if self.is_synthetic_demo and isinstance(cls_n, int) and cls_n != len(self.cases)
+                else None,
+                "survival": (
+                    f"Standalone n={surv_n} synthetic survival "
+                    f"fixture (not derived from the {len(self.cases)} Tab 4 imaging cases)."
+                )
+                if self.is_synthetic_demo and isinstance(surv_n, int) and surv_n != len(self.cases)
+                else None,
+            },
         }
 
     def interventions_payload(self) -> dict[str, Any]:
@@ -1441,7 +1465,9 @@ def build_demo_session() -> StudioSession:
         err_img = build_error_map(pred_img, ref_img)
         seg = evaluate_segmentation(pred_img, ref_img, structure_name="target")
 
-        ref_dose_arr = (60.0 * np.exp(-dist2_gt / 36.0)).astype(np.float32)
+        # Include a realistic low-dose beam-spill gradient so OAR_SpinalCord DVH is non-degenerate
+        oar_spill = (8.5 * np.exp(-((yy - 45.0) ** 2 + (xx - 31.0) ** 2) / 90.0)).astype(np.float32)
+        ref_dose_arr = (60.0 * np.exp(-dist2_gt / 36.0) + oar_spill).astype(np.float32)
         dose_shift_x = 0.85 if cid == "DEMO_01" else 0.5 * shift_x
         dose_amp_drop = 2.6 if cid == "DEMO_01" else 1.5 * abs(shift_x)
         dose_sigma2 = 38.5 if cid == "DEMO_01" else 36.0
@@ -1451,6 +1477,7 @@ def build_demo_session() -> StudioSession:
                 -((zz - 10.0) ** 2 + (yy - 28.0) ** 2 + (xx - (20.0 + dose_shift_x)) ** 2)
                 / dose_sigma2
             )
+            + 0.92 * oar_spill
         ).astype(np.float32)
         dose_img = SpatialImage(array=pred_dose_arr, geometry=geom, intensity_unit="Gy")
         ref_dose_img = SpatialImage(array=ref_dose_arr, geometry=geom, intensity_unit="Gy")

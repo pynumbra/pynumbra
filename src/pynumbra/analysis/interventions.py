@@ -355,27 +355,108 @@ def _edt_1d_weighted(f: NDArray[np.float64], spacing: float) -> NDArray[np.float
     return out
 
 
+def _edt_1d_binary_axis0(
+    mask_bool: NDArray[np.bool_],
+    spacing: float,
+) -> NDArray[np.float64]:
+    """Exact vectorized O(N) squared 1D EDT along axis 0 from binary ``mask_bool``."""
+    s0 = mask_bool.shape[0]
+    zeros = ~mask_bool
+    idx = np.arange(s0, dtype=np.int64).reshape((s0, 1, 1))
+    s_sq = spacing * spacing
+
+    fwd_idx = np.maximum.accumulate(np.where(zeros, idx, -1), axis=0)
+    has_fwd = fwd_idx >= 0
+    d_fwd = np.where(has_fwd, ((idx - np.where(has_fwd, fwd_idx, idx)) ** 2) * s_sq, math.inf)
+
+    bwd_rev = np.minimum.accumulate(np.where(zeros[::-1], idx[::-1], s0), axis=0)
+    bwd_idx = bwd_rev[::-1]
+    has_bwd = bwd_idx < s0
+    d_bwd = np.where(has_bwd, ((np.where(has_bwd, bwd_idx, idx) - idx) ** 2) * s_sq, math.inf)
+    return np.asarray(np.minimum(d_fwd, d_bwd), dtype=np.float64)
+
+
+def _edt_1d_batch_exact(
+    dist_sq_2d: NDArray[np.float64],
+    spacing: float,
+    *,
+    max_chunk_bytes: int = 32 * 1024 * 1024,
+) -> NDArray[np.float64]:
+    """Exact chunked-vectorized 1D squared EDT over rows of ``dist_sq_2d`` (shape ``(m, n)``)."""
+    m, n = dist_sq_2d.shape
+    if m == 0 or n == 0:
+        return dist_sq_2d.copy()
+    if n > 256:
+        out_fh = np.empty_like(dist_sq_2d)
+        for r in range(m):
+            out_fh[r] = _edt_1d_weighted(dist_sq_2d[r], spacing)
+        return out_fh
+
+    coords = np.arange(n, dtype=np.float64)
+    offset_sq = ((coords[:, None] - coords[None, :]) ** 2) * (spacing * spacing)
+    bytes_per_row = max(n * n * 8, 1)
+    chunk_rows = max(1, min(m, max_chunk_bytes // bytes_per_row))
+    out = np.empty_like(dist_sq_2d)
+    for start in range(0, m, chunk_rows):
+        stop = min(m, start + chunk_rows)
+        # (chunk, 1, n) + (1, n, n) -> min over p (last axis)
+        block = dist_sq_2d[start:stop]
+        out[start:stop] = np.min(block[:, None, :] + offset_sq[None, :, :], axis=2)
+    return out
+
+
 def _edt_3d_numpy(
     mask_bool: NDArray[np.bool_],
     spacing: tuple[float, float, float],
 ) -> NDArray[np.float64]:
-    """Exact pure-NumPy 3D anisotropic Euclidean distance transform (zeros at ``False``)."""
-    dist_sq = np.where(mask_bool, math.inf, 0.0).astype(np.float64)
-    if not np.any(dist_sq == 0.0):
-        return np.full(mask_bool.shape, math.inf, dtype=np.float64)
+    """Exact pure-NumPy 3D anisotropic Euclidean distance transform (zeros at ``False``).
+
+    Uses a vectorized ``O(N)`` forward/backward pass along axis 0 followed by
+    exact chunked-vectorized 1D parabolic passes along axes 1 and 2 (falling back
+    to O(n) Felzenszwalb-Huttenlocher lines when any dimension exceeds 256).
+    """
     if not np.any(mask_bool):
         return np.zeros(mask_bool.shape, dtype=np.float64)
+    if np.all(mask_bool):
+        return np.full(mask_bool.shape, math.inf, dtype=np.float64)
 
+    # Pre-crop inner-object EDTs to the active bounding box padded by 1 zero border voxel.
     s0, s1, s2 = mask_bool.shape
-    for j in range(s1):
-        for i in range(s2):
-            dist_sq[:, j, i] = _edt_1d_weighted(dist_sq[:, j, i], spacing[0])
-    for k in range(s0):
-        for i in range(s2):
-            dist_sq[k, :, i] = _edt_1d_weighted(dist_sq[k, :, i], spacing[1])
-    for k in range(s0):
-        for j in range(s1):
-            dist_sq[k, j, :] = _edt_1d_weighted(dist_sq[k, j, :], spacing[2])
+    nz0 = np.flatnonzero(np.any(mask_bool, axis=(1, 2)))
+    nz1 = np.flatnonzero(np.any(mask_bool, axis=(0, 2)))
+    nz2 = np.flatnonzero(np.any(mask_bool, axis=(0, 1)))
+    lo0, hi0 = max(0, int(nz0[0]) - 1), min(s0, int(nz0[-1]) + 2)
+    lo1, hi1 = max(0, int(nz1[0]) - 1), min(s1, int(nz1[-1]) + 2)
+    lo2, hi2 = max(0, int(nz2[0]) - 1), min(s2, int(nz2[-1]) + 2)
+    is_cropped = (hi0 - lo0) * (hi1 - lo1) * (hi2 - lo2) < (s0 * s1 * s2)
+    if is_cropped:
+        sub = mask_bool[lo0:hi0, lo1:hi1, lo2:hi2]
+        # Only safe to crop when every active face is separated from the full border by False.
+        if (
+            not np.any(sub[0])
+            and not np.any(sub[-1])
+            and not np.any(sub[:, 0])
+            and not np.any(sub[:, -1])
+            and not np.any(sub[:, :, 0])
+            and not np.any(sub[:, :, -1])
+        ):
+            full_out = np.zeros(mask_bool.shape, dtype=np.float64)
+            full_out[lo0:hi0, lo1:hi1, lo2:hi2] = _edt_3d_numpy(sub, spacing)
+            return full_out
+
+    # Pass 0: exact vectorized nearest-zero scan along axis 0.
+    dist_sq = _edt_1d_binary_axis0(mask_bool, spacing[0])
+
+    # Pass 1: exact 1D EDT along axis 1.
+    d1 = np.transpose(dist_sq, (0, 2, 1)).reshape((s0 * s2, s1))
+    d1 = _edt_1d_batch_exact(np.ascontiguousarray(d1), spacing[1])
+    dist_sq = np.transpose(d1.reshape((s0, s2, s1)), (0, 2, 1))
+
+    # Pass 2: exact 1D EDT along axis 2.
+    d2 = dist_sq.reshape((s0 * s1, s2))
+    d2 = _edt_1d_batch_exact(np.ascontiguousarray(d2), spacing[2])
+    dist_sq = d2.reshape((s0, s1, s2))
+
     return np.asarray(np.sqrt(dist_sq), dtype=np.float64)
 
 

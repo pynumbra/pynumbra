@@ -61,6 +61,9 @@ class DicomSeriesSummary:
         Consistent image row count, or ``None`` if absent or inconsistent across files.
     columns : int | None
         Consistent image column count, or ``None`` if absent or inconsistent across files.
+    n_frames : int | None, optional
+        Consistent ``NumberOfFrames`` count (e.g., multi-frame ``RTDOSE`` or ``SEG``),
+        or ``None`` if absent or inconsistent across files.
     """
 
     series_key: str
@@ -73,6 +76,7 @@ class DicomSeriesSummary:
     files: tuple[Path, ...]
     rows: int | None
     columns: int | None
+    n_frames: int | None = None
 
 
 @dataclass(frozen=True)
@@ -219,7 +223,9 @@ def discover_dicom_series(
     )
 
     skipped: list[tuple[Path, str]] = []
-    grouped: dict[str, list[tuple[Path, str | None, str, str, int | None, int | None]]] = {}
+    grouped: dict[
+        str, list[tuple[Path, str | None, str, str, int | None, int | None, int | None]]
+    ] = {}
 
     for path in candidates:
         rel_parts = path.relative_to(root).parts
@@ -251,12 +257,14 @@ def discover_dicom_series(
         try:
             rows = optional_int(ds, "Rows")
             cols = optional_int(ds, "Columns")
+            n_frames = optional_int(ds, "NumberOfFrames")
         except InputError:
             rows = None
             cols = None
+            n_frames = None
 
         grouped.setdefault(series_uid, []).append(
-            (path, study_uid, modality, sop_class_uid, rows, cols)
+            (path, study_uid, modality, sop_class_uid, rows, cols, n_frames)
         )
 
     summaries: list[DicomSeriesSummary] = []
@@ -272,6 +280,7 @@ def discover_dicom_series(
         sop_name = UID(sop_uid).name if sop_uid else "Mixed/Unknown"
         rows = _consistent_dim([rec[4] for rec in records_sorted])
         cols = _consistent_dim([rec[5] for rec in records_sorted])
+        n_frames = _consistent_dim([rec[6] for rec in records_sorted])
 
         summaries.append(
             DicomSeriesSummary(
@@ -285,6 +294,7 @@ def discover_dicom_series(
                 files=files,
                 rows=rows,
                 columns=cols,
+                n_frames=n_frames,
             )
         )
 

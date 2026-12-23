@@ -17,7 +17,11 @@ from pynumbra.models.contracts import (
 )
 from pynumbra.models.graph import ExecutedGraph, GraphEdge, GraphNode, trace_executed_graph
 from pynumbra.models.monai import MonaiSlidingWindowAdapter
-from pynumbra.models.pytorch import PyTorchModelAdapter, load_torch_state_dict
+from pynumbra.models.pytorch import (
+    PyTorchModelAdapter,
+    load_torch_state_dict,
+    randomize_pytorch_model,
+)
 from pynumbra.models.sklearn import ScikitLearnModelAdapter
 
 __all__ = [
@@ -38,5 +42,6 @@ __all__ = [
     "ScikitLearnModelAdapter",
     "TargetSpec",
     "load_torch_state_dict",
+    "randomize_pytorch_model",
     "trace_executed_graph",
 ]

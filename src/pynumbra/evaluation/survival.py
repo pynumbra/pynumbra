@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import NormalDist
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -18,11 +19,21 @@ from pynumbra.errors import ContractViolationError, InputError
 
 __all__ = [
     "CompetingRisksResult",
+    "IntegratedBrierResult",
     "KaplanMeierResult",
+    "SiteSurvivalReport",
+    "SiteSurvivalSummary",
+    "SurvivalCalibrationBin",
+    "SurvivalHorizonCalibration",
     "SurvivalMetrics",
+    "SurvivalRecalibrator",
+    "compute_integrated_brier_score",
     "compute_kaplan_meier",
     "evaluate_competing_risks",
+    "evaluate_site_survival",
     "evaluate_survival",
+    "evaluate_survival_calibration",
+    "fit_survival_recalibrator",
 ]
 
 _EMPTY_BRIER: Mapping[float, float | None] = MappingProxyType({})
@@ -793,5 +804,762 @@ def compute_kaplan_meier(
         censored_survival=np.asarray(cens_s_list, dtype=np.float64),
         at_risk_table=tuple(at_risk_rows),
         median_survival=median_survival,
+        findings=tuple(findings),
+    )
+
+
+def _validate_survival_arrays(
+    event_times: ArrayLike,
+    event_observed: ArrayLike,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    t_raw = np.asarray(event_times)
+    e_raw = np.asarray(event_observed)
+    if t_raw.ndim != 1 or e_raw.ndim != 1 or t_raw.size == 0 or t_raw.size != e_raw.size:
+        raise InputError("event_times and event_observed must be non-empty 1D equal-length arrays.")
+    if np.issubdtype(t_raw.dtype, np.bool_):
+        raise ContractViolationError("event_times must be numeric, not booleans.")
+    try:
+        times = np.asarray(t_raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ContractViolationError(f"event_times must be numeric: {exc}") from exc
+    if not np.all(np.isfinite(times)) or np.any(times < 0.0):
+        raise InputError("event_times must be finite and non-negative.")
+
+    if np.issubdtype(e_raw.dtype, np.bool_):
+        events = e_raw.astype(np.bool_)
+    else:
+        try:
+            e_float = np.asarray(e_raw, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ContractViolationError(
+                f"event_observed must be binary numeric or bool: {exc}"
+            ) from exc
+        if not np.all(np.isfinite(e_float)) or not np.all((e_float == 0.0) | (e_float == 1.0)):
+            raise InputError("event_observed must contain only binary values {0, 1}.")
+        events = e_float == 1.0
+    return times, events
+
+
+def _km_survival_at_horizon(
+    times: NDArray[np.float64],
+    events: NDArray[np.bool_],
+    horizon: float,
+) -> float:
+    """Evaluate right-continuous Kaplan-Meier survival estimate ``S(horizon)``."""
+    ev_times = np.unique(times[events & (times <= horizon)])
+    surv = 1.0
+    for t_k in ev_times:
+        n_risk = int(np.count_nonzero(times >= t_k))
+        d_k = int(np.count_nonzero((times == t_k) & events))
+        if n_risk > 0:
+            surv *= 1.0 - (d_k / n_risk)
+    return float(max(0.0, min(1.0, surv)))
+
+
+def _cloglog_survival(probs: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Map survival probability ``S in (0, 1)`` to ``log(-log(S))`` (higher = higher risk)."""
+    eps = 1e-6
+    clipped = np.clip(probs, eps, 1.0 - eps)
+    return np.asarray(np.log(-np.log(clipped)), dtype=np.float64)
+
+
+def _inv_cloglog_survival(eta: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Map linear predictor ``eta`` to survival probability ``exp(-exp(eta))``."""
+    eta_clip = np.clip(eta, -20.0, 20.0)
+    return np.asarray(np.exp(-np.exp(eta_clip)), dtype=np.float64)
+
+
+def _clean_opt_float(val: float | None) -> float | None:
+    if val is None:
+        return None
+    return float(val) if math.isfinite(val) else None
+
+
+@dataclass(frozen=True, slots=True)
+class IntegratedBrierResult:
+    """Graf et al. (1999) IPCW Integrated Brier Score across evaluation horizons.
+
+    Attributes
+    ----------
+    ibs : float | None
+        Trapezoidal time-normalized integrated IPCW Brier score across valid horizons
+        (lower is better; ``0.25`` corresponds to uninformative 50% predictions).
+    horizons : tuple[float, ...]
+        Sorted evaluation horizons ``tau`` (same time units as ``event_times``).
+    brier_scores : tuple[float | None, ...]
+        Per-horizon IPCW Brier scores aligned with ``horizons``.
+    n_valid_horizons : int
+        Count of horizons with finite IPCW Brier estimates.
+    findings : tuple[Finding, ...]
+        Diagnostic warnings (e.g., horizons beyond censoring support).
+    """
+
+    ibs: float | None
+    horizons: tuple[float, ...]
+    brier_scores: tuple[float | None, ...]
+    n_valid_horizons: int
+    findings: tuple[Finding, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize integrated Brier score summary to strict JSON."""
+        return {
+            "ibs": _clean_opt_float(self.ibs),
+            "horizons": list(self.horizons),
+            "brier_scores": [_clean_opt_float(b) for b in self.brier_scores],
+            "n_valid_horizons": self.n_valid_horizons,
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def compute_integrated_brier_score(
+    event_times: ArrayLike,
+    event_observed: ArrayLike,
+    survival_probs_by_horizon: Mapping[float, ArrayLike],
+) -> IntegratedBrierResult:
+    """Compute time-normalized trapezoidal IPCW Integrated Brier Score (IBS).
+
+    Parameters
+    ----------
+    event_times : array_like
+        1D non-negative follow-up times.
+    event_observed : array_like
+        1D binary event indicators (``1`` = event, ``0`` = right-censored).
+    survival_probs_by_horizon : Mapping[float, array_like]
+        Mapping of at least two positive finite horizons ``tau`` (same time unit as
+        ``event_times``) to predicted survival probabilities ``P(T > tau)`` in ``[0, 1]``.
+
+    Returns
+    -------
+    IntegratedBrierResult
+        Integrated Brier score, per-horizon scores, and support warnings.
+    """
+    times, events = _validate_survival_arrays(event_times, event_observed)
+    if len(survival_probs_by_horizon) < 2:
+        raise InputError("compute_integrated_brier_score requires at least 2 horizons.")
+
+    sorted_items: list[tuple[float, NDArray[np.float64]]] = []
+    for raw_tau, probs in survival_probs_by_horizon.items():
+        if type(raw_tau) is bool or not math.isfinite(float(raw_tau)) or float(raw_tau) <= 0.0:
+            raise ContractViolationError(f"Horizon must be finite and > 0, got {raw_tau!r}.")
+        arr = np.asarray(probs, dtype=np.float64)
+        if arr.ndim != 1 or arr.size != times.size:
+            raise InputError(
+                f"Survival probabilities at horizon {raw_tau} must have shape ({times.size},)."
+            )
+        if not np.all(np.isfinite(arr)) or np.any(arr < 0.0) or np.any(arr > 1.0):
+            raise InputError(f"Survival probabilities at horizon {raw_tau} must lie in [0, 1].")
+        sorted_items.append((float(raw_tau), arr))
+    sorted_items.sort(key=lambda item: item[0])
+
+    cens_times, g_vals = _kaplan_meier_censoring_jumps(times, events)
+    horizons: list[float] = []
+    scores: list[float | None] = []
+    valid_t: list[float] = []
+    valid_b: list[float] = []
+    dropped: list[float] = []
+
+    for tau, arr in sorted_items:
+        b = _compute_ipcw_brier_at_horizon(times, events, arr, tau, cens_times, g_vals)
+        horizons.append(tau)
+        scores.append(b)
+        if b is not None and math.isfinite(b):
+            valid_t.append(tau)
+            valid_b.append(b)
+        else:
+            dropped.append(tau)
+
+    findings: list[Finding] = []
+    if dropped:
+        findings.append(
+            Finding(
+                code="ipcw_horizon_beyond_support",
+                severity="warning",
+                message=(
+                    f"IPCW Brier undefined beyond censoring support for horizon(s) {dropped}."
+                ),
+            )
+        )
+
+    ibs: float | None = None
+    if len(valid_t) >= 2 and (valid_t[-1] - valid_t[0]) > 0.0:
+        t_arr = np.asarray(valid_t, dtype=np.float64)
+        b_arr = np.asarray(valid_b, dtype=np.float64)
+        area = float(np.sum(0.5 * (b_arr[:-1] + b_arr[1:]) * (t_arr[1:] - t_arr[:-1])))
+        ibs = area / float(t_arr[-1] - t_arr[0])
+    else:
+        findings.append(
+            Finding(
+                code="ibs_insufficient_horizons",
+                severity="warning",
+                message="Fewer than 2 valid horizons remained; IBS could not be integrated.",
+            )
+        )
+
+    return IntegratedBrierResult(
+        ibs=ibs,
+        horizons=tuple(horizons),
+        brier_scores=tuple(scores),
+        n_valid_horizons=len(valid_t),
+        findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SurvivalCalibrationBin:
+    """One bin of a horizon-specific survival calibration reliability curve."""
+
+    bin_index: int
+    n_samples: int
+    mean_predicted_risk: float
+    observed_event_rate: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize calibration bin to JSON."""
+        return {
+            "bin_index": self.bin_index,
+            "n_samples": self.n_samples,
+            "mean_predicted_risk": self.mean_predicted_risk,
+            "observed_event_rate": self.observed_event_rate,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SurvivalHorizonCalibration:
+    """Horizon-specific survival calibration summary (KM observed vs predicted event risk)."""
+
+    horizon: float
+    n_samples: int
+    expected_event_rate: float
+    observed_event_rate: float
+    oe_ratio: float | None
+    ipcw_brier: float | None
+    bins: tuple[SurvivalCalibrationBin, ...]
+    findings: tuple[Finding, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize horizon calibration summary to strict JSON."""
+        return {
+            "horizon": self.horizon,
+            "n_samples": self.n_samples,
+            "expected_event_rate": self.expected_event_rate,
+            "observed_event_rate": self.observed_event_rate,
+            "oe_ratio": _clean_opt_float(self.oe_ratio),
+            "ipcw_brier": _clean_opt_float(self.ipcw_brier),
+            "bins": [b.to_dict() for b in self.bins],
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def evaluate_survival_calibration(
+    event_times: ArrayLike,
+    event_observed: ArrayLike,
+    survival_probs: ArrayLike,
+    horizon: float,
+    *,
+    n_bins: int = 5,
+) -> SurvivalHorizonCalibration:
+    """Evaluate horizon-specific survival calibration comparing ``1 - S(tau)`` to KM risk.
+
+    Parameters
+    ----------
+    event_times : array_like
+        1D non-negative follow-up times.
+    event_observed : array_like
+        1D binary event indicators (``1`` = event, ``0`` = censored).
+    survival_probs : array_like
+        1D predicted survival probabilities ``P(T > horizon)`` in ``[0, 1]``.
+    horizon : float
+        Positive finite evaluation time horizon ``tau``.
+    n_bins : int, optional
+        Number of quantile risk bins for the reliability curve (defaults to ``5``).
+    """
+    times, events = _validate_survival_arrays(event_times, event_observed)
+    if type(horizon) is bool or not math.isfinite(float(horizon)) or float(horizon) <= 0.0:
+        raise ContractViolationError(f"horizon must be finite and > 0, got {horizon!r}.")
+    tau = float(horizon)
+    if type(n_bins) is bool or n_bins < 1:
+        raise ContractViolationError("n_bins must be an integer >= 1.")
+
+    s_probs = np.asarray(survival_probs, dtype=np.float64)
+    if s_probs.ndim != 1 or s_probs.size != times.size:
+        raise InputError(f"survival_probs must have shape ({times.size},).")
+    if not np.all(np.isfinite(s_probs)) or np.any(s_probs < 0.0) or np.any(s_probs > 1.0):
+        raise InputError("survival_probs must be finite and within [0, 1].")
+
+    pred_risk = 1.0 - s_probs
+    expected = float(np.mean(pred_risk))
+    observed = 1.0 - _km_survival_at_horizon(times, events, tau)
+    oe_ratio = (observed / expected) if expected > 1e-12 else None
+
+    cens_times, g_vals = _kaplan_meier_censoring_jumps(times, events)
+    ipcw_brier = _compute_ipcw_brier_at_horizon(times, events, s_probs, tau, cens_times, g_vals)
+
+    order = np.argsort(pred_risk, kind="mergesort")
+    chunks = np.array_split(order, min(n_bins, int(times.size)))
+    bins: list[SurvivalCalibrationBin] = []
+    for idx, ch in enumerate(chunks):
+        if ch.size == 0:
+            continue
+        obs_bin = 1.0 - _km_survival_at_horizon(times[ch], events[ch], tau)
+        bins.append(
+            SurvivalCalibrationBin(
+                bin_index=idx,
+                n_samples=int(ch.size),
+                mean_predicted_risk=float(np.mean(pred_risk[ch])),
+                observed_event_rate=obs_bin,
+            )
+        )
+
+    findings: list[Finding] = []
+    if oe_ratio is not None and abs(oe_ratio - 1.0) >= 0.15:
+        findings.append(
+            Finding(
+                code="survival_calibration_mean_drift",
+                severity="warning",
+                message=(
+                    f"Horizon {tau:g} observed/expected event ratio is {oe_ratio:.3f} "
+                    f"(observed={observed:.3f}, expected={expected:.3f})."
+                ),
+            )
+        )
+
+    return SurvivalHorizonCalibration(
+        horizon=tau,
+        n_samples=int(times.size),
+        expected_event_rate=expected,
+        observed_event_rate=observed,
+        oe_ratio=oe_ratio,
+        ipcw_brier=ipcw_brier,
+        bins=tuple(bins),
+        findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SurvivalRecalibrator:
+    """Frozen proportional-hazards cloglog survival recalibrator fit strictly out-of-sample.
+
+    Applies ``S_cal(tau | S_raw) = exp(-exp(intercept + slope * log(-log(S_raw))))``.
+    """
+
+    method: Literal["baseline_hazard", "slope_intercept"]
+    horizon: float
+    intercept: float
+    slope: float
+    converged: bool
+    n_fit_samples: int
+
+    def transform(self, survival_probs: ArrayLike) -> NDArray[np.float64]:
+        """Apply frozen survival recalibration parameters to out-of-sample predictions."""
+        arr = np.asarray(survival_probs, dtype=np.float64)
+        if arr.ndim != 1 or arr.size == 0:
+            raise InputError("survival_probs must be a non-empty 1D array.")
+        if not np.all(np.isfinite(arr)) or np.any(arr < 0.0) or np.any(arr > 1.0):
+            raise InputError("survival_probs must be finite and within [0, 1].")
+        eta = self.intercept + self.slope * _cloglog_survival(arr)
+        return _inv_cloglog_survival(eta)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize recalibrator parameters to strict JSON."""
+        return {
+            "method": self.method,
+            "horizon": self.horizon,
+            "intercept": self.intercept,
+            "slope": self.slope,
+            "converged": self.converged,
+            "n_fit_samples": self.n_fit_samples,
+        }
+
+
+def _ipcw_binary_targets(
+    times: NDArray[np.float64],
+    events: NDArray[np.bool_],
+    tau: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
+    """Return IPCW weights, binary event indicators ``I(T <= tau)``, and included mask."""
+    cens_times, g_vals = _kaplan_meier_censoring_jumps(times, events)
+    n = times.size
+    weights = np.zeros(n, dtype=np.float64)
+    y_ev = np.zeros(n, dtype=np.float64)
+    included = np.zeros(n, dtype=np.bool_)
+    g_tau = _eval_censoring_survival(cens_times, g_vals, tau, strict_before=False)
+    for i in range(n):
+        t_i = float(times[i])
+        if t_i <= tau and bool(events[i]):
+            g_ti = _eval_censoring_survival(cens_times, g_vals, t_i, strict_before=True)
+            if g_ti > 1e-12:
+                weights[i] = 1.0 / g_ti
+                y_ev[i] = 1.0
+                included[i] = True
+        elif t_i > tau and g_tau > 1e-12:
+            weights[i] = 1.0 / g_tau
+            y_ev[i] = 0.0
+            included[i] = True
+    return weights, y_ev, included
+
+
+def fit_survival_recalibrator(
+    event_times: ArrayLike,
+    event_observed: ArrayLike,
+    survival_probs: ArrayLike,
+    horizon: float,
+    *,
+    method: Literal["baseline_hazard", "slope_intercept"] = "baseline_hazard",
+    l2_reg: float = 1e-4,
+    max_iter: int = 100,
+) -> SurvivalRecalibrator:
+    """Fit a leak-free IPCW cloglog survival recalibrator on a calibration split.
+
+    Parameters
+    ----------
+    event_times : array_like
+        1D non-negative follow-up times from the calibration split.
+    event_observed : array_like
+        1D binary event indicators aligned with ``event_times``.
+    survival_probs : array_like
+        1D raw predicted survival probabilities ``P(T > horizon)`` in ``[0, 1]``.
+    horizon : float
+        Positive finite evaluation horizon ``tau``.
+    method : {"baseline_hazard", "slope_intercept"}, optional
+        ``"baseline_hazard"`` shifts only the baseline cumulative hazard (fixes
+        ``slope=1.0``). ``"slope_intercept"`` fits both calibration intercept and slope.
+    l2_reg : float, optional
+        Mild L2 regularization on slope deviation ``(slope - 1)^2`` and intercept.
+    max_iter : int, optional
+        Maximum Newton/damped gradient iterations.
+    """
+    if method not in ("baseline_hazard", "slope_intercept"):
+        raise ContractViolationError(f"Unsupported survival recalibration method: {method!r}.")
+    times, events = _validate_survival_arrays(event_times, event_observed)
+    if type(horizon) is bool or not math.isfinite(float(horizon)) or float(horizon) <= 0.0:
+        raise ContractViolationError(f"horizon must be finite and > 0, got {horizon!r}.")
+    tau = float(horizon)
+    s_probs = np.asarray(survival_probs, dtype=np.float64)
+    if s_probs.ndim != 1 or s_probs.size != times.size:
+        raise InputError(f"survival_probs must have shape ({times.size},).")
+    if not np.all(np.isfinite(s_probs)) or np.any(s_probs < 0.0) or np.any(s_probs > 1.0):
+        raise InputError("survival_probs must be finite and within [0, 1].")
+
+    weights, y_ev, inc = _ipcw_binary_targets(times, events, tau)
+    if int(np.count_nonzero(inc)) < 4 or np.unique(y_ev[inc]).size < 2:
+        raise InputError(
+            "Calibration split requires >= 4 IPCW-supported samples with both events and "
+            "event-free survivors at the specified horizon."
+        )
+
+    w = weights[inc]
+    w = w / float(np.sum(w))
+    y = y_ev[inc]
+    x = _cloglog_survival(s_probs[inc])
+
+    def _loss_and_grad(alpha: float, beta: float) -> tuple[float, float, float]:
+        eta = np.clip(alpha + beta * x, -12.0, 12.0)
+        ex = np.exp(eta)
+        s = np.clip(np.exp(-ex), 1e-12, 1.0 - 1e-12)
+        p = 1.0 - s
+        nll = -float(np.sum(w * (y * np.log(p) + (1.0 - y) * np.log(s))))
+        reg = 0.5 * l2_reg * (alpha * alpha + (beta - 1.0) ** 2)
+        # d(-log(1-exp(-e^eta)))/d(eta) = -e^eta*s/p; d(-log(exp(-e^eta)))/d(eta) = e^eta
+        d_eta = np.where(y > 0.5, -(ex * s) / p, ex)
+        g_a = float(np.sum(w * d_eta)) + l2_reg * alpha
+        g_b = float(np.sum(w * d_eta * x)) + l2_reg * (beta - 1.0)
+        return nll + reg, g_a, g_b
+
+    alpha = 0.0
+    beta = 1.0
+    converged = False
+    for _ in range(max_iter):
+        cur_loss, g_a, g_b = _loss_and_grad(alpha, beta)
+        if method == "baseline_hazard":
+            g_b = 0.0
+        grad_norm = math.hypot(g_a, g_b)
+        if grad_norm < 1e-7:
+            converged = True
+            break
+        step = 1.0
+        accepted = False
+        while step >= 1e-5:
+            cand_a = max(-8.0, min(8.0, alpha - step * g_a))
+            cand_b = 1.0 if method == "baseline_hazard" else max(0.05, min(6.0, beta - step * g_b))
+            cand_loss, _, _ = _loss_and_grad(cand_a, cand_b)
+            if cand_loss <= cur_loss + 1e-12:
+                if abs(cand_a - alpha) < 1e-8 and abs(cand_b - beta) < 1e-8:
+                    alpha, beta = cand_a, cand_b
+                    converged = True
+                else:
+                    alpha, beta = cand_a, cand_b
+                accepted = True
+                break
+            step *= 0.5
+        if converged or not accepted:
+            break
+
+    return SurvivalRecalibrator(
+        method=method,
+        horizon=tau,
+        intercept=float(alpha),
+        slope=float(beta),
+        converged=converged,
+        n_fit_samples=int(times.size),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SiteSurvivalSummary:
+    """Per-site survival discrimination, calibration, and patient-clustered bootstrap CIs."""
+
+    site_id: str
+    n_samples: int
+    n_patients: int
+    n_events: int
+    censoring_fraction: float
+    c_index: float | None
+    c_index_ci_low: float | None
+    c_index_ci_high: float | None
+    ipcw_brier_by_horizon: dict[str, float | None]
+    ibs: float | None
+    oe_ratio_by_horizon: dict[str, float | None]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize per-site survival metrics to strict JSON."""
+        return {
+            "site_id": self.site_id,
+            "n_samples": self.n_samples,
+            "n_patients": self.n_patients,
+            "n_events": self.n_events,
+            "censoring_fraction": self.censoring_fraction,
+            "c_index": _clean_opt_float(self.c_index),
+            "c_index_ci_low": _clean_opt_float(self.c_index_ci_low),
+            "c_index_ci_high": _clean_opt_float(self.c_index_ci_high),
+            "ipcw_brier_by_horizon": dict(sorted(self.ipcw_brier_by_horizon.items())),
+            "ibs": _clean_opt_float(self.ibs),
+            "oe_ratio_by_horizon": dict(sorted(self.oe_ratio_by_horizon.items())),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SiteSurvivalReport:
+    """Multi-site survival generalization report with pooled and per-site summaries."""
+
+    n_samples: int
+    n_sites: int
+    ci_level: float
+    n_bootstrap: int
+    pooled_c_index: float | None
+    pooled_ibs: float | None
+    by_site: tuple[SiteSurvivalSummary, ...]
+    findings: tuple[Finding, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize multi-site survival report to strict JSON."""
+        return {
+            "n_samples": self.n_samples,
+            "n_sites": self.n_sites,
+            "ci_level": self.ci_level,
+            "n_bootstrap": self.n_bootstrap,
+            "pooled_c_index": _clean_opt_float(self.pooled_c_index),
+            "pooled_ibs": _clean_opt_float(self.pooled_ibs),
+            "by_site": [s.to_dict() for s in self.by_site],
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def _bootstrap_c_index_ci(
+    times: NDArray[np.float64],
+    events: NDArray[np.bool_],
+    risks: NDArray[np.float64],
+    patient_ids: Sequence[str],
+    *,
+    n_bootstrap: int,
+    ci_level: float,
+    seed: int,
+) -> tuple[float | None, float | None]:
+    if n_bootstrap <= 0:
+        return None, None
+    by_pat: dict[str, list[int]] = defaultdict(list)
+    for i, pid in enumerate(patient_ids):
+        by_pat[pid].append(i)
+    clusters = [np.array(by_pat[pid], dtype=np.int64) for pid in sorted(by_pat)]
+    if len(clusters) < 2:
+        return None, None
+    rng = np.random.default_rng(seed)
+    n_cl = len(clusters)
+    vals: list[float] = []
+    for _ in range(n_bootstrap):
+        picked = rng.integers(0, n_cl, size=n_cl)
+        sel = np.concatenate([clusters[int(idx)] for idx in picked])
+        _, c_val = _compute_harrell_c_index(times[sel], events[sel], risks[sel])
+        if c_val is not None and math.isfinite(c_val):
+            vals.append(c_val)
+    if len(vals) < max(2, n_bootstrap // 4):
+        return None, None
+    alpha = 1.0 - ci_level
+    arr = np.asarray(vals, dtype=np.float64)
+    return (
+        float(np.percentile(arr, 100.0 * (alpha / 2.0))),
+        float(np.percentile(arr, 100.0 * (1.0 - alpha / 2.0))),
+    )
+
+
+def evaluate_site_survival(
+    event_times: ArrayLike,
+    event_observed: ArrayLike,
+    risk_scores: ArrayLike,
+    site_ids: Sequence[str],
+    *,
+    patient_ids: Sequence[str] | None = None,
+    survival_probs_by_horizon: Mapping[float, ArrayLike] | None = None,
+    n_bootstrap: int = 200,
+    ci_level: float = 0.95,
+    seed: int = 0,
+    drift_oe_tolerance: float = 0.15,
+) -> SiteSurvivalReport:
+    """Evaluate per-site survival discrimination, IPCW Brier, IBS, and O/E calibration.
+
+    Parameters
+    ----------
+    event_times : array_like
+        1D non-negative follow-up times.
+    event_observed : array_like
+        1D binary event indicators.
+    risk_scores : array_like
+        1D risk scores (higher = higher hazard / shorter expected survival).
+    site_ids : Sequence[str]
+        Site identifier per sample.
+    patient_ids : Sequence[str] | None, optional
+        Pseudonymous patient IDs for patient-clustered bootstrap CIs. Defaults to
+        treating each observation as its own cluster.
+    survival_probs_by_horizon : Mapping[float, array_like] | None, optional
+        Optional survival probabilities ``P(T > tau)`` per horizon ``tau``.
+    n_bootstrap : int, optional
+        Bootstrap resamples per site for C-index CIs (defaults to ``200``).
+    ci_level : float, optional
+        Confidence level in ``(0, 1)`` (defaults to ``0.95``).
+    seed : int, optional
+        Deterministic PRNG seed.
+    drift_oe_tolerance : float, optional
+        Threshold ``|O/E - 1|`` above which a site drift warning is emitted.
+    """
+    times, events = _validate_survival_arrays(event_times, event_observed)
+    risks = np.asarray(risk_scores, dtype=np.float64)
+    n = int(times.size)
+    if risks.ndim != 1 or risks.size != n or not np.all(np.isfinite(risks)):
+        raise InputError(f"risk_scores must be finite 1D array of length {n}.")
+    if len(site_ids) != n:
+        raise InputError(f"site_ids length ({len(site_ids)}) must match n={n}.")
+    pids = (
+        [str(p) for p in patient_ids] if patient_ids is not None else [f"S_{i}" for i in range(n)]
+    )
+    if len(pids) != n:
+        raise InputError(f"patient_ids length ({len(pids)}) must match n={n}.")
+    if type(n_bootstrap) is bool or n_bootstrap < 0:
+        raise ContractViolationError("n_bootstrap must be a non-negative integer.")
+    if not (0.0 < ci_level < 1.0):
+        raise ContractViolationError("ci_level must lie in (0, 1).")
+
+    surv_map: dict[float, NDArray[np.float64]] = {}
+    if survival_probs_by_horizon is not None:
+        for raw_tau, raw_p in survival_probs_by_horizon.items():
+            tau = float(raw_tau)
+            arr = np.asarray(raw_p, dtype=np.float64)
+            if arr.ndim != 1 or arr.size != n:
+                raise InputError(f"Survival probabilities at {tau} must have length {n}.")
+            surv_map[tau] = arr
+
+    s_norm = [str(s) for s in site_ids]
+    unique_sites = sorted(set(s_norm))
+    if not unique_sites:
+        raise InputError("site_ids must be non-empty.")
+
+    _, pooled_c = _compute_harrell_c_index(times, events, risks)
+    pooled_ibs: float | None = None
+    if len(surv_map) >= 2:
+        pooled_ibs = compute_integrated_brier_score(times, events, surv_map).ibs
+
+    by_site: list[SiteSurvivalSummary] = []
+    findings: list[Finding] = []
+    for s_idx, site in enumerate(unique_sites):
+        mask = np.array([sv == site for sv in s_norm], dtype=np.bool_)
+        t_s, e_s, r_s = times[mask], events[mask], risks[mask]
+        p_s = [pids[i] for i in range(n) if mask[i]]
+        n_s = int(t_s.size)
+        n_ev_s = int(np.count_nonzero(e_s))
+        _, c_s = _compute_harrell_c_index(t_s, e_s, r_s)
+        lo_s, hi_s = _bootstrap_c_index_ci(
+            t_s,
+            e_s,
+            r_s,
+            p_s,
+            n_bootstrap=n_bootstrap,
+            ci_level=ci_level,
+            seed=seed + s_idx * 997,
+        )
+
+        brier_s: dict[str, float | None] = {}
+        oe_s: dict[str, float | None] = {}
+        ibs_s: float | None = None
+        if surv_map:
+            sub_surv = {tau: arr[mask] for tau, arr in surv_map.items()}
+            cens_t, g_v = _kaplan_meier_censoring_jumps(t_s, e_s)
+            for tau in sorted(sub_surv):
+                bs = _compute_ipcw_brier_at_horizon(t_s, e_s, sub_surv[tau], tau, cens_t, g_v)
+                brier_s[f"{tau:g}"] = _clean_opt_float(bs)
+                exp_r = float(np.mean(1.0 - sub_surv[tau]))
+                obs_r = 1.0 - _km_survival_at_horizon(t_s, e_s, tau)
+                oe_val = (obs_r / exp_r) if exp_r > 1e-12 else None
+                oe_s[f"{tau:g}"] = _clean_opt_float(oe_val)
+                if oe_val is not None and abs(oe_val - 1.0) >= drift_oe_tolerance:
+                    findings.append(
+                        Finding(
+                            code="site_survival_calibration_drift",
+                            severity="warning",
+                            message=(
+                                f"Site '{site}' horizon {tau:g} O/E ratio={oe_val:.3f} "
+                                f"deviates from 1.0 by >= {drift_oe_tolerance:.2f}."
+                            ),
+                        )
+                    )
+            if len(sub_surv) >= 2:
+                ibs_s = compute_integrated_brier_score(t_s, e_s, sub_surv).ibs
+
+        by_site.append(
+            SiteSurvivalSummary(
+                site_id=site,
+                n_samples=n_s,
+                n_patients=len(set(p_s)),
+                n_events=n_ev_s,
+                censoring_fraction=float((n_s - n_ev_s) / n_s),
+                c_index=c_s,
+                c_index_ci_low=lo_s,
+                c_index_ci_high=hi_s,
+                ipcw_brier_by_horizon=brier_s,
+                ibs=ibs_s,
+                oe_ratio_by_horizon=oe_s,
+            )
+        )
+
+    valid_c = [s.c_index for s in by_site if s.c_index is not None and math.isfinite(s.c_index)]
+    if pooled_c is not None and valid_c:
+        mean_site_c = float(np.mean(valid_c))
+        if abs(pooled_c - mean_site_c) >= 0.05:
+            findings.append(
+                Finding(
+                    code="pooled_site_c_index_gap",
+                    severity="warning",
+                    message=(
+                        f"Pooled C-index ({pooled_c:.3f}) differs from mean within-site C-index "
+                        f"({mean_site_c:.3f}); inspect cross-site baseline risk shifts."
+                    ),
+                )
+            )
+
+    return SiteSurvivalReport(
+        n_samples=n,
+        n_sites=len(unique_sites),
+        ci_level=ci_level,
+        n_bootstrap=n_bootstrap,
+        pooled_c_index=pooled_c,
+        pooled_ibs=pooled_ibs,
+        by_site=tuple(by_site),
         findings=tuple(findings),
     )

@@ -3,6 +3,15 @@
 
 from __future__ import annotations
 
+from pynumbra.artifacts.audit_report import (
+    AUDIT_REPORT_SCHEMA,
+    AUDIT_REPORT_SCHEMA_VERSION,
+    AuditChecklistItem,
+    AuditMetricRow,
+    AuditReport,
+    build_audit_report,
+    write_audit_report,
+)
 from pynumbra.artifacts.environment import package_version, software_environment
 from pynumbra.artifacts.hashing import aggregate_sha256, sha256_array, sha256_file
 from pynumbra.artifacts.manifest import (
@@ -21,19 +30,26 @@ from pynumbra.artifacts.run_manifest import (
 )
 
 __all__ = [
+    "AUDIT_REPORT_SCHEMA",
+    "AUDIT_REPORT_SCHEMA_VERSION",
     "MANIFEST_SCHEMA",
     "MANIFEST_SCHEMA_VERSION",
     "RUN_MANIFEST_SCHEMA",
     "RUN_MANIFEST_SCHEMA_VERSION",
+    "AuditChecklistItem",
+    "AuditMetricRow",
+    "AuditReport",
     "CaseManifest",
     "RunManifest",
     "RunStatus",
     "aggregate_sha256",
+    "build_audit_report",
     "build_run_manifest",
     "package_version",
     "sha256_array",
     "sha256_file",
     "software_environment",
+    "write_audit_report",
     "write_manifest",
     "write_run_manifest",
 ]

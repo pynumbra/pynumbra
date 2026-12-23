@@ -10,7 +10,7 @@
   - [Provenance Conventions](architecture/provenance-conventions.md) — Dataset cards, model cards, checksums, and third-party license attribution.
   - [Public Validation Corpus](architecture/public-validation-corpus.md) — Local de-identified public dataset stress-test harness (`CT`/`RT`/`MR`/`SEG` + multi-omic tables).
 - **Architecture Decision Records**
-  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0021`).
+  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0024`).
 - **Scientific Methods**
   - [Method Documentation Conventions](methods/README.md) — Standards and template for documenting scientific methods.
   - [DICOM CT Series Loading](methods/dicom-ct-series-loading.md) — Supported subset, algorithm, tolerances, rejection rules, and validation evidence.
@@ -24,8 +24,11 @@
   - [Clinical NLP, Representation & Failure Discovery](methods/clinical-nlp-representation-and-failure-discovery.md) — Evidence-span provenance auditing, freeze-fitted reference PCA, debiased CKA, bootstrap ARI failure discovery, and external multi-site validation.
   - [Executed Graph, Channel Ablation, Comparison & Studio](methods/executed-graph-channel-ablation-and-studio.md) — Runtime forward-hook graph tracing, dead/saturated channel diagnostics, controlled channel ablation, checkpoint CKA comparison, and offline PyNumbra Studio.
   - [Radiobiology, Multi-Modality Ingestion, Clinical QA & Plotting](methods/radiobiology-multimodality-and-clinical-qa.md) — BED/EQD2, AAPM TG-263 nomenclature, IBSI-aligned 3D radiomics, MR/PET/CBCT/SEG loaders, Gamma QA, competing risks, decision curve analysis, and `[viz]` plotting helpers.
+  - [Signal Audit, Attribution Sanity & Out-of-Sample ComBat](methods/signal-audit-and-out-of-sample-combat.md) — Label-conditioned shortcut auditing, paired-bootstrap CIs with BH-FDR, multi-baseline insertion/deletion faithfulness, non-mutating PyTorch randomization, and nested late-fusion comparison (`ADR-0022`).
+  - [Multi-Site Splits, TRIPOD+AI Calibration, Survival Parity & AuditReport](methods/multisite-splits-calibration-and-audit-reporting.md) — `nested_splits`, `leave_site_out_splits`, binary & survival recalibration, IBS, horizon survival DCA, cohort integrity auditing, and TRIPOD+AI/CLAIM/FUTURE-AI `AuditReport` export (`ADR-0023`).
+  - [Contour Perturbation QA, Affine Preprocessing & ROI Attribution](methods/contour-perturbation-preprocessing-and-roi-attribution.md) — Vectorized pure-NumPy 3D EDT, physical-mm contour perturbation stability, affine-preserving crops, deduplicated multimodal radiomics, and ROI attribution enrichment (`ADR-0024`).
 - **Examples & Interactive Curriculum Notebooks**
-  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Self-paced Jupyter notebooks (`01`–`13`), standalone script, and execution instructions.
+  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Self-paced Jupyter notebooks (`01`–`14`), standalone script, and execution instructions.
 - **Project Governance & Release**
   - [IP & Institutional Boundaries](project/ip-and-boundaries.md) — Separation of public core from institutional assets and pending legal reviews.
   - [Private Records Checklist](project/private-records-checklist.md) — Private provenance records for maintainer upkeep.

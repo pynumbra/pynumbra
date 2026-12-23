@@ -131,7 +131,18 @@ with tempfile.TemporaryDirectory() as tmp:
     write_manifest(manifest, Path(tmp) / "case.manifest.json")
 ```
 
-See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](examples/README.md) to run the self-paced curriculum Jupyter notebooks (`01`–`13`).
+See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](examples/README.md) to run the self-paced curriculum Jupyter notebooks (`01`–`14`).
+
+### Multi-Site Reliability Audits & Reporting (`ADR-0022`–`0024`)
+
+Run reproducible, identifier-free multi-site audits directly from the CLI or inspect them live inside **PyNumbra Studio** (`pynumbra studio --demo`):
+
+```sh
+pynumbra audit signal --demo
+pynumbra audit calibration --demo --method platt
+pynumbra audit cohort --demo --format markdown
+pynumbra audit report --demo --out-dir ./audit_out
+```
 
 ## Architecture Overview
 

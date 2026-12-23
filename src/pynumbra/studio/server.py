@@ -147,6 +147,51 @@ def create_studio_server(
             if path == "/api/nlp":
                 self._send_json(HTTPStatus.OK, session.nlp_payload())
                 return
+            if path == "/api/reliability":
+                try:
+                    self._send_json(HTTPStatus.OK, workspace.reliability_audit_payload())
+                except PyNumbraError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            if path == "/api/audit-report":
+                try:
+                    payload = workspace.audit_report_payload()
+                    fmt = (qs.get("format", ["json"])[0] or "json").lower()
+                    dl = qs.get("download", ["0"])[0] == "1"
+                    if fmt == "markdown":
+                        body = str(payload["markdown"]).encode("utf-8")
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                        if dl:
+                            self.send_header(
+                                "Content-Disposition", 'attachment; filename="audit_report.md"'
+                            )
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    if fmt == "csv":
+                        body = str(payload["csv"]).encode("utf-8")
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        if dl:
+                            self.send_header(
+                                "Content-Disposition", 'attachment; filename="audit_report.csv"'
+                            )
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        payload,
+                        filename="audit_report.json" if dl else None,
+                    )
+                except PyNumbraError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             if path == "/api/tabular":
                 self._send_json(HTTPStatus.OK, session.tabular_payload())
                 return

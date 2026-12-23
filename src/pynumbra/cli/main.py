@@ -479,6 +479,86 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Open the local Studio URL in the default browser after starting the server.",
     )
 
+    audit_p = subparsers.add_parser(
+        "audit",
+        help="Reproducible multi-site audits: signal, calibration, cohort integrity, and reports.",
+    )
+    audit_sub = audit_p.add_subparsers(dest="audit_command", required=True)
+
+    sig_p = audit_sub.add_parser(
+        "signal",
+        help="Run label-conditioned ADR-0022 signal vs. site-shortcut audit with BH-FDR.",
+    )
+    sig_p.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run against a deterministic synthetic multi-site fixture.",
+    )
+    sig_p.add_argument(
+        "--bootstrap",
+        type=int,
+        default=100,
+        help="Paired bootstrap resamples per feature for delta-AUROC CIs/p-values (default: 100).",
+    )
+    sig_p.add_argument("--seed", type=int, default=42, help="Deterministic seed (default: 42).")
+    sig_p.add_argument("--out", type=Path, default=None, help="Optional output JSON path.")
+
+    cal_p = audit_sub.add_parser(
+        "calibration",
+        help="Run ADR-0023 TRIPOD+AI calibration, recalibration, and selective abstention audit.",
+    )
+    cal_p.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run against a deterministic synthetic classification fixture.",
+    )
+    cal_p.add_argument(
+        "--method",
+        choices=("intercept", "platt", "temperature"),
+        default="platt",
+        help="Out-of-sample recalibration method (default: platt).",
+    )
+    cal_p.add_argument("--out", type=Path, default=None, help="Optional output JSON path.")
+
+    coh_p = audit_sub.add_parser(
+        "cohort",
+        help="Run pre-modeling cohort, ID-collapse, missingness, and label-discordance audit.",
+    )
+    coh_p.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run against a deterministic synthetic multi-site cohort fixture.",
+    )
+    coh_p.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        help="Output format (default: json).",
+    )
+    coh_p.add_argument("--out", type=Path, default=None, help="Optional output file path.")
+
+    rep_p = audit_sub.add_parser(
+        "report",
+        help="Export deterministic TRIPOD+AI / CLAIM / FUTURE-AI AuditReport (JSON/MD/CSV).",
+    )
+    rep_p.add_argument(
+        "--demo",
+        action="store_true",
+        help="Build a deterministic synthetic AuditReport demonstrating all checklists.",
+    )
+    rep_p.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Optional directory to write audit_report.{json,md,csv} atomically.",
+    )
+    rep_p.add_argument(
+        "--format",
+        choices=("json", "markdown", "csv"),
+        default="markdown",
+        help="Stdout format when --out-dir is omitted (default: markdown).",
+    )
+
     return parser
 
 
@@ -547,6 +627,7 @@ def _handle_discover(args: argparse.Namespace) -> int:
                     "n_instances": item.n_instances,
                     "rows": item.rows,
                     "columns": item.columns,
+                    "n_frames": item.n_frames,
                 }
                 for item in discovery.series
             ],
@@ -562,11 +643,13 @@ def _handle_discover(args: argparse.Namespace) -> int:
         print(header)
         print("-" * len(header))
         for item in discovery.series:
-            dims = (
-                f"{item.rows}x{item.columns}"
-                if item.rows is not None and item.columns is not None
-                else "inconsistent"
-            )
+            if item.rows is not None and item.columns is not None:
+                if item.n_frames is not None and item.n_frames > 1:
+                    dims = f"{item.n_frames}x{item.rows}x{item.columns}"
+                else:
+                    dims = f"{item.rows}x{item.columns}"
+            else:
+                dims = "inconsistent"
             print(
                 f"{item.series_key:<14} {item.modality:<8} {item.n_instances:>5} "
                 f"{dims:>11}  {item.sop_class_name}"
@@ -814,6 +897,7 @@ def _scan_dicom_for_studio(path_str: str, recursive: bool) -> dict[str, Any]:
                 "n_instances": s.n_instances,
                 "rows": s.rows,
                 "columns": s.columns,
+                "n_frames": s.n_frames,
                 "sop_class_name": s.sop_class_name,
             }
             for s in discovery.series
@@ -2021,7 +2105,177 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_rt_command(args)
         if args.command == "studio":
             return _handle_studio(args)
+        if args.command == "audit":
+            return _handle_audit(args)
     except PyNumbraError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
+    return 2
+
+
+def _handle_audit(args: argparse.Namespace) -> int:
+    from pynumbra.analysis.signal_audit import audit_feature_signals
+    from pynumbra.analysis.uncertainty import (
+        calibration_metrics,
+        fit_probability_recalibrator,
+        selective_classification_curve,
+    )
+    from pynumbra.artifacts.audit_report import (
+        AuditMetricRow,
+        build_audit_report,
+        write_audit_report,
+    )
+    from pynumbra.evaluation.cohort_integrity import audit_cohort_integrity
+
+    cmd = args.audit_command
+    if cmd == "signal":
+        rng = np.random.default_rng(int(args.seed))
+        n = 80
+        sites = np.array(["site_a"] * 40 + ["site_b"] * 40)
+        y = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
+        bio_feat = y * 1.4 + rng.normal(0.0, 0.8, size=n)
+        shortcut_feat = (sites == "site_b").astype(np.float64) * 2.5 + rng.normal(0.0, 0.5, size=n)
+        noise_feat = rng.normal(0.0, 1.0, size=n)
+        tbl = FeatureTable(
+            values=np.column_stack([bio_feat, shortcut_feat, noise_feat]),
+            feature_names=("bio_signal", "scanner_shift", "null_noise"),
+            sample_ids=tuple(f"S_{i:03d}" for i in range(n)),
+            patient_ids=tuple(f"P_{i:03d}" for i in range(n)),
+            modality="synthetic_demo",
+        )
+        res = audit_feature_signals(
+            tbl,
+            y,
+            sites,
+            feature_groups={"all": tbl.feature_names},
+            n_bootstrap=int(args.bootstrap),
+            seed=int(args.seed),
+        )
+        text = json.dumps(res.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+        if args.out is not None:
+            Path(args.out).write_text(text, encoding="utf-8")
+        else:
+            print(text, end="")
+        return 0
+
+    if cmd == "calibration":
+        probs_fit = np.array(
+            [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
+        )
+        y_fit = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+        probs_ev = np.array(
+            [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
+        )
+        y_ev = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+        raw_cal = calibration_metrics(probs_ev, y_ev, n_bins=4)
+        recal = fit_probability_recalibrator(probs_fit, y_fit, method=args.method)
+        recal_probs = recal.transform(probs_ev)
+        post_cal = calibration_metrics(recal_probs, y_ev, n_bins=4)
+        unc = 1.0 - np.abs(recal_probs - 0.5) * 2.0
+        sel = selective_classification_curve(
+            y_ev, recal_probs, uncertainties=unc, coverages=(1.0, 0.75, 0.5)
+        )
+        payload = {
+            "is_synthetic_demo": True,
+            "method": args.method,
+            "raw_calibration": raw_cal.to_dict(),
+            "recalibrator": recal.to_dict(),
+            "recalibrated_calibration": post_cal.to_dict(),
+            "selective_classification": sel.to_dict(),
+        }
+        text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        if args.out is not None:
+            Path(args.out).write_text(text, encoding="utf-8")
+        else:
+            print(text, end="")
+        return 0
+
+    if cmd == "cohort":
+        report = audit_cohort_integrity(
+            patient_ids=["P01", "P02", "P03", "P04", "UNKNOWN", "UNKNOWN"],
+            site_ids=["site_a", "site_a", "site_b", "site_b", "site_b", "site_b"],
+            timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
+            features={
+                "biomarker_a": [1.0, 1.2, None, None, None, 2.8],
+                "age_yr": [62.0, 65.0, 71.0, 74.0, 70.0, 73.0],
+            },
+            labels=[0, 0, 1, 1, 1, 1],
+            label_sources={
+                "registry": [0, 0, 1, 1, 1, 0],
+                "pathology": [0, 0, 1, 1, 1, 1],
+            },
+        )
+        text = report.to_markdown() if args.format == "markdown" else report.to_json() + "\n"
+        if args.out is not None:
+            Path(args.out).write_text(text, encoding="utf-8")
+        else:
+            print(text, end="")
+        return 0
+
+    if cmd == "report":
+        rm = build_run_manifest(
+            run_id="audit-demo-0001",
+            workflow="audit_demo",
+            status="completed",
+            model={"name": "pynumbra_demo_audit", "framework": "numpy"},
+            parameters={"seed": 42},
+        )
+        rep = build_audit_report(
+            report_title="PyNumbra Synthetic Multi-Site Audit Report",
+            run_manifest_digests=[rm.run_id],
+            split_digest_sha256="0" * 64,
+            data_integrity_digest_sha256="1" * 64,
+            metrics=[
+                AuditMetricRow(
+                    scope="pooled",
+                    metric_name="auroc",
+                    value=0.84,
+                    ci_low=0.76,
+                    ci_high=0.91,
+                    n_samples=80,
+                    notes="Synthetic demo cohort",
+                ),
+                AuditMetricRow(
+                    scope="site_a",
+                    metric_name="auroc",
+                    value=0.86,
+                    ci_low=0.74,
+                    ci_high=0.95,
+                    n_samples=40,
+                ),
+                AuditMetricRow(
+                    scope="site_b",
+                    metric_name="auroc",
+                    value=0.81,
+                    ci_low=0.69,
+                    ci_high=0.91,
+                    n_samples=40,
+                ),
+            ],
+            has_calibration=True,
+            has_recalibration=True,
+            has_site_stratified=True,
+            has_signal_audit=True,
+            has_attribution_sanity=True,
+            has_perturbation_qa=True,
+            has_decision_curve=True,
+            is_synthetic_demo=True,
+        )
+        if args.out_dir is not None:
+            written = write_audit_report(rep, args.out_dir)
+            print(
+                json.dumps(
+                    {k: str(v) for k, v in sorted(written.items())},
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        elif args.format == "json":
+            print(rep.to_json())
+        elif args.format == "csv":
+            print(rep.to_csv(), end="")
+        else:
+            print(rep.to_markdown())
+        return 0
+
     return 2

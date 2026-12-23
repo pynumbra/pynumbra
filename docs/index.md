@@ -40,6 +40,7 @@ _generated/notebooks/10_optional_sklearn_and_monai_adapters
 _generated/notebooks/11_dose_evaluation_and_longitudinal_qc
 _generated/notebooks/12_clinical_nlp_representation_and_failure_discovery
 _generated/notebooks/13_executed_graph_channel_ablation_and_studio
+_generated/notebooks/14_multisite_audit_calibration_and_reporting
 ```
 
 ```{toctree}
@@ -58,6 +59,9 @@ methods/dose-prediction-and-longitudinal-qc
 methods/clinical-nlp-representation-and-failure-discovery
 methods/executed-graph-channel-ablation-and-studio
 methods/radiobiology-multimodality-and-clinical-qa
+methods/signal-audit-and-out-of-sample-combat
+methods/multisite-splits-calibration-and-audit-reporting
+methods/contour-perturbation-preprocessing-and-roi-attribution
 ```
 
 ```{toctree}

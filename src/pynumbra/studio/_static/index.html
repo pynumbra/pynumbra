@@ -34,6 +34,19 @@
       --info-bg: rgba(0, 210, 255, 0.14);
       --info-bd: rgba(56, 189, 248, 0.40);
       --toast-fg: #38bdf8;
+      --chart-cyan: #38bdf8;
+      --chart-green: #34d399;
+      --chart-amber: #fbbf24;
+      --chart-red: #f87171;
+      --chart-rose: #fb7185;
+      --chart-ref: #94a3b8;
+      --chart-s0: #56B4E9;
+      --chart-s1: #FF8C42;
+      --chart-s2: #2DD4BF;
+      --chart-s3: #F472B6;
+      --chart-s4: #FBBF24;
+      --chart-s5: #A5B4FC;
+      --chart-halo: #0f172a;
     }
     html[data-theme="light"] {
       --bg: #f1f5f9;
@@ -64,6 +77,19 @@
       --info-bg: rgba(3, 105, 161, 0.10);
       --info-bd: rgba(3, 105, 161, 0.35);
       --toast-fg: #0369a1;
+      --chart-cyan: #0369a1;
+      --chart-green: #047857;
+      --chart-amber: #b45309;
+      --chart-red: #b91c1c;
+      --chart-rose: #be123c;
+      --chart-ref: #64748b;
+      --chart-s0: #0072B2;
+      --chart-s1: #C2410C;
+      --chart-s2: #0F766E;
+      --chart-s3: #BE185D;
+      --chart-s4: #A16207;
+      --chart-s5: #4338CA;
+      --chart-halo: #ffffff;
     }
     * { box-sizing: border-box; }
     body {
@@ -77,32 +103,38 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-      padding: 11px 22px;
+      gap: 10px;
+      flex-wrap: nowrap;
+      padding: 8px 18px;
+      min-height: 48px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
     }
-    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; flex-shrink: 0; }
     .badge {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       padding: 3px 9px;
       border-radius: 999px;
       background: var(--info-bg);
       color: var(--info-fg);
       border: 1px solid var(--info-bd);
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .badge:empty { display: none; }
     .pill-warn {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
-      padding: 4px 10px;
+      padding: 3px 9px;
       border-radius: 999px;
       background: var(--warn-bg);
       color: var(--warn-fg);
       border: 1px solid var(--warn-bd);
+      white-space: nowrap;
     }
     :focus-visible {
       outline: 2px solid var(--cyan);
@@ -133,15 +165,24 @@
     nav {
       display: flex;
       gap: 6px;
-      padding: 9px 22px;
+      padding: 7px 18px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
     }
+    nav button { white-space: nowrap; flex-shrink: 0; }
     nav button.active {
       background: var(--accent);
       color: #fff;
       border-color: var(--cyan);
+    }
+    @media (max-width: 960px) {
+      header { flex-wrap: wrap; padding: 8px 12px; }
+      .brand { flex-wrap: wrap; }
+      .badge { max-width: 190px; }
+      nav { padding: 6px 12px; }
     }
     main { padding: 18px 22px; max-width: 1480px; margin: 0 auto; }
     .panel { display: none; }
@@ -268,8 +309,28 @@
       white-space: pre-wrap;
       overflow-wrap: anywhere;
       word-break: break-all;
+      max-height: 560px;
+      overflow-y: auto;
     }
-    .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-right: 4px; }
+    .cmp-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .mpr-toolbar { display: flex; flex-direction: column; gap: 7px; margin-bottom: 11px; }
+    .mpr-toolbar-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 12.5px; }
+    #exp-layer-select { min-width: 190px; max-width: 300px; }
+    .kpi-val, td.mono, .metric-tags, .mono, #roc-stats, #pr-stats, #cal-stats, #rc-stats, #km-stats, #cr-stats, #dca-stats {
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-tags > div { white-space: nowrap; }
+    .pill { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; margin: 1px 3px 1px 0; }
+    .pca-pt:hover text, .pca-pt:focus text { font-weight: 700; }
+    .pca-pt:hover circle, .pca-pt:hover polygon, .pca-pt:focus circle, .pca-pt:focus polygon {
+      stroke-width: 2.8 !important;
+      filter: drop-shadow(0 0 4px var(--chart-cyan));
+    }
     .pill-ok { color: var(--ok-fg); background: var(--ok-bg); border: 1px solid var(--ok-bd); }
     .pill-bad { color: var(--bad-fg); background: var(--bad-bg); border: 1px solid var(--bad-bd); }
     .pill-warn-sm { color: var(--warn-fg); background: var(--warn-bg); border: 1px solid var(--warn-bd); }
@@ -313,8 +374,8 @@
       font-size: 12px;
       color: var(--muted);
     }
-    #cmp-controls select { width: 100%; min-width: 0; }
-    #btn-compare-models { white-space: nowrap; flex-shrink: 0; }
+    #cmp-controls select { width: 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #btn-compare-models { white-space: nowrap; flex-shrink: 0; justify-content: center; height: 31px; }
     .row-actions { display: flex; gap: 4px; flex-wrap: nowrap; }
     .row-actions .btn { flex: 1 1 0; min-width: 58px; text-align: center; white-space: nowrap; }
     .metric-tags { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; line-height: 1.25; }
@@ -423,7 +484,7 @@
       <span id="model-badge" class="badge"></span>
     </div>
     <div class="header-actions">
-      <span class="pill-warn">Research Use Only — All inference &amp; hooks run in Python</span>
+      <span class="pill-warn" title="Research Use Only — All inference, hooks, and statistical computations execute in Python">Research Use Only</span>
       <button id="btn-theme" class="btn" type="button" aria-pressed="false">Light Mode</button>
       <a class="btn btn-primary" href="/api/export/session.json" download="pynumbra-studio-session.json">Export JSON</a>
     </div>
@@ -445,14 +506,14 @@
       <div class="card">
         <h3>Built-In Multimodal Research Workspaces</h3>
         <div id="preset-cards" class="grid-2"></div>
-        <div id="workspace-status-msg" class="status-toast"></div>
+        <div id="workspace-status-msg" class="status-toast" role="status" aria-live="polite"></div>
         <div id="workspace-adapter-banner" class="banner" style="display:none;margin-top:8px;margin-bottom:0;"></div>
       </div>
 
       <div class="card">
         <h3>Load Tabular / Multi-Omic Cohort (cBioPortal JSON / CSV)</h3>
         <div class="controls">
-          <input type="text" id="tabular-path-input" placeholder="/path/to/cbioportal_study.json or cohort.csv" style="flex:1;min-width:240px;" />
+          <input type="text" id="tabular-path-input" aria-label="Tabular cohort JSON or CSV file path" placeholder="/path/to/cbioportal_study.json or cohort.csv" style="flex:1;min-width:240px;" />
           <label>Format:
             <select id="tabular-format-select">
               <option value="auto">Auto (.json / .csv)</option>
@@ -475,10 +536,9 @@
             <label>Patient Col: <input type="text" id="tab-patient-col" placeholder="pseudonymized" style="width:120px;" /></label>
           </div>
         </details>
-        <div id="tabular-load-msg" class="status-toast" style="margin-bottom:6px;"></div>
-        <div class="muted" style="margin-bottom:6px;">Enter a direct path to a <code>.json</code> or <code>.csv</code> file (folder browser below is for DICOM/session directories), or click a detected cohort chip above.</div>
+        <div id="tabular-load-msg" class="status-toast" role="status" aria-live="polite" style="margin-bottom:6px;"></div>
         <div id="tabular-missingness-preview">
-          <p class="muted">Click a detected tabular cohort chip or enter a cBioPortal JSON / CSV path, then press <strong>Load Cohort</strong>. All patient IDs are pseudonymized to <code>PAT_0000</code> / <code>CASE_0000</code> and missing values remain explicit <code>NaN</code>.</p>
+          <p class="muted">Click a detected tabular cohort chip or enter a direct <code>.json</code> or <code>.csv</code> path above, then press <strong>Load Cohort</strong>. Patient IDs are pseudonymized to <code>PAT_0000</code> / <code>CASE_0000</code> and missing values remain explicit <code>NaN</code>.</p>
         </div>
       </div>
 
@@ -486,13 +546,13 @@
         <div class="card">
           <h3>Load Local DICOM / RT Directory (No CLI Flags Required)</h3>
           <div class="controls">
-            <input type="text" id="dicom-path-input" placeholder="/path/to/dicom_folder" style="flex:1;min-width:200px;" />
+            <input type="text" id="dicom-path-input" aria-label="Local DICOM directory path" placeholder="/path/to/dicom_folder" style="flex:1;min-width:200px;" />
             <button id="btn-browse-dicom" class="btn" type="button">Browse...</button>
             <label><input type="checkbox" id="dicom-recursive" checked /> Recursive</label>
             <button id="btn-scan-dicom" class="btn btn-primary" type="button">Scan Folder</button>
           </div>
           <div id="local-hints" class="chip-row"></div>
-          <div id="dicom-load-msg" class="status-toast" style="margin-bottom:6px;"></div>
+          <div id="dicom-load-msg" class="status-toast" role="status" aria-live="polite" style="margin-bottom:6px;"></div>
           <div id="dicom-scan-results" class="table-scroll">
             <p class="muted">Use <strong>Browse...</strong> to pick a folder via the file explorer, type a path, or click a detected dataset chip, then press <strong>Scan Folder</strong>.</p>
           </div>
@@ -509,12 +569,12 @@
           <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;">
           <h4>Load or Save Offline Session Bundle (<code>session.json</code>)</h4>
           <div class="controls">
-            <input type="text" id="session-dir-input" placeholder="/tmp/pynumbra_studio_session" style="flex:1;min-width:180px;" />
+            <input type="text" id="session-dir-input" aria-label="Offline session bundle directory path" placeholder="/tmp/pynumbra_studio_session" style="flex:1;min-width:180px;" />
             <button id="btn-browse-session" class="btn" type="button">Browse...</button>
             <button id="btn-load-session" class="btn" type="button">Load</button>
             <button id="btn-save-session" class="btn" type="button">Save</button>
           </div>
-          <div id="session-io-msg" class="status-toast"></div>
+          <div id="session-io-msg" class="status-toast" role="status" aria-live="polite"></div>
         </div>
       </div>
 
@@ -561,28 +621,32 @@ serve_studio(ws, open_browser=True)</pre>
       </div>
       <div id="viewer-adapter-banner" class="banner" style="display:none;justify-content:space-between;align-items:center;gap:12px;"></div>
       <div class="card" id="viewer-main-card">
-        <div class="controls">
-          <label>Case: <select id="viewer-case"></select></label>
-          <label>Window:
-            <select id="window-preset">
-              <option value="soft">Soft Tissue (W=400, L=40)</option>
-              <option value="lung">Lung (W=1500, L=-600)</option>
-              <option value="bone">Bone (W=2000, L=400)</option>
-              <option value="auto">Full Range</option>
-              <option value="custom">Custom W/L</option>
-            </select>
-          </label>
-          <label>W: <input type="number" step="any" id="wl-width" value="400" style="width:76px;" /></label>
-          <label>L: <input type="number" step="any" id="wl-level" value="40" style="width:76px;" /></label>
-          <label>Overlay: <select id="overlay-select"></select></label>
-          <label id="gt-mask-wrap" style="display:none;">GT Mask: <select id="mask-select"></select></label>
-          <label>Opacity: <input type="range" id="overlay-alpha" min="0" max="100" value="45" style="width:86px;" /></label>
-          <label><input type="checkbox" id="chk-gt" checked /> <span class="swatch" style="background:#4ade80;"></span>GT</label>
-          <label><input type="checkbox" id="chk-pred" checked /> <span class="swatch" style="background:#00d2ff;"></span>Pred</label>
-          <label><input type="checkbox" id="chk-err" /> Error Map</label>
-          <label><input type="checkbox" id="chk-ov" checked /> Overlay</label>
-          <label><input type="checkbox" id="chk-cross" checked /> Crosshairs</label>
-          <button id="btn-reset-mpr-zoom" class="btn btn-sm" type="button">Reset Zoom</button>
+        <div class="mpr-toolbar">
+          <div class="mpr-toolbar-row">
+            <label>Case: <select id="viewer-case"></select></label>
+            <label>Window:
+              <select id="window-preset">
+                <option value="soft">Soft Tissue (W=400, L=40)</option>
+                <option value="lung">Lung (W=1500, L=-600)</option>
+                <option value="bone">Bone (W=2000, L=400)</option>
+                <option value="auto">Full Range</option>
+                <option value="custom">Custom W/L</option>
+              </select>
+            </label>
+            <label>W: <input type="number" step="any" id="wl-width" value="400" style="width:76px;" /></label>
+            <label>L: <input type="number" step="any" id="wl-level" value="40" style="width:76px;" /></label>
+            <button id="btn-reset-mpr-zoom" class="btn btn-sm" type="button">Reset Zoom</button>
+          </div>
+          <div class="mpr-toolbar-row">
+            <label>Overlay: <select id="overlay-select"></select></label>
+            <label id="gt-mask-wrap" style="display:none;">GT Mask: <select id="mask-select"></select></label>
+            <label>Opacity: <input type="range" id="overlay-alpha" min="0" max="100" value="45" style="width:86px;" /></label>
+            <label><input type="checkbox" id="chk-gt" checked /> <span class="swatch" style="background:#4ade80;"></span>GT</label>
+            <label><input type="checkbox" id="chk-pred" checked /> <span class="swatch" style="background:#00d2ff;"></span>Pred</label>
+            <label><input type="checkbox" id="chk-err" /> Error Map</label>
+            <label><input type="checkbox" id="chk-ov" checked /> Overlay</label>
+            <label><input type="checkbox" id="chk-cross" checked /> Crosshairs</label>
+          </div>
         </div>
 
         <div id="err-legend-row" class="controls" style="display:none;padding:6px 10px;background:var(--card-alt);border-radius:8px;border:1px solid var(--border);font-size:12px;">
@@ -613,7 +677,7 @@ serve_studio(ws, open_browser=True)</pre>
                 <button class="btn btn-sm mpr-zoom-in" data-plane="axial" type="button" title="Zoom in">+</button>
               </span>
             </div>
-            <input type="range" id="rng-axial" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--rose);" />
+            <input type="range" id="rng-axial" aria-label="Axial slice index" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--rose);" />
             <div class="mpr-stage"><canvas id="cvs-axial"></canvas></div>
           </div>
           <div>
@@ -626,7 +690,7 @@ serve_studio(ws, open_browser=True)</pre>
                 <button class="btn btn-sm mpr-zoom-in" data-plane="coronal" type="button" title="Zoom in">+</button>
               </span>
             </div>
-            <input type="range" id="rng-coronal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--green);" />
+            <input type="range" id="rng-coronal" aria-label="Coronal slice index" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--green);" />
             <div class="mpr-stage"><canvas id="cvs-coronal"></canvas></div>
           </div>
           <div>
@@ -639,12 +703,12 @@ serve_studio(ws, open_browser=True)</pre>
                 <button class="btn btn-sm mpr-zoom-in" data-plane="sagittal" type="button" title="Zoom in">+</button>
               </span>
             </div>
-            <input type="range" id="rng-sagittal" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--amber);" />
+            <input type="range" id="rng-sagittal" aria-label="Sagittal slice index" min="0" max="0" value="0" style="width:100%;margin-bottom:6px;accent-color:var(--amber);" />
             <div class="mpr-stage"><canvas id="cvs-sagittal"></canvas></div>
           </div>
         </div>
 
-        <div id="voxel-readout" class="card-muted mono" style="margin-top:12px;font-size:12px;">
+        <div id="voxel-readout" class="card-muted mono" role="status" aria-live="polite" style="margin-top:12px;font-size:12px;">
           Click/drag: sync crosshairs (Rose=Axial, Emerald=Coronal, Amber=Sagittal) | Wheel: slices | Pinch or Ctrl+Wheel / +/-: zoom | Shift-drag or Right-drag: pan.
         </div>
       </div>
@@ -655,15 +719,18 @@ serve_studio(ws, open_browser=True)</pre>
       </div>
 
       <div class="card" id="slicer-export-card" style="margin-top:14px;">
-        <h3>Export 3D Slicer Bundle (NIfTI-1 + Identifier-Free Manifest)</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;">Export 3D Slicer Bundle (NIfTI-1 + Identifier-Free Manifest)</h3>
+          <span id="slicer-nifti-badge" class="pill pill-off">NIfTI check pending</span>
+        </div>
         <div class="controls">
-          <input type="text" id="slicer-export-dir" placeholder="/path/to/slicer_bundle" style="flex:1;min-width:220px;" />
+          <input type="text" id="slicer-export-dir" aria-label="3D Slicer export output directory path" placeholder="/path/to/slicer_bundle" style="flex:1;min-width:220px;" />
           <button id="btn-browse-slicer-dir" class="btn" type="button">Browse...</button>
           <label><input type="checkbox" id="slicer-export-overwrite" /> Overwrite</label>
           <button id="btn-export-slicer" class="btn btn-primary" type="button">Export 3D Slicer Bundle</button>
         </div>
         <div id="slicer-export-hint" class="muted" style="font-size:12px;"></div>
-        <div id="slicer-export-msg" class="status-toast" style="margin-top:6px;"></div>
+        <div id="slicer-export-msg" class="status-toast" role="status" aria-live="polite" style="margin-top:6px;"></div>
       </div>
     </section>
 
@@ -694,6 +761,11 @@ serve_studio(ws, open_browser=True)</pre>
         <div id="exp-demo-warning" class="banner" style="display:none;"></div>
         <div id="exp-mm-controls" class="card-muted" style="display:none;margin-bottom:12px;"></div>
         <h4>Architecture Flow &amp; Live Executed Layers (Click a layer block to inspect feature maps)</h4>
+        <div class="muted" style="font-size:11px;display:flex;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+          <span><span class="swatch" style="background:rgba(37,99,235,0.3);border-color:var(--cyan);"></span>Standard executed</span>
+          <span><span class="swatch" style="background:rgba(245,158,11,0.22);border-color:var(--chart-amber);"></span>Reused module</span>
+          <span><span class="swatch" style="background:rgba(244,63,94,0.22);border-color:var(--rose);"></span>Selected layer</span>
+        </div>
         <div id="exp-arch-shell" class="svg-scroll-shell"><div id="exp-arch-svg" class="svg-wrap"></div></div>
         <div id="exp-arch-hint" class="svg-scroll-hint" style="display:none;">Scroll horizontally to view all layers →</div>
         <div id="graph-unexecuted" style="margin-top:10px;"></div>
@@ -717,7 +789,7 @@ serve_studio(ws, open_browser=True)</pre>
         <div class="card">
           <div class="controls" style="justify-content:space-between;">
             <h3 style="margin:0;">2. Layer Feature Maps (Click to Ablate)</h3>
-            <select id="exp-layer-select"></select>
+            <select id="exp-layer-select" aria-label="Layer to inspect"></select>
           </div>
           <div class="controls">
             <label>Mode:
@@ -740,17 +812,17 @@ serve_studio(ws, open_browser=True)</pre>
           <div class="exp-maps-grid">
             <div>
               <div class="muted" style="text-align:center;">Baseline Prob</div>
-              <canvas id="cvs-exp-base" style="width:100%;height:110px;"></canvas>
+              <canvas id="cvs-exp-base" style="width:100%;height:auto;aspect-ratio:1/1;object-fit:contain;"></canvas>
               <div class="colorbar-wrap"><div class="colorbar" id="cb-exp-base"></div><div class="colorbar-ticks"><span>0.00</span><span>0.50</span><span>1.00</span></div></div>
             </div>
             <div>
               <div class="muted" style="text-align:center;">Intervened</div>
-              <canvas id="cvs-exp-int" style="width:100%;height:110px;"></canvas>
+              <canvas id="cvs-exp-int" style="width:100%;height:auto;aspect-ratio:1/1;object-fit:contain;"></canvas>
               <div class="colorbar-wrap"><div class="colorbar" id="cb-exp-int"></div><div class="colorbar-ticks"><span>0.00</span><span>0.50</span><span>1.00</span></div></div>
             </div>
             <div>
               <div class="muted" style="text-align:center;">Delta (RdBu)</div>
-              <canvas id="cvs-exp-diff" style="width:100%;height:110px;"></canvas>
+              <canvas id="cvs-exp-diff" style="width:100%;height:auto;aspect-ratio:1/1;object-fit:contain;"></canvas>
               <div class="colorbar-wrap"><div class="colorbar" id="cb-exp-diff"></div><div class="colorbar-ticks"><span id="cb-diff-lo">-0.10</span><span>0</span><span id="cb-diff-hi">+0.10</span></div></div>
             </div>
           </div>
@@ -781,7 +853,7 @@ serve_studio(ws, open_browser=True)</pre>
         <div class="table-scroll">
           <table>
             <thead>
-              <tr><th>Case ID</th><th>Subgroup / Split</th><th>Shape (S,R,C)</th><th>Spacing (mm)</th><th>Modalities</th><th>Metrics</th><th>Notes</th><th>Actions</th></tr>
+              <tr><th scope="col">Case ID</th><th scope="col">Subgroup / Split</th><th scope="col">Shape (S,R,C)</th><th scope="col">Spacing (mm)</th><th scope="col">Modalities</th><th scope="col">Metrics</th><th scope="col">Notes</th><th scope="col">Actions</th></tr>
             </thead>
             <tbody id="case-table"></tbody>
           </table>
@@ -880,6 +952,11 @@ serve_studio(ws, open_browser=True)</pre>
         <div id="dose-eval-body"></div>
         <div id="cls-surv-ext-body" style="margin-top:12px;"></div>
       </div>
+      <div class="card" id="reliability-audit-card">
+        <h3>ADR-0021 / 0022 / 0023 / 0024 Reliability, RT QA &amp; Multi-Site Audit <span class="tab5-demo-badge"></span> <span class="pill pill-warn-sm">LIVE PYTHON ENGINE</span></h3>
+        <p class="muted" id="rel-disclosure" style="margin-top:0;">Computed live via Python core engines (zero frontend math).</p>
+        <div id="reliability-audit-body">Loading reliability &amp; audit telemetry...</div>
+      </div>
     </section>
 
     <!-- 6. Discovery & Clinical NLP -->
@@ -914,7 +991,7 @@ serve_studio(ws, open_browser=True)</pre>
             <label>Model B: <select id="cmp-model-b"></select></label>
             <button id="btn-compare-models" class="btn btn-primary btn-sm" type="button">Compare Adapters</button>
           </div>
-          <div id="cmp-status-msg" class="status-toast" style="margin-bottom:6px;"></div>
+          <div id="cmp-status-msg" class="status-toast" role="status" aria-live="polite" style="margin-bottom:6px;"></div>
           <div id="cmp-body"></div>
           <p class="muted" style="margin-top:8px;margin-bottom:0;"><strong>Metric Note:</strong> <em>Target Delta</em> is <code>target_scalar_b - target_scalar_a</code> on the active case output. <em>Debiased Linear CKA</em> compares layer activation geometry across spatially subsampled points (default cap <code>max_cka_samples=512</code>; 1.0 = identical geometry).</p>
         </div>
@@ -926,6 +1003,17 @@ serve_studio(ws, open_browser=True)</pre>
           </div>
           <pre id="manifest-body"></pre>
         </div>
+      </div>
+      <div class="card" id="audit-report-card">
+        <div class="controls" style="justify-content:space-between;margin-bottom:8px;">
+          <h3 style="margin:0;">Publication-Grade AuditReport (TRIPOD+AI / CLAIM / FUTURE-AI)</h3>
+          <div class="controls" style="margin:0;">
+            <a class="btn btn-sm" href="/api/audit-report?format=markdown&amp;download=1" download="audit_report.md">Export Markdown</a>
+            <a class="btn btn-sm" href="/api/audit-report?format=csv&amp;download=1" download="audit_report.csv">Export CSV</a>
+            <a class="btn btn-sm btn-primary" href="/api/audit-report?format=json&amp;download=1" download="audit_report.json">Export JSON</a>
+          </div>
+        </div>
+        <div id="audit-report-body">Loading AuditReport checklist...</div>
       </div>
     </section>
   </main>
@@ -939,10 +1027,10 @@ serve_studio(ws, open_browser=True)</pre>
       <div id="dir-bookmarks" class="chip-row" style="margin-bottom:0;"></div>
       <div class="controls" style="margin-bottom:0;">
         <button id="btn-dir-up" class="btn btn-sm" type="button">Up (..)</button>
-        <input type="text" id="dir-current-input" style="flex:1;" />
+        <input type="text" id="dir-current-input" aria-label="Current local directory path" style="flex:1;" />
         <button id="btn-dir-go" class="btn btn-sm" type="button">Go</button>
       </div>
-      <div id="dir-browse-error" class="status-toast is-error" style="display:none;"></div>
+      <div id="dir-browse-error" class="status-toast is-error" role="alert" aria-live="assertive" style="display:none;"></div>
       <div id="dir-entries" class="dir-list"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span id="dir-footer-meta" class="muted mono"></span>
@@ -1039,7 +1127,10 @@ serve_studio(ws, open_browser=True)</pre>
     }
 
     function fmt(v, d = 3) {
-      return typeof v === "number" && Number.isFinite(v) ? v.toFixed(d) : "-";
+      if (typeof v !== "number" || !Number.isFinite(v)) return "-";
+      const eps = 0.5 * Math.pow(10, -d);
+      const clean = Math.abs(v) < eps ? 0 : v;
+      return clean.toFixed(d);
     }
 
     function folderBasename(p) {
@@ -1051,6 +1142,8 @@ serve_studio(ws, open_browser=True)</pre>
       if (!el) return;
       el.textContent = text || "";
       el.classList.toggle("is-error", Boolean(isError));
+      el.setAttribute("role", isError ? "alert" : "status");
+      el.setAttribute("aria-live", isError ? "assertive" : "polite");
       el.style.color = "";
     }
 
@@ -1135,10 +1228,26 @@ serve_studio(ws, open_browser=True)</pre>
         const isAct = b.dataset.tab === tabName;
         b.classList.toggle("active", isAct);
         b.setAttribute("aria-selected", isAct ? "true" : "false");
+        b.setAttribute("tabindex", isAct ? "0" : "-1");
       });
       document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + tabName));
+      if (tabName === "explorer") {
+        requestAnimationFrame(() => updateSvgOverflowCue());
+      }
     }
-    document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => activateTab(b.dataset.tab)));
+    const _tabBtns = [...document.querySelectorAll("nav button")];
+    _tabBtns.forEach((b, idx) => {
+      b.addEventListener("click", () => activateTab(b.dataset.tab));
+      b.addEventListener("keydown", e => {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          const delta = e.key === "ArrowRight" ? 1 : -1;
+          const next = _tabBtns[(idx + delta + _tabBtns.length) % _tabBtns.length];
+          next.focus();
+          activateTab(next.dataset.tab);
+        }
+      });
+    });
 
     document.addEventListener("keydown", e => {
       if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
@@ -1427,16 +1536,20 @@ serve_studio(ws, open_browser=True)</pre>
         ctx.strokeStyle = vCol;
         ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, dispH); ctx.stroke();
       }
-      // Subtle orientation indicators
-      ctx.fillStyle = "rgba(248, 250, 252, 0.72)";
-      ctx.font = "600 11px sans-serif";
+      // High-contrast orientation indicators with dark backing halo
+      ctx.font = "700 11px sans-serif";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(2, 6, 23, 0.88)";
+      ctx.lineWidth = 3.2;
+      ctx.fillStyle = "#f8fafc";
       const [topLbl, botLbl, leftLbl, rightLbl] = plane === "axial"
         ? ["A", "P", "R", "L"]
         : (plane === "coronal" ? ["S", "I", "R", "L"] : ["S", "I", "A", "P"]);
-      ctx.fillText(topLbl, dispW / 2 - 4, 12);
-      ctx.fillText(botLbl, dispW / 2 - 4, dispH - 5);
-      ctx.fillText(leftLbl, 5, dispH / 2 + 4);
-      ctx.fillText(rightLbl, dispW - 13, dispH / 2 + 4);
+      const drawOri = (ch, x, y) => { ctx.strokeText(ch, x, y); ctx.fillText(ch, x, y); };
+      drawOri(topLbl, dispW / 2 - 4, 13);
+      drawOri(botLbl, dispW / 2 - 4, dispH - 6);
+      drawOri(leftLbl, 6, dispH / 2 + 4);
+      drawOri(rightLbl, dispW - 14, dispH / 2 + 4);
     }
 
     function effectiveOverlayKey() {
@@ -1897,7 +2010,7 @@ serve_studio(ws, open_browser=True)</pre>
         `</div>`;
       const beams = plan.beams || [];
       if (beams.length) {
-        html += `<table><thead><tr><th>Beam #</th><th>Type</th><th>Radiation</th><th>Delivery</th><th>Control Points</th><th>Meterset</th></tr></thead><tbody>`;
+        html += `<table><thead><tr><th scope="col">Beam #</th><th scope="col">Type</th><th scope="col">Radiation</th><th scope="col">Delivery</th><th scope="col">Control Points</th><th scope="col">Meterset</th></tr></thead><tbody>`;
         beams.forEach(b => {
           html += `<tr><td class="mono">${esc(b.beam_number)}</td><td>${esc(b.beam_type || "—")}</td><td>${esc(b.radiation_type || "—")}</td><td>${esc(b.treatment_delivery_type || "—")}</td><td class="mono">${b.n_control_points ?? "—"}</td><td class="mono">${b.meterset == null ? "—" : fmt(b.meterset, 2)}</td></tr>`;
         });
@@ -2015,6 +2128,15 @@ serve_studio(ws, open_browser=True)</pre>
       if (hint) hint.style.display = overflowing ? "block" : "none";
     }
     window.addEventListener("resize", () => updateSvgOverflowCue());
+    if (typeof ResizeObserver === "function") {
+      const _expShellObs = new ResizeObserver(() => {
+        if (document.getElementById("tab-explorer")?.classList.contains("active")) {
+          updateSvgOverflowCue();
+        }
+      });
+      const _expShellEl = document.getElementById("exp-arch-shell");
+      if (_expShellEl) _expShellObs.observe(_expShellEl);
+    }
 
     // ---- Neural Explorer (Tab 3) ----
     function renderExplorerArchSvg(exp) {
@@ -2070,18 +2192,21 @@ serve_studio(ws, open_browser=True)</pre>
 
       const nodes = graph.nodes || [];
       const reused = new Set(graph.reused_modules || []);
-      const wrapFlow = nodes.length > 5;
-      const cols = wrapFlow ? 4 : Math.max(1, nodes.length);
-      const rows = wrapFlow ? Math.ceil(nodes.length / cols) : 1;
-      const boxW = wrapFlow ? 168 : 148;
+      const availW = document.getElementById("exp-arch-shell")?.clientWidth || window.innerWidth || 1200;
+      const isNarrow = availW < 720;
+      const cols = isNarrow
+        ? Math.min(2, Math.max(1, nodes.length))
+        : (nodes.length > 5 ? 4 : Math.max(1, nodes.length));
+      const rows = Math.ceil(nodes.length / cols);
+      const boxW = isNarrow ? 156 : (nodes.length > 5 ? 168 : 148);
       const hBox = 72;
-      const gapX = 28;
-      const gapY = 38;
-      const startX = 18;
-      const startY = 22;
+      const gapX = isNarrow ? 20 : 28;
+      const gapY = 34;
+      const startX = 14;
+      const startY = 18;
       const totalW = startX * 2 + cols * boxW + Math.max(0, cols - 1) * gapX;
       const H = startY * 2 + rows * hBox + Math.max(0, rows - 1) * gapY;
-      let svg = `<svg class="chart" style="min-width:${Math.min(totalW, 640)}px;max-width:${totalW}px;width:100%;" viewBox="0 0 ${totalW} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+      let svg = `<svg class="chart" role="img" aria-label="Executed model architecture graph with ${nodes.length} layer nodes" style="max-width:${totalW}px;width:100%;" viewBox="0 0 ${totalW} ${H}" xmlns="http://www.w3.org/2000/svg">`;
       svg += `<defs><marker id="arr-h" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L6,3 z" fill="var(--muted)"/></marker></defs>`;
 
       const posOf = i => {
@@ -2494,12 +2619,26 @@ serve_studio(ws, open_browser=True)</pre>
       clrBtn.disabled = !canInspectLayers;
       fmapGrid.classList.remove("fmap-grid-4");
       const convLayers = (exp.layers || []).filter(l => l.output_shape && l.output_shape.length === 5);
-      convLayers.forEach(l => {
-        const o = document.createElement("option");
-        o.value = l.layer_name;
-        o.textContent = `${l.node_id} (${l.n_channels} ch)`;
-        lSel.appendChild(o);
-      });
+      if (!isCompatible) {
+        const ph = document.createElement("option");
+        ph.value = "";
+        ph.textContent = "Unavailable (incompatible case)";
+        lSel.appendChild(ph);
+      } else if (!canInspectLayers || convLayers.length === 0) {
+        const ph = document.createElement("option");
+        ph.value = "";
+        ph.textContent = canInspectLayers
+          ? "No 5D conv layers available"
+          : "No inspectable layers (activations:NO)";
+        lSel.appendChild(ph);
+      } else {
+        convLayers.forEach(l => {
+          const o = document.createElement("option");
+          o.value = l.layer_name;
+          o.textContent = `${l.node_id} (${l.n_channels} ch)`;
+          lSel.appendChild(o);
+        });
+      }
       if (!isCompatible) {
         document.getElementById("exp-layer-meta").textContent = "incompatible (HTTP 422)";
         if (fmapNotice) {
@@ -2647,7 +2786,7 @@ serve_studio(ws, open_browser=True)</pre>
       (tab.modalities || []).forEach(mod => {
         const missPct = ((mod.overall_missing_fraction || 0) * 100).toFixed(1);
         html += `<div style="margin-top:8px;"><strong>Modality: ${esc(mod.modality)}</strong> <span class="muted">(${mod.n_features} features · overall missing ${missPct}%)</span></div>`;
-        html += `<div class="table-scroll"><table><thead><tr><th>Feature</th><th>Observed</th><th>Missing</th><th>Missing %</th><th>Min</th><th>Median</th><th>Mean</th><th>Std</th></tr></thead><tbody>`;
+        html += `<div class="table-scroll"><table><thead><tr><th scope="col">Feature</th><th scope="col">Observed</th><th scope="col">Missing</th><th scope="col">Missing %</th><th scope="col">Min</th><th scope="col">Median</th><th scope="col">Mean</th><th scope="col">Std</th></tr></thead><tbody>`;
         (mod.features || []).forEach(f => {
           const pct = ((f.missing_fraction || 0) * 100).toFixed(1);
           const barCol = f.missing_fraction >= 0.5 ? "var(--bad-fg)" : (f.missing_fraction > 0 ? "var(--warn-fg)" : "var(--ok-fg)");
@@ -2691,7 +2830,7 @@ serve_studio(ws, open_browser=True)</pre>
         document.getElementById("subgroup-card-title").textContent = "Subgroup Distributions (Explicit Missingness Bucket)";
         let st = "";
         sgEntries.forEach(([attr, counts]) => {
-          st += `<h4>${esc(attr)}</h4><table><thead><tr><th>Bucket</th><th>Count</th><th>Fraction</th></tr></thead><tbody>`;
+          st += `<h4>${esc(attr)}</h4><table><thead><tr><th scope="col">Bucket</th><th scope="col">Count</th><th scope="col">Fraction</th></tr></thead><tbody>`;
           Object.entries(counts || {}).forEach(([bucket, cnt]) => {
             const frac = tab.n_samples > 0 ? ((cnt / tab.n_samples) * 100).toFixed(1) + "%" : "—";
             const pill = bucket === "MISSING" ? `<span class="pill pill-warn-sm">MISSING</span>` : `<strong>${esc(bucket)}</strong>`;
@@ -2733,7 +2872,7 @@ serve_studio(ws, open_browser=True)</pre>
       if (tab.has_scores) cols.push("Score");
       cols.push("Missing Features", "Missing %");
       modNames.forEach(mn => cols.push(`${mn} missing`));
-      headEl.innerHTML = cols.map(c => `<th>${esc(c)}</th>`).join("");
+      headEl.innerHTML = cols.map(c => `<th scope="col">${esc(c)}</th>`).join("");
 
       let rows = [...(tab.rows || [])];
       if (sgFlt !== "all" && tab.subgroup_column) {
@@ -2872,26 +3011,41 @@ serve_studio(ws, open_browser=True)</pre>
     function renderDivergingBars(containerId, items) {
       if (!items.length) { document.getElementById(containerId).innerHTML = ""; return; }
       const maxAbs = Math.max(1e-6, ...items.map(it => Math.max(Math.abs(it.val), Math.abs(it.ctrl || 0))));
-      const rowH = 28, W = 500, H = items.length * rowH + 20, mid = 260, halfW = 175;
-      let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><line x1="${mid}" y1="4" x2="${mid}" y2="${H - 8}" stroke="var(--muted)" stroke-width="1"/>`;
+      const rowH = 28, W = 500, H = items.length * rowH + 34, mid = 260, halfW = 175;
+      let svg = `<svg class="chart" role="img" aria-label="Modality ablation diverging bar chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><line x1="${mid}" y1="4" x2="${mid}" y2="${H - 22}" stroke="var(--chart-ref)" stroke-width="1"/>`;
       items.forEach((it, i) => {
         const y = 8 + i * rowH;
         const bw = (Math.abs(it.val) / maxAbs) * halfW;
         const bx = it.val >= 0 ? mid : mid - bw;
-        const col = it.missing ? "var(--muted)" : (it.val < 0 ? "var(--bad-fg)" : "var(--ok-fg)");
+        const col = it.missing ? "var(--chart-ref)" : (it.val < 0 ? "var(--chart-red)" : "var(--chart-green)");
         svg += `<text x="6" y="${y + 15}" fill="var(--text)" font-size="11">${esc(it.label)}</text>`;
         svg += `<rect x="${bx}" y="${y + 3}" width="${Math.max(2, bw)}" height="13" rx="3" fill="${col}"/>`;
         svg += `<text x="${mid + halfW + 8}" y="${y + 15}" fill="var(--muted)" font-size="10.5">${it.missing ? "MISSING" : (it.val >= 0 ? "+" : "") + fmt(it.val, 4)}</text>`;
+      });
+      const axisY = H - 18;
+      svg += `<line x1="${mid - halfW}" y1="${axisY}" x2="${mid + halfW}" y2="${axisY}" stroke="var(--border)" stroke-width="1"/>`;
+      [-maxAbs, 0, maxAbs].forEach((tv, idx) => {
+        const tx = idx === 0 ? mid - halfW : (idx === 1 ? mid : mid + halfW);
+        svg += `<line x1="${tx}" y1="${axisY}" x2="${tx}" y2="${axisY + 4}" stroke="var(--chart-ref)" stroke-width="1"/>`;
+        svg += `<text x="${tx}" y="${H - 3}" fill="var(--muted)" font-size="9.5" text-anchor="middle">${tv === 0 ? "0" : (tv > 0 ? "+" : "") + fmt(tv, 3)}</text>`;
       });
       document.getElementById(containerId).innerHTML = svg + "</svg>";
     }
 
     function _linearTicks(minVal, maxVal, nIntervals = 5) {
       const span = Math.max(1e-9, maxVal - minVal);
+      const rawStep = span / Math.max(1, nIntervals);
+      const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+      const norm = rawStep / mag;
+      const niceNorm = norm <= 1 ? 1 : (norm <= 2 ? 2 : (norm <= 2.5 ? 2.5 : (norm <= 5 ? 5 : 10)));
+      const step = niceNorm * mag;
+      const first = Math.ceil(minVal / step - 1e-9) * step;
       const out = [];
-      for (let i = 0; i <= nIntervals; i++) {
-        out.push(minVal + (span * i) / nIntervals);
+      for (let v = first; v <= maxVal + 1e-9 * step; v += step) {
+        const clean = Math.abs(v) < 1e-12 ? 0 : v;
+        out.push(Number(clean.toFixed(6)));
       }
+      if (out.length < 2) return [minVal, maxVal];
       return out;
     }
 
@@ -2997,7 +3151,7 @@ serve_studio(ws, open_browser=True)</pre>
                 const idx = b.xs.length - 1 - i;
                 return `${sx(x).toFixed(2)},${sy(b.yLow[idx]).toFixed(2)}`;
               })).join(" ");
-        svg += `<polygon points="${poly}" fill="${b.color || "#00d2ff"}" fill-opacity="${b.opacity ?? 0.16}" stroke="none"/>`;
+        svg += `<polygon points="${poly}" fill="${b.color || "var(--chart-cyan)"}" fill-opacity="${b.opacity ?? 0.16}" stroke="none"/>`;
       });
 
       // Optional reference lines (horizontal, vertical, or diagonal)
@@ -3030,7 +3184,7 @@ serve_studio(ws, open_browser=True)</pre>
         const ys = ser.ys || [];
         if (!xs.length) return;
         const dash = ser.dash ? ` stroke-dasharray="${ser.dash}"` : "";
-        const col = ser.color || "#00d2ff";
+        const col = ser.color || "var(--chart-cyan)";
         const sw = ser.width || 2.1;
         const ptsStr = ser.step
           ? _stepPathCoords(xs, ys, sx, sy, ser.stepMode || "post")
@@ -3073,7 +3227,7 @@ serve_studio(ws, open_browser=True)</pre>
         const px = sx(hp.x);
         const py = sy(hp.y);
         const col = hp.color || "#f43f5e";
-        svg += `<circle cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="${hp.radius || 5.2}" fill="${col}" stroke="#fff" stroke-width="1.4"/>`;
+        svg += `<circle cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="${hp.radius || 5.2}" fill="${col}" stroke="var(--chart-halo)" stroke-width="1.4"/>`;
         if (hp.label) {
           const anchor = px > pL + sW * 0.68 ? "end" : "start";
           const dx = anchor === "end" ? -8 : 8;
@@ -3096,7 +3250,7 @@ serve_studio(ws, open_browser=True)</pre>
 
       // Interactive hover overlay elements
       svg += `<line class="plot-hover-line" x1="0" y1="${pT}" x2="0" y2="${pT + sH}" stroke="var(--cyan)" stroke-opacity="0.5" stroke-dasharray="3,2" style="display:none;pointer-events:none;"/>`;
-      svg += `<circle class="plot-hover-dot" cx="0" cy="0" r="4.5" fill="var(--cyan)" stroke="#fff" stroke-width="1.3" style="display:none;pointer-events:none;"/>`;
+      svg += `<circle class="plot-hover-dot" cx="0" cy="0" r="4.5" fill="var(--chart-cyan)" stroke="var(--chart-halo)" stroke-width="1.3" style="display:none;pointer-events:none;"/>`;
       svg += `<rect class="plot-hit" x="${pL}" y="${pT}" width="${sW}" height="${sH}" fill="transparent" style="cursor:crosshair;"/>`;
       svg += `</svg><div class="plot-tooltip mono"></div></div>`;
       if (opts.legendHtml) svg += opts.legendHtml;
@@ -3244,12 +3398,12 @@ serve_studio(ws, open_browser=True)</pre>
             yLabel: "True Positive Rate (Sensitivity)",
             xFormat: v => v.toFixed(2),
             yFormat: v => v.toFixed(2),
-            refLines: [{ type: "diag", color: "#64748b", dash: "4,4" }],
+            refLines: [{ type: "diag", color: "var(--chart-ref)", dash: "4,4" }],
             series: [{
               name: "ROC",
               xs: rc.fpr,
               ys: rc.tpr,
-              color: "#00d2ff",
+              color: "var(--chart-cyan)",
               width: 2.3,
               markers: true,
               markerRadius: 2.8,
@@ -3257,9 +3411,9 @@ serve_studio(ws, open_browser=True)</pre>
             }],
             highlightPoints: highlights,
             legendHtml: _renderLegend([
-              { color: "#00d2ff", label: `ROC (AUROC=${fmt(rc.auroc, 3)})` },
-              { color: "#64748b", dash: true, label: "Chance (y = x)" },
-              { color: "#f43f5e", label: `Threshold ${fmt(rc.threshold, 2)}` },
+              { color: "var(--chart-cyan)", label: `ROC (AUROC=${fmt(rc.auroc, 3)})` },
+              { color: "var(--chart-ref)", dash: true, label: "Chance (y = x)" },
+              { color: "var(--chart-rose)", label: `Threshold ${fmt(rc.threshold, 2)}` },
             ]),
             tooltipFormatter: pt => {
               const thrTxt = pt.idx >= 0 && typeof pt.extra === "number" ? `<br/>thr=${pt.extra.toFixed(3)}` : (pt.idx === 0 ? "<br/>thr=&gt;max" : "");
@@ -3299,7 +3453,7 @@ serve_studio(ws, open_browser=True)</pre>
             refLines: [{
               type: "h",
               value: pr.prevalence,
-              color: "#64748b",
+              color: "var(--chart-ref)",
               dash: "4,4",
               label: `prevalence=${fmt(pr.prevalence, 2)}`,
             }],
@@ -3307,7 +3461,7 @@ serve_studio(ws, open_browser=True)</pre>
               name: "PR",
               xs: pr.recall,
               ys: pr.precision,
-              color: "#10b981",
+              color: "var(--chart-green)",
               width: 2.3,
               step: true,
               stepMode: "pre",
@@ -3317,9 +3471,9 @@ serve_studio(ws, open_browser=True)</pre>
             }],
             highlightPoints: highlights,
             legendHtml: _renderLegend([
-              { color: "#10b981", label: `PR (AUPRC=${fmt(pr.auprc, 3)})` },
-              { color: "#64748b", dash: true, label: `Baseline prevalence=${fmt(pr.prevalence, 2)}` },
-              { color: "#f43f5e", label: `Threshold ${fmt(pr.threshold, 2)}` },
+              { color: "var(--chart-green)", label: `PR (AUPRC=${fmt(pr.auprc, 3)})` },
+              { color: "var(--chart-ref)", dash: true, label: `Baseline prevalence=${fmt(pr.prevalence, 2)}` },
+              { color: "var(--chart-rose)", label: `Threshold ${fmt(pr.threshold, 2)}` },
             ]),
             tooltipFormatter: pt => {
               const thrTxt = pt.idx > 0 && typeof pt.extra === "number" ? `<br/>thr=${pt.extra.toFixed(3)}` : "";
@@ -3346,32 +3500,33 @@ serve_studio(ws, open_browser=True)</pre>
           xMin: 0, xMax: 1, yMin: 0, yMax: 1,
           xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
           yTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
-          xLabel: "Mean Predicted Confidence (prob)",
-          yLabel: "Observed Accuracy (fraction)",
+          xLabel: "Mean Predicted Probability",
+          yLabel: "Observed Event Rate (fraction)",
           xFormat: v => v.toFixed(1),
           yFormat: v => v.toFixed(1),
-          refLines: [{ type: "diag", color: "#64748b", dash: "4,4" }],
+          refLines: [{ type: "diag", color: "var(--chart-ref)", dash: "4,4" }],
           series: [{
             name: "Reliability",
             xs: cxs,
             ys: cys,
-            color: "#00d2ff",
+            color: "var(--chart-cyan)",
             width: 2.3,
             markers: true,
             markerRadius: 4.0,
             extra: counts,
           }],
           legendHtml: _renderLegend([
-            { color: "#00d2ff", label: "Observed bin reliability" },
-            { color: "#64748b", dash: true, label: "Perfect calibration (y = x)" },
+            { color: "var(--chart-cyan)", label: "Observed event rate" },
+            { color: "var(--chart-ref)", dash: true, label: "Perfect calibration (y = x)" },
           ]),
           tooltipFormatter: pt => {
             const cnt = pt.extra != null ? `<br/>bin n=${pt.extra}` : "";
-            return `<strong>Calibration Bin</strong><br/>Confidence=${pt.x.toFixed(3)}, Accuracy=${pt.y.toFixed(3)}${cnt}`;
+            return `<strong>Calibration Bin</strong><br/>Mean Predicted Probability=${pt.x.toFixed(3)}, Observed Event Rate=${pt.y.toFixed(3)}${cnt}`;
           },
         });
+        const clsScopeNote = an.cohort_scope_notes?.classification ? ` · ${an.cohort_scope_notes.classification}` : "";
         document.getElementById("cal-stats").textContent =
-          `ECE=${fmt(c.expected_calibration_error, 4)} | MCE=${fmt(c.max_calibration_error, 4)} | Brier=${fmt(c.brier_score, 4)} | n=${c.n_samples}`;
+          `ECE=${fmt(c.expected_calibration_error, 4)} | MCE=${fmt(c.max_calibration_error, 4)} | Brier=${fmt(c.brier_score, 4)} | n=${c.n_samples}${clsScopeNote}`;
       }
 
       // 4. Risk-Coverage Curve
@@ -3391,13 +3546,13 @@ serve_studio(ws, open_browser=True)</pre>
             name: "Risk-Coverage",
             xs: r.coverages || [],
             ys: r.risks || [],
-            color: "#f59e0b",
+            color: "var(--chart-amber)",
             width: 2.3,
             markers: true,
             markerRadius: 3.4,
           }],
           legendHtml: _renderLegend([
-            { color: "#f59e0b", label: `Selective Risk (AURC=${fmt(r.aurc, 4)})` },
+            { color: "var(--chart-amber)", label: `Selective Risk (AURC=${fmt(r.aurc, 4)})` },
           ]),
           tooltipFormatter: pt =>
             `<strong>Risk-Coverage</strong><br/>Coverage=${pt.x.toFixed(3)}, Risk=${pt.y.toFixed(3)}`,
@@ -3448,7 +3603,7 @@ serve_studio(ws, open_browser=True)</pre>
         if (selStratKey) {
           const sk = stratMap[selStratKey];
           const groups = sk.groups || [];
-          const palette = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"];
+          const palette = ["var(--chart-s0)", "var(--chart-s1)", "var(--chart-s2)", "var(--chart-s3)", "var(--chart-s4)", "var(--chart-s5)"];
           const dashes = [null, "6,3", "2,3", "8,3,2,3", "10,3", "4,2,2,2"];
           const maxT = Math.max(1.0, ...groups.flatMap(g => g.curve?.times || [1.0]));
           const sSeries = [];
@@ -3477,7 +3632,7 @@ serve_studio(ws, open_browser=True)</pre>
             tooltipFormatter: pt => `<strong>${esc(pt.seriesName)}</strong><br/>t=${pt.x.toFixed(2)} ${esc(unit)}, S(t)=${pt.y.toFixed(3)}`,
           });
           document.getElementById("km-at-risk").innerHTML =
-            `<table><thead><tr><th>Subgroup (${esc(selStratKey)})</th><th>n</th><th>Events</th><th>Median (${esc(unit)})</th></tr></thead><tbody>` +
+            `<table><thead><tr><th scope="col">Subgroup (${esc(selStratKey)})</th><th scope="col">n</th><th scope="col">Events</th><th scope="col">Median (${esc(unit)})</th></tr></thead><tbody>` +
             groups.map(g => `<tr><td><strong>${esc(g.label)}</strong></td><td class="mono">${g.n}</td><td class="mono">${g.n_events}</td><td class="mono">${typeof g.median_survival === "number" ? fmt(g.median_survival, 1) : "NR"}</td></tr>`).join("") +
             `</tbody></table>`;
           const epLbl = activeEp ? `${activeEp.label} | ` : "";
@@ -3487,21 +3642,21 @@ serve_studio(ws, open_browser=True)</pre>
         const refLines = [{ type: "h", value: 0.5, color: "#64748b", dash: "4,4", label: "S=0.50" }];
         const highlights = [];
         if (typeof km.median_survival === "number") {
-          refLines.push({ type: "v", value: km.median_survival, color: "#f59e0b", dash: "3,3", label: `median=${fmt(km.median_survival, 1)}` });
+          refLines.push({ type: "v", value: km.median_survival, color: "var(--chart-amber)", dash: "3,3", label: `median=${fmt(km.median_survival, 1)}` });
           highlights.push({
-            x: km.median_survival, y: 0.5, color: "#f59e0b", radius: 4.5,
+            x: km.median_survival, y: 0.5, color: "var(--chart-amber)", radius: 4.5,
             tooltipLabel: "Median Survival",
             tooltip: `${fmt(km.median_survival, 2)} ${unit}`,
           });
         }
         const bands = (km.ci_low && km.ci_high && km.ci_low.length === km.times.length)
-          ? [{ xs: km.times, yLow: km.ci_low, yHigh: km.ci_high, color: "#00d2ff", opacity: 0.16, step: true }]
+          ? [{ xs: km.times, yLow: km.ci_low, yHigh: km.ci_high, color: "var(--chart-cyan)", opacity: 0.16, step: true }]
           : [];
         const kmSeries = [{
           name: "KM Survival",
           xs: km.times,
           ys: km.survival,
-          color: "#00d2ff",
+          color: "var(--chart-cyan)",
           width: 2.3,
           step: true,
         }];
@@ -3510,7 +3665,7 @@ serve_studio(ws, open_browser=True)</pre>
             name: "Censored",
             xs: km.censored_times,
             ys: km.censored_survival,
-            color: "#f59e0b",
+            color: "var(--chart-amber)",
             width: 0.01,
             ticks: true,
             tickHalfH: 5.5,
@@ -3532,8 +3687,8 @@ serve_studio(ws, open_browser=True)</pre>
           series: kmSeries,
           highlightPoints: highlights,
           legendHtml: _renderLegend([
-            { color: "#00d2ff", label: `KM step curve (+ Greenwood ${ciPct}% CI)` },
-            { color: "#f59e0b", label: "Censored tick (|)" },
+            { color: "var(--chart-cyan)", label: `KM step curve (+ Greenwood ${ciPct}% CI)` },
+            { color: "var(--chart-amber)", label: "Censored tick (|)" },
           ]),
           tooltipFormatter: pt => {
             if (pt.seriesName === "Median Survival") {
@@ -3560,14 +3715,15 @@ serve_studio(ws, open_browser=True)</pre>
           const evLabel = isBinned ? "Events (bin)" : "Events";
           const censLabel = isBinned ? "Censored (bin)" : "Censored";
           document.getElementById("km-at-risk").innerHTML =
-            `<table><thead><tr><th>Time (${esc(unit)})</th>${arCols.map(r => `<th>${esc(timeHeader(r))}</th>`).join("")}</tr></thead>` +
+            `<table><thead><tr><th scope="col">Time (${esc(unit)})</th>${arCols.map(r => `<th scope="col">${esc(timeHeader(r))}</th>`).join("")}</tr></thead>` +
             `<tbody><tr><td>${riskLabel}</td>${arCols.map(r => `<td class="mono">${r.n_at_risk}</td>`).join("")}</tr>` +
             `<tr><td>${evLabel}</td>${arCols.map(r => `<td class="mono">${r.n_events}</td>`).join("")}</tr>` +
             `<tr><td>${censLabel}</td>${arCols.map(r => `<td class="mono">${r.n_censored}</td>`).join("")}</tr></tbody></table>`;
         }
         const medTxt = typeof km.median_survival === "number" ? `${fmt(km.median_survival, 1)} ${unit}` : "NR";
+        const survScopeNote = an.cohort_scope_notes?.survival ? ` · ${an.cohort_scope_notes.survival}` : "";
         document.getElementById("km-stats").textContent =
-          `${activeEp ? activeEp.label + " | " : ""}n=${km.n_samples} | events=${km.n_events} | censored=${km.n_censored} | median=${medTxt} | CI=${ciPct}% Greenwood`;
+          `${activeEp ? activeEp.label + " | " : ""}n=${km.n_samples} | events=${km.n_events} | censored=${km.n_censored} | median=${medTxt} | CI=${ciPct}% Greenwood${survScopeNote}`;
         }
       }
 
@@ -3598,12 +3754,12 @@ serve_studio(ws, open_browser=True)</pre>
             xFormat: v => v.toFixed(1),
             yFormat: v => v.toFixed(2),
             series: [
-              { name: "Aalen-Johansen CIF", xs: xsStep, ys: ajStep, color: "#10b981", width: 2.3, step: true },
-              { name: "Naive 1 - KM", xs: xsStep, ys: nkStep, color: "#ef4444", width: 2.0, dash: "5,3", step: true },
+              { name: "Aalen-Johansen CIF", xs: xsStep, ys: ajStep, color: "var(--chart-green)", width: 2.3, step: true },
+              { name: "Naive 1 - KM", xs: xsStep, ys: nkStep, color: "var(--chart-red)", width: 2.0, dash: "5,3", step: true },
             ],
             legendHtml: _renderLegend([
-              { color: "#10b981", label: `Aalen-Johansen CIF (event=${cr.target_event})` },
-              { color: "#ef4444", dash: true, label: "Naive 1 - KM (biased upward)" },
+              { color: "var(--chart-green)", label: `Aalen-Johansen CIF (event=${cr.target_event})` },
+              { color: "var(--chart-red)", dash: true, label: "Naive 1 - KM (biased upward)" },
             ]),
             tooltipFormatter: pt =>
               `<strong>${esc(pt.seriesName)}</strong><br/>t=${pt.x.toFixed(2)} ${esc(unit)}, CIF=${pt.y.toFixed(3)}`,
@@ -3640,16 +3796,16 @@ serve_studio(ws, open_browser=True)</pre>
             yLabel: "Net Benefit",
             xFormat: v => v.toFixed(2),
             yFormat: v => v.toFixed(2),
-            refLines: [{ type: "h", value: 0.0, color: "#94a3b8", dash: "", width: 1.0 }],
+            refLines: [{ type: "h", value: 0.0, color: "var(--chart-ref)", dash: "", width: 1.0 }],
             series: [
-              { name: "Model", xs: ths, ys: nbM, color: "#00d2ff", width: 2.3, markers: true, markerRadius: 2.6 },
-              { name: "Treat-All", xs: ths, ys: nbA, color: "#f59e0b", width: 1.8, dash: "4,3" },
-              { name: "Treat-None", xs: ths, ys: nbN, color: "#64748b", width: 1.5, dash: "2,3" },
+              { name: "Model", xs: ths, ys: nbM, color: "var(--chart-cyan)", width: 2.3, markers: true, markerRadius: 2.6 },
+              { name: "Treat-All", xs: ths, ys: nbA, color: "var(--chart-amber)", width: 1.8, dash: "4,3" },
+              { name: "Treat-None", xs: ths, ys: nbN, color: "var(--chart-ref)", width: 1.5, dash: "2,3" },
             ],
             legendHtml: _renderLegend([
-              { color: "#00d2ff", label: clippedModel ? "Model (clipped below yMin)" : "Model" },
-              { color: "#f59e0b", dash: true, label: clippedAll ? "Treat-All (clipped below yMin)" : "Treat-All" },
-              { color: "#64748b", dash: true, label: "Treat-None (NB = 0)" },
+              { color: "var(--chart-cyan)", label: clippedModel ? "Model (clipped below yMin)" : "Model" },
+              { color: "var(--chart-amber)", dash: true, label: clippedAll ? "Treat-All (clipped below yMin)" : "Treat-All" },
+              { color: "var(--chart-ref)", dash: true, label: "Treat-None (NB = 0)" },
             ]),
             tooltipFormatter: pt =>
               `<strong>${esc(pt.seriesName)}</strong><br/>p_t=${pt.x.toFixed(2)}, NB=${pt.y.toFixed(3)}`,
@@ -3667,13 +3823,13 @@ serve_studio(ws, open_browser=True)</pre>
       if (dvhs.length) {
         const refRoi = an.dvh_reference_roi || null;
         const maxD = Math.max(1, ...dvhs.flatMap(([_, d]) => d.curve_dose_gy || [d.max_gy]));
-        const colors = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"];
+        const colors = ["var(--chart-s0)", "var(--chart-s1)", "var(--chart-s2)", "var(--chart-s3)", "var(--chart-s4)", "var(--chart-s5)"];
         const dashes = [null, "6,3", "2,3", "8,3,2,3", "10,3", "4,2,2,2"];
         const series = [];
         const legendItems = [];
         const highlights = [];
         const refLines = [];
-        let tbl = `<table><thead><tr><th>ROI</th><th>Vol (cc)</th><th>D95 (Gy)</th><th>Mean (Gy)</th><th>D2 (Gy)</th></tr></thead><tbody>`;
+        let tbl = `<table><thead><tr><th scope="col">ROI</th><th scope="col">Vol (cc)</th><th scope="col">D95 (Gy)</th><th scope="col">Mean (Gy)</th><th scope="col">D2 (Gy)</th></tr></thead><tbody>`;
         dvhs.forEach(([name, d], idx) => {
           const col = colors[idx % colors.length];
           const dash = dashes[idx % dashes.length];
@@ -3807,89 +3963,149 @@ serve_studio(ws, open_browser=True)</pre>
       document.getElementById("discovery-clusters-body").innerHTML = "";
       document.getElementById("modality-matrix-body").innerHTML = "";
       const fd = disc.failure_discovery;
+      const failThr = (fd && typeof fd.failure_threshold === "number" && Number.isFinite(fd.failure_threshold))
+        ? fd.failure_threshold
+        : null;
       if (fd) {
-        document.getElementById("discovery-status").innerHTML = `<span class="pill ${fd.stability_passed ? "pill-ok" : "pill-bad"}" title="${esc(metricGlossaryTitle("ari"))}">Bootstrap ARI=${fmt(fd.mean_bootstrap_ari, 3)} (min=${fd.min_stability_ari}) -> ${fd.stability_passed ? "STABLE" : "UNSTABLE"}</span> <span class="muted">Failures: ${fd.n_failure_cases}/${fd.n_cases} (thr=${fmt(fd.failure_threshold, 3)})</span>`;
-        let cHtml = `<table><thead><tr><th>Cluster</th><th>Cases</th><th>Patients</th><th>Mean Err</th><th>Median Err</th></tr></thead><tbody>`;
-        (fd.clusters || []).forEach(cl => { cHtml += `<tr><td>Cluster ${cl.cluster_id}</td><td class="mono">${cl.n_cases}</td><td class="mono">${cl.n_patients}</td><td class="mono">${fmt(cl.mean_error, 3)}</td><td class="mono">${fmt(cl.median_error, 3)}</td></tr>`; });
+        const hasSingleton = (fd.clusters || []).some(cl => cl.n_cases <= 1);
+        const smallSampleNote = hasSingleton
+          ? ` <span class="pill pill-warn-sm" title="One or more failure clusters contain <= 1 case and are exploratory/underpowered.">Small-sample clusters (n≤1)</span>`
+          : "";
+        document.getElementById("discovery-status").innerHTML = `<span class="pill ${fd.stability_passed ? "pill-ok" : "pill-bad"}" title="${esc(metricGlossaryTitle("ari"))}">Bootstrap ARI=${fmt(fd.mean_bootstrap_ari, 3)} (min=${fd.min_stability_ari}) -> ${fd.stability_passed ? "STABLE" : "UNSTABLE"}</span> <span class="muted">Failures: ${fd.n_failure_cases}/${fd.n_cases} (thr=${fmt(fd.failure_threshold, 3)})</span>${smallSampleNote}`;
+        let cHtml = `<table><thead><tr><th scope="col">Cluster</th><th scope="col">Cases</th><th scope="col">Patients</th><th scope="col">Mean Err</th><th scope="col">Median Err</th><th scope="col">Members / Caution</th></tr></thead><tbody>`;
+        (fd.clusters || []).forEach(cl => {
+          const members = (cl.case_ids || []).map(cid => `<button class="btn btn-sm pca-member-btn" type="button" data-cid="${esc(cid)}">${esc(cid)}</button>`).join(" ");
+          const caution = cl.n_cases <= 1 ? `<span class="pill pill-warn-sm">exploratory (n=${cl.n_cases})</span>` : "";
+          cHtml += `<tr><td>Cluster ${cl.cluster_id}</td><td class="mono">${cl.n_cases}</td><td class="mono">${cl.n_patients}</td><td class="mono">${fmt(cl.mean_error, 3)}</td><td class="mono">${fmt(cl.median_error, 3)}</td><td>${caution} ${members || "—"}</td></tr>`;
+        });
         document.getElementById("discovery-clusters-body").innerHTML = cHtml + "</tbody></table>";
+        document.querySelectorAll(".pca-member-btn").forEach(btn => {
+          btn.addEventListener("click", async () => { await selectCase(btn.dataset.cid); activateTab("viewer"); });
+        });
       }
       const pts = disc.representation_points || [];
       if (pts.length) {
         const W = 480, H = 268, pL = 46, pR = 20, pT = 16, pB = 42;
         const sW = W - pL - pR, sH = H - pT - pB;
         const xs = pts.map(q => q.x), ys = pts.map(q => q.y);
-        const minX = Math.min(...xs) - 0.35, maxX = Math.max(...xs) + 0.35;
-        const minY = Math.min(...ys) - 0.35, maxY = Math.max(...ys) + 0.35;
+        const minX = Math.min(...xs) - 0.45, maxX = Math.max(...xs) + 0.45;
+        const minY = Math.min(...ys) - 0.45, maxY = Math.max(...ys) + 0.45;
         const sxOf = v => pL + ((v - minX) / Math.max(1e-6, maxX - minX)) * sW;
         const syOf = v => pT + (1 - (v - minY) / Math.max(1e-6, maxY - minY)) * sH;
-        let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${pL}" y="${pT}" width="${sW}" height="${sH}" fill="none" stroke="var(--border)"/>`;
+        let svg = `<svg class="chart" role="img" aria-label="Reference-PCA representation scatter plot" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect x="${pL}" y="${pT}" width="${sW}" height="${sH}" fill="none" stroke="var(--border)"/>`;
         _linearTicks(minX, maxX, 4).forEach(tx => {
           const px = sxOf(tx);
           svg += `<line x1="${px}" y1="${pT}" x2="${px}" y2="${pT + sH}" stroke="var(--border)" stroke-opacity="0.35" stroke-dasharray="2,3"/>`;
-          svg += `<text x="${px}" y="${pT + sH + 14}" fill="var(--muted)" font-size="10" text-anchor="middle">${tx.toFixed(1)}</text>`;
+          svg += `<text x="${px}" y="${pT + sH + 14}" fill="var(--muted)" font-size="10" text-anchor="middle">${fmt(tx, 1)}</text>`;
         });
         _linearTicks(minY, maxY, 4).forEach(ty => {
           const py = syOf(ty);
           svg += `<line x1="${pL}" y1="${py}" x2="${pL + sW}" y2="${py}" stroke="var(--border)" stroke-opacity="0.35" stroke-dasharray="2,3"/>`;
-          svg += `<text x="${pL - 6}" y="${py + 3}" fill="var(--muted)" font-size="10" text-anchor="end">${ty.toFixed(1)}</text>`;
+          svg += `<text x="${pL - 6}" y="${py + 3}" fill="var(--muted)" font-size="10" text-anchor="end">${fmt(ty, 1)}</text>`;
+        });
+        const markerBoxes = pts.map(pt => ({ x: sxOf(pt.x), y: syOf(pt.y), r: 10.5 }));
+        // Detect overlapping markers within 10px so we draw an overlap halo + count badge
+        const overlapGroups = [];
+        pts.forEach((pt, idx) => {
+          const px = sxOf(pt.x), py = syOf(pt.y);
+          const grp = overlapGroups.find(g => Math.hypot(g.x - px, g.y - py) < 10);
+          if (grp) { grp.indices.push(idx); } else { overlapGroups.push({ x: px, y: py, indices: [idx] }); }
         });
         const placedLabels = [];
         const pcaLayouts = pts.map(pt => {
           const sx = sxOf(pt.x);
           const sy = syOf(pt.y);
           const label = `${pt.case_id} (${pt.dice.toFixed(2)})`;
-          const nearRight = sx > W - pR - 110;
-          const lx = nearRight ? sx - 10 : sx + 10;
-          const anchor = nearRight ? "end" : "start";
-          const wEst = label.length * 6.0;
-          const x0 = nearRight ? lx - wEst : lx;
-          const x1 = nearRight ? lx : lx + wEst;
-          return { pt, sx, sy, label, lx, anchor, x0, x1, ly: sy + 3.5 };
+          return { pt, sx, sy, label, lx: sx + 11, ly: sy + 3.5, anchor: "start", x0: 0, x1: 0, shifted: false };
         });
         [...pcaLayouts].sort((a, b) => a.sy - b.sy).forEach(item => {
-          const hHalf = 7;
-          const overlaps = candLy => placedLabels.some(b =>
-            item.x0 < b.x1 + 4 && item.x1 > b.x0 - 4 &&
-            (candLy - hHalf) < (b.ly + hHalf) && (candLy + hHalf) > (b.ly - hHalf)
-          );
-          let chosen = Math.max(pT + 10, Math.min(pT + sH - 4, item.sy + 3.5));
-          for (const dy of [0, -13, 13, -26, 26, -39, 39]) {
-            const cand = Math.max(pT + 10, Math.min(pT + sH - 4, item.sy + 3.5 + dy));
-            if (!overlaps(cand)) { chosen = cand; break; }
+          const hHalf = 7.5;
+          const wEst = item.label.length * 6.0;
+          const collides = (x0, x1, candLy) => {
+            if (x0 < pL + 2 || x1 > pL + sW - 2) return true;
+            const hitLabel = placedLabels.some(b =>
+              x0 < b.x1 + 4 && x1 > b.x0 - 4 &&
+              (candLy - hHalf) < (b.ly + hHalf) && (candLy + hHalf) > (b.ly - hHalf)
+            );
+            if (hitLabel) return true;
+            return markerBoxes.some(mb =>
+              x0 < mb.x + mb.r && x1 > mb.x - mb.r &&
+              (candLy - hHalf) < (mb.y + mb.r) && (candLy + hHalf) > (mb.y - mb.r)
+            );
+          };
+          const dirs = item.sx > W - pR - 120 ? [-1, 1] : [1, -1];
+          let found = false;
+          for (const dy of [0, -14, 14, -28, 28, -42, 42, -56, 56]) {
+            for (const dir of dirs) {
+              const candLy = Math.max(pT + 10, Math.min(pT + sH - 4, item.sy + 3.5 + dy));
+              const lx = dir > 0 ? item.sx + 12 : item.sx - 12;
+              const x0 = dir > 0 ? lx : lx - wEst;
+              const x1 = dir > 0 ? lx + wEst : lx;
+              if (!collides(x0, x1, candLy)) {
+                item.lx = lx; item.ly = candLy; item.anchor = dir > 0 ? "start" : "end";
+                item.x0 = x0; item.x1 = x1; item.shifted = Math.abs(dy) >= 12 || dir !== dirs[0];
+                found = true; break;
+              }
+            }
+            if (found) break;
           }
-          item.ly = chosen;
-          placedLabels.push({ x0: item.x0, x1: item.x1, ly: chosen });
+          if (!found) {
+            const dir = dirs[0];
+            item.lx = dir > 0 ? item.sx + 12 : item.sx - 12;
+            item.anchor = dir > 0 ? "start" : "end";
+            item.x0 = dir > 0 ? item.lx : item.lx - wEst;
+            item.x1 = dir > 0 ? item.lx + wEst : item.lx;
+            item.shifted = true;
+          }
+          placedLabels.push({ x0: item.x0, x1: item.x1, ly: item.ly });
+        });
+        // Overlap halos drawn underneath markers
+        overlapGroups.filter(g => g.indices.length > 1).forEach(g => {
+          svg += `<circle cx="${g.x}" cy="${g.y}" r="12" fill="none" stroke="var(--chart-amber)" stroke-width="1.6" stroke-dasharray="3,2"/>`;
         });
         pcaLayouts.forEach(item => {
-          const { pt, sx, sy, label, lx, anchor, ly } = item;
-          const isFail = pt.error_score > 0.2;
-          const col = isFail ? "#D55E00" : "#0072B2";
+          const { pt, sx, sy, label, lx, anchor, ly, shifted } = item;
+          const isFail = failThr !== null && pt.error_score > failThr;
+          const col = failThr === null ? "var(--chart-s0)" : (isFail ? "var(--chart-s1)" : "var(--chart-s0)");
+          const leader = shifted
+            ? `<line x1="${sx}" y1="${sy}" x2="${anchor === "start" ? lx - 2 : lx + 2}" y2="${(ly - 3).toFixed(1)}" stroke="var(--chart-ref)" stroke-width="0.9" stroke-opacity="0.7"/>`
+            : "";
           const shapeEl = isFail
-            ? `<polygon points="${sx},${sy - 8} ${sx + 8},${sy} ${sx},${sy + 8} ${sx - 8},${sy}" fill="${col}" stroke="#fff" stroke-width="1.3"/>`
-            : `<circle cx="${sx}" cy="${sy}" r="6.5" fill="${col}" stroke="#fff" stroke-width="1.3"/>`;
+            ? `<polygon points="${sx},${sy - 8} ${sx + 8},${sy} ${sx},${sy + 8} ${sx - 8},${sy}" fill="${col}" stroke="var(--chart-halo)" stroke-width="1.4"/>`
+            : `<circle cx="${sx}" cy="${sy}" r="6.5" fill="${col}" stroke="var(--chart-halo)" stroke-width="1.4"/>`;
           const tip = `${pt.case_id} | Dice=${fmt(pt.dice, 3)} | Err=${fmt(pt.error_score, 3)} | PC1=${fmt(pt.x, 2)}, PC2=${fmt(pt.y, 2)}`;
-          svg += `<g class="pca-pt" data-cid="${esc(pt.case_id)}" role="button" tabindex="0" aria-label="${esc(tip)}" style="cursor:pointer;"><title>${esc(tip)}</title>${shapeEl}<text x="${lx}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="var(--text)" font-size="10.5">${esc(label)}</text></g>`;
+          svg += `<g class="pca-pt" data-cid="${esc(pt.case_id)}" role="button" tabindex="0" aria-label="${esc(tip)}" style="cursor:pointer;"><title>${esc(tip)}</title>${leader}${shapeEl}<text x="${lx}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="var(--text)" font-size="10.5">${esc(label)}</text></g>`;
+        });
+        // Small count badges for overlapping markers
+        overlapGroups.filter(g => g.indices.length > 1).forEach(g => {
+          const ids = g.indices.map(i => pts[i].case_id).join(", ");
+          svg += `<g><title>Overlapping cases: ${esc(ids)} (use cluster/case list to select individually)</title><circle cx="${g.x + 9}" cy="${g.y - 9}" r="7" fill="var(--chart-amber)" stroke="var(--chart-halo)" stroke-width="1.2"/><text x="${g.x + 9}" y="${g.y - 5.5}" font-size="9" font-weight="700" text-anchor="middle" fill="var(--chart-halo)">${g.indices.length}</text></g>`;
         });
         svg += `<text x="${pL + sW / 2}" y="${H - 8}" fill="var(--muted)" font-size="11" text-anchor="middle">PC1 (Reference PCA — click marker to inspect case)</text>`;
         svg += `<text x="14" y="${pT + sH / 2}" fill="var(--muted)" font-size="11" text-anchor="middle" transform="rotate(-90 14 ${pT + sH / 2})">PC2</text></svg>`;
-        const legend = `<div class="plot-legend"><span class="plot-legend-item" style="color:var(--text);"><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="#0072B2" stroke="#fff"/></svg> Non-failure (err ≤ 0.20)</span><span class="plot-legend-item" style="color:var(--text);"><svg width="14" height="14" aria-hidden="true"><polygon points="7,1 13,7 7,13 1,7" fill="#D55E00" stroke="#fff"/></svg> Failure (err &gt; 0.20)</span></div>`;
-        document.getElementById("pca-svg").innerHTML = svg + legend;
+        const legend = failThr !== null
+          ? `<div class="plot-legend"><span class="plot-legend-item" style="color:var(--text);"><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="var(--chart-s0)" stroke="var(--chart-halo)"/></svg> Non-failure (err &le; ${failThr.toFixed(3)})</span><span class="plot-legend-item" style="color:var(--text);"><svg width="14" height="14" aria-hidden="true"><polygon points="7,1 13,7 7,13 1,7" fill="var(--chart-s1)" stroke="var(--chart-halo)"/></svg> Failure (err &gt; ${failThr.toFixed(3)})</span></div>`
+          : `<div class="plot-legend"><span class="plot-legend-item" style="color:var(--text);"><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="var(--chart-s0)" stroke="var(--chart-halo)"/></svg> Case representation (no failure split computed)</span></div>`;
+        const overlapCasesList = overlapGroups.filter(g => g.indices.length > 1).length
+          ? `<div class="muted" style="font-size:11.5px;margin-top:6px;">Overlapping markers (amber count badge): ${overlapGroups.filter(g => g.indices.length > 1).flatMap(g => g.indices).map(i => `<button class="btn btn-sm pca-ov-btn" type="button" data-cid="${esc(pts[i].case_id)}">${esc(pts[i].case_id)}</button>`).join(" ")}</div>`
+          : "";
+        document.getElementById("pca-svg").innerHTML = svg + legend + overlapCasesList;
         const openPca = async el => { await selectCase(el.dataset.cid); activateTab("viewer"); };
-        document.querySelectorAll(".pca-pt").forEach(el => {
+        document.querySelectorAll(".pca-pt, .pca-ov-btn").forEach(el => {
           el.addEventListener("click", () => openPca(el));
           el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPca(el); } });
         });
       }
       const cols = disc.modality_columns || [];
       if (cols.length) {
-        let mh = `<table><thead><tr><th>Case</th>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>`;
+        let mh = `<table><thead><tr><th scope="col">Case</th>${cols.map(c => `<th scope="col">${esc(c)}</th>`).join("")}</tr></thead><tbody>`;
         (disc.modality_matrix || []).forEach(r => {
           mh += `<tr><td><strong>${esc(r.case_id)}</strong></td>${cols.map(c => `<td><span class="pill ${r.modalities[c] ? "pill-ok" : "pill-warn-sm"}">${r.modalities[c] ? "PRESENT" : "MISSING"}</span></td>`).join("")}</tr>`;
         });
         document.getElementById("modality-matrix-body").innerHTML = mh + "</tbody></table>";
       } else if (state.tabular && (state.tabular.modalities || []).length) {
         let th = `<p class="muted" style="margin-top:0;">Tabular-only session — showing modality-level availability summary (see Tab 4 for per-feature/patient missingness):</p>`;
-        th += `<table><thead><tr><th>Modality</th><th>Features</th><th>Observed %</th><th>Missing %</th></tr></thead><tbody>`;
+        th += `<table><thead><tr><th scope="col">Modality</th><th scope="col">Features</th><th scope="col">Observed %</th><th scope="col">Missing %</th></tr></thead><tbody>`;
         state.tabular.modalities.forEach(m => {
           const missPct = ((m.overall_missing_fraction || 0) * 100).toFixed(1);
           const obsPct = (100 - (m.overall_missing_fraction || 0) * 100).toFixed(1);
@@ -3919,17 +4135,19 @@ serve_studio(ws, open_browser=True)</pre>
         const nAns = nlp.n_answered ?? null;
         const nGrnd = nlp.n_verified_grounded ?? null;
         const nSpTot = nlp.n_spans_total ?? null;
-        const nSpBad = nlp.n_spans_hallucinated ?? null;
+        const nSpOff = nlp.n_spans_offset_mismatch ?? 0;
+        const nSpUng = nlp.n_spans_ungrounded ?? 0;
         const metrics = [
-          ["Exact Accuracy", nlp.exact_accuracy, `${nlp.n_claims_evaluated ?? "?"} claims evaluated`, "Fraction of claims matching reference ground truth; higher is better."],
+          ["Exact Accuracy", nlp.exact_accuracy, `${nlp.n_claims_evaluated ?? "?"} claims evaluated`, "Fraction of claims matching reference ground truth (including valid abstentions on null refs)."],
           ["Selective Accuracy", nlp.selective_accuracy, nAns != null ? `${nAns} answered` : "", "Accuracy among non-abstained claims; higher is better."],
           ["Evidence Grounding", nlp.evidence_grounding_rate, (nGrnd != null && nAns != null) ? `${nGrnd}/${nAns} answered grounded` : "", "Fraction of answered claims with verified citation spans; higher is better."],
           ["Abstention Rate", nlp.abstention_rate, nlp.n_abstained != null ? `${nlp.n_abstained}/${nlp.n_claims_evaluated ?? "?"} claims` : "", "Fraction of claims explicitly abstained."],
-          ["Hallucinated Spans", nlp.hallucinated_citation_rate, (nSpBad != null && nSpTot != null) ? `${nSpBad}/${nSpTot} cited spans failed` : "", "Fraction of cited evidence spans failing document/offset verification; lower is better."],
+          ["Offset Mismatches", nlp.offset_mismatch_rate ?? (nSpTot ? nSpOff / nSpTot : 0), nSpTot != null ? `${nSpOff}/${nSpTot} spans drifted` : "", "Cited spans pointing to a known document whose character offsets/quote drifted."],
+          ["Ungrounded Citations", nlp.ungrounded_citation_rate ?? (nSpTot ? nSpUng / nSpTot : 0), nSpTot != null ? `${nSpUng}/${nSpTot} missing doc` : "", "Cited spans referencing an unknown or fabricated document ID."],
         ];
         let nh = `<div class="grid-4">${metrics.map(([lbl, v, sub, tip]) => `<div class="card-muted" title="${esc(tip)}"><div class="muted">${lbl}</div><div class="kpi-val">${v == null ? "-" : (v * 100).toFixed(1) + "%"}</div>${sub ? `<div class="muted mono">${esc(sub)}</div>` : ""}</div>`).join("")}</div>`;
         nh += `<h4 style="margin-top:12px;">Per-Field Summary</h4>`;
-        nh += `<table><thead><tr><th>Field</th><th>Cases</th><th>Answered</th><th>Abstained</th><th>Accuracy</th><th>Grounding</th></tr></thead><tbody>`;
+        nh += `<table><thead><tr><th scope="col">Field</th><th scope="col">Cases</th><th scope="col">Answered</th><th scope="col">Abstained</th><th scope="col">Accuracy</th><th scope="col">Grounding</th></tr></thead><tbody>`;
         Object.values(nlp.field_metrics || {}).forEach(fm => {
           nh += `<tr><td><strong>${esc(fm.field_name)}</strong></td><td class="mono">${fm.n_cases}</td><td class="mono">${fm.n_answered}</td><td class="mono">${fm.n_abstained}</td><td class="mono">${(fm.accuracy * 100).toFixed(0)}%</td><td class="mono">${fm.grounding_rate == null ? "-" : (fm.grounding_rate * 100).toFixed(0) + "%"}</td></tr>`;
         });
@@ -3938,14 +4156,17 @@ serve_studio(ws, open_browser=True)</pre>
         if (audits.length) {
           nh += `<h4 style="margin-top:12px;">Per-Claim Provenance Audit (Privacy-Safe — No Raw Text Emitted)</h4>`;
           if (state.overview?.is_synthetic_demo) {
-            nh += `<p class="muted" style="margin-top:0;"><em>Demo note:</em> <code>DEMO_01.margin_status</code> intentionally uses a drifted offset (<code>33:48</code> vs exact <code>36:51</code>) to demonstrate how offset mismatches lower Grounding without changing Exact Accuracy.</p>`;
+            nh += `<p class="muted" style="margin-top:0;"><em>Demo note:</em> <code>DEMO_01.margin_status</code> intentionally uses a drifted offset (<code>33:48</code> vs exact <code>36:51</code>) to demonstrate how offset mismatches lower Grounding without being ungrounded/fabricated citations.</p>`;
           }
-          nh += `<table><thead><tr><th>Case</th><th>Doc</th><th>Field</th><th>Exact Match</th><th>Abstained</th><th>Span Status</th><th>Offsets</th><th>Doc SHA-256</th></tr></thead><tbody>`;
+          nh += `<table><thead><tr><th scope="col">Case</th><th scope="col">Doc</th><th scope="col">Field</th><th scope="col">Expected</th><th scope="col">Exact Match</th><th scope="col">Abstained</th><th scope="col">Span Status</th><th scope="col">Offsets</th><th scope="col">Doc SHA-256</th></tr></thead><tbody>`;
           audits.forEach(row => {
-            const stCls = row.span_status === "exact_substring" ? "pill-ok" : (row.span_status === "abstained" ? "pill-off" : "pill-bad");
+            const stCls = row.span_status === "exact_substring" ? "pill-ok" : (row.span_status === "abstained" ? "pill-off" : (row.span_status === "offset_mismatch" ? "pill-warn-sm" : "pill-bad"));
+            const expBadge = row.expected_is_null === true
+              ? `<span class="pill pill-off">null/abstain</span>`
+              : (row.expected_is_null === false ? `<span class="pill pill-ok">value</span>` : "—");
             const offTxt = (row.start != null && row.end != null) ? `${row.start}:${row.end}` : "—";
             const shaShort = row.doc_sha256 ? `${row.doc_sha256.slice(0, 12)}…` : "—";
-            nh += `<tr><td><strong>${esc(row.case_id)}</strong></td><td class="mono">${esc(row.doc_id || "—")}</td><td class="mono">${esc(row.field_name)}</td><td><span class="pill ${row.exact_match ? "pill-ok" : "pill-bad"}">${row.exact_match ? "YES" : "NO"}</span></td><td>${row.abstained ? "YES" : "NO"}</td><td><span class="pill ${stCls}">${esc(row.span_status)}</span></td><td class="mono">${esc(offTxt)}</td><td class="mono" title="${esc(row.doc_sha256 || "")}">${esc(shaShort)}</td></tr>`;
+            nh += `<tr><td><strong>${esc(row.case_id)}</strong></td><td class="mono">${esc(row.doc_id || "—")}</td><td class="mono">${esc(row.field_name)}</td><td>${expBadge}</td><td><span class="pill ${row.exact_match ? "pill-ok" : "pill-bad"}">${row.exact_match ? "YES" : "NO"}</span></td><td>${row.abstained ? "YES" : "NO"}</td><td><span class="pill ${stCls}">${esc(row.span_status)}</span></td><td class="mono">${esc(offTxt)}</td><td class="mono" title="${esc(row.doc_sha256 || "")}">${esc(shaShort)}</td></tr>`;
           });
           nh += `</tbody></table>`;
         }
@@ -4120,13 +4341,14 @@ serve_studio(ws, open_browser=True)</pre>
           if (!compatB && cmpMsg) {
             setToast(
               cmpMsg,
-              `No distinct compatible peer adapter found for '${cmpA.value}'. Register a second matching adapter (e.g., same input contract and output name) to compare variants live.`,
-              true
+              `Info: No distinct compatible peer adapter found for '${cmpA.value}'. Register a second matching adapter (same input contract and output name) to compare variants live.`,
+              false
             );
           } else if (cmpMsg && presetChanged) {
             setToast(cmpMsg, "");
           }
         }
+        syncCompareButtonState();
       }
     }
 
@@ -4337,13 +4559,15 @@ serve_studio(ws, open_browser=True)</pre>
           const doses = res.series.filter(s => s.modality === "RTDOSE");
           const segs = res.series.filter(s => s.modality === "SEG");
           let html = `<p class="muted">Found <strong>${res.series.length}</strong> series in <code>${esc(dirLabel)}</code></p>`;
-          html += `<table><thead><tr><th>Select</th><th>Key</th><th>Mod</th><th>Instances</th><th>Shape</th></tr></thead><tbody>`;
+          html += `<table><thead><tr><th scope="col">Select</th><th scope="col">Key</th><th scope="col">Mod</th><th scope="col">Instances</th><th scope="col">Shape</th></tr></thead><tbody>`;
           res.series.forEach(s => {
             const checked = vols[0]?.series_key === s.series_key ? "checked" : "";
             const isVol = ["CT", "MR", "PT"].includes(s.modality);
-            const ctl = isVol ? `<input type="radio" name="ct-pick" value="${esc(s.series_key)}" ${checked}/>` : esc(s.modality);
-            const shapeTxt = (s.rows != null && s.columns != null) ? `${s.rows}x${s.columns}` : "—";
-            html += `<tr><td>${ctl}</td><td class="mono">${esc(s.series_key)}</td><td>${esc(s.modality)}</td><td>${s.n_instances}</td><td>${shapeTxt}</td></tr>`;
+            const ctl = isVol ? `<input type="radio" name="ct-pick" aria-label="Select primary series ${esc(s.series_key)}" value="${esc(s.series_key)}" ${checked}/>` : esc(s.modality);
+            const shapeTxt = (s.rows != null && s.columns != null)
+              ? (s.n_frames != null && s.n_frames > 1 ? `${s.n_frames}x${s.rows}x${s.columns}` : `${s.rows}x${s.columns}`)
+              : "—";
+            html += `<tr><td>${ctl}</td><td class="mono">${esc(s.series_key)}</td><td>${esc(s.modality)}</td><td class="mono">${s.n_instances}</td><td class="mono">${shapeTxt}</td></tr>`;
           });
           html += `</tbody></table><div class="controls" style="margin-top:10px;">`;
           html += `<label>RTSTRUCT: <select id="pick-rtstruct"><option value="">None</option>${rts.map(r => `<option value="${esc(r.series_key)}" selected>${esc(r.series_key)}</option>`).join("")}</select></label>`;
@@ -4546,7 +4770,13 @@ serve_studio(ws, open_browser=True)</pre>
 
       state.overview = await fetchJson("/api/overview");
       state.tabular = await fetchJson("/api/tabular");
-      document.getElementById("session-title").textContent = state.overview.title;
+      document.getElementById("session-title").textContent = String(state.overview.title || "").replace(/^PyNumbra Studio\s*[—-]\s*/i, "");
+      const niftiBadge = document.getElementById("slicer-nifti-badge");
+      if (niftiBadge && state.wsStatus) {
+        const hasNifti = Boolean(state.wsStatus.has_nifti);
+        niftiBadge.className = `pill ${hasNifti ? "pill-ok" : "pill-warn-sm"}`;
+        niftiBadge.textContent = hasNifti ? "NIfTI extra installed (ready)" : "NIfTI extra missing (install pynumbra[nifti])";
+      }
       updateModelBadge();
 
       const hasImaging = Number(state.overview.n_cases || 0) > 0;
@@ -4614,7 +4844,7 @@ serve_studio(ws, open_browser=True)</pre>
           const sgs = Object.entries(cohort.by_subgroup || {});
           if (sgs.length) {
             document.getElementById("subgroup-card").style.display = "block";
-            let st = `<table><thead><tr><th>Subgroup</th><th>Metric</th><th>n</th><th>Mean</th><th>95% CI</th></tr></thead><tbody>`;
+            let st = `<table><thead><tr><th scope="col">Subgroup</th><th scope="col">Metric</th><th scope="col">n</th><th scope="col">Mean</th><th scope="col">95% CI</th></tr></thead><tbody>`;
             sgs.forEach(([sg, mp]) => Object.entries(mp).forEach(([mk, mv]) => {
               st += `<tr><td><strong>${esc(sg)}</strong></td><td title="${esc(metricGlossaryTitle(mk))}">${esc(metricDisplayLabel(mk))}</td><td>${mv.n_cases}</td><td>${fmt(mv.mean, 3)}</td><td class="mono">[${fmt(mv.ci_low, 3)}, ${fmt(mv.ci_high, 3)}]</td></tr>`;
             }));
@@ -4656,6 +4886,7 @@ serve_studio(ws, open_browser=True)</pre>
       const manifests = await fetchJson("/api/manifests");
       state.manifestsText = JSON.stringify(manifests, null, 2);
       document.getElementById("manifest-body").textContent = state.manifestsText;
+      loadReliabilityAndAuditReport().catch(() => {});
       const latestEval = [...manifests].reverse().find(m => m.workflow === "studio.evaluate_cohort");
       if (latestEval?.outputs?.evaluation_scope) {
         const scope = latestEval.outputs.evaluation_scope;
@@ -4709,7 +4940,7 @@ serve_studio(ws, open_browser=True)</pre>
         mismatchNotice = `<div class="banner" style="margin-bottom:8px;"><strong>${mismatchLead}</strong> Showing <code>${esc(cmp.model_a_name)}</code> vs <code>${esc(cmp.model_b_name)}</code> (does not match current Model A / Model B dropdowns).</div>`;
       }
       let cHtml = `${mismatchNotice}<p><strong>${esc(cmp.model_a_name)}</strong> vs <strong>${esc(cmp.model_b_name)}</strong> (${esc(cmp.output_name)})${cmp.case_id ? ` · case <code>${esc(cmp.case_id)}</code>` : ""}${sourceBadge}</p>`;
-      cHtml += `<div class="grid-4"><div class="card-muted" title="Maximum absolute voxel-wise prediction difference between Model A and Model B; lower is closer."><div class="muted">Max |diff|</div><div class="kpi-val">${fmt(cmp.prediction_max_abs_diff, 4)}</div></div><div class="card-muted" title="Mean absolute voxel-wise prediction difference; lower is closer."><div class="muted">Mean |diff|</div><div class="kpi-val">${fmt(cmp.prediction_mean_abs_diff, 4)}</div></div><div class="card-muted" title="${esc(metricGlossaryTitle("dice"))}"><div class="muted">Agreement Dice</div><div class="kpi-val">${fmt(cmp.prediction_dice, 4)}</div></div><div class="card-muted" title="target_scalar_b minus target_scalar_a on the compared output."><div class="muted">Target Delta</div><div class="kpi-val">${fmt(cmp.target_delta, 4)}</div></div></div>`;
+      cHtml += `<div class="cmp-kpi-grid"><div class="card-muted" title="Maximum absolute voxel-wise prediction difference between Model A and Model B; lower is closer."><div class="muted">Max |diff|</div><div class="kpi-val">${fmt(cmp.prediction_max_abs_diff, 4)}</div></div><div class="card-muted" title="Mean absolute voxel-wise prediction difference; lower is closer."><div class="muted">Mean |diff|</div><div class="kpi-val">${fmt(cmp.prediction_mean_abs_diff, 4)}</div></div><div class="card-muted" title="${esc(metricGlossaryTitle("dice"))}"><div class="muted">Agreement Dice</div><div class="kpi-val">${fmt(cmp.prediction_dice, 4)}</div></div><div class="card-muted" title="target_scalar_b minus target_scalar_a on the compared output."><div class="muted">Target Delta</div><div class="kpi-val">${fmt(cmp.target_delta, 4)}</div></div></div>`;
       if (Array.isArray(cmp.findings) && cmp.findings.length) {
         cHtml += _renderFindingsBanners(cmp.findings);
       }
@@ -4718,6 +4949,119 @@ serve_studio(ws, open_browser=True)</pre>
         cHtml += `<h4 title="${esc(metricGlossaryTitle("cka"))}">Per-Layer Debiased Linear CKA</h4>` + ckas.map(([k, v]) => `<div style="margin-bottom:6px;"><span class="mono">${esc(k)}: ${fmt(v, 4)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, v * 100))}%"></div></div></div>`).join("");
       }
       body.innerHTML = cHtml;
+    }
+
+    function syncCompareButtonState() {
+      const btn = document.getElementById("btn-compare-models");
+      const selA = document.getElementById("cmp-model-a");
+      const selB = document.getElementById("cmp-model-b");
+      const msg = document.getElementById("cmp-status-msg");
+      if (!btn || !selA || !selB) return;
+      const isSelf = Boolean(selA.value && selB.value && selA.value === selB.value);
+      btn.disabled = isSelf;
+      btn.title = isSelf
+        ? "Model A and Model B are identical. Select a distinct compatible adapter to compare."
+        : "Compare selected model adapters and layer CKA on active case.";
+      if (isSelf && msg && !msg.textContent) {
+        setToast(msg, `No distinct peer selected (both set to '${selA.value}').`, false);
+      }
+    }
+
+    async function loadReliabilityAndAuditReport() {
+      const relBody = document.getElementById("reliability-audit-body");
+      const repBody = document.getElementById("audit-report-body");
+      const discEl = document.getElementById("rel-disclosure");
+      if (relBody) {
+        try {
+          const rel = await fetchJson("/api/reliability");
+          if (discEl && rel.disclosure) discEl.textContent = rel.disclosure;
+          const sig = rel.signal_audit || {};
+          const cal = rel.calibration_tripod || {};
+          const sel = rel.selective_classification || {};
+          const asan = rel.attribution_sanity || {};
+          const faith = rel.faithfulness_baselines || {};
+          const roiA = rel.roi_attribution || {};
+          const pert = rel.perturbation_qa || null;
+          const rtq = rel.rt_qa || {};
+          const sp = rel.survival_parity || {};
+          const ci = rel.cohort_integrity || {};
+          const rawC = cal.raw || {};
+          const postC = cal.recalibrated || {};
+          const parts = [];
+
+          // 1. ADR-0022 Signal Audit with paired-bootstrap CIs & BH-FDR
+          parts.push(`<h4>ADR-0022 Signal vs. Site-Shortcut Audit (BH-FDR &amp; Bootstrap CIs)</h4>`);
+          parts.push(`<div class="table-scroll"><table><thead><tr><th scope="col">Feature</th><th scope="col">Within-Site AUROC</th><th scope="col">Delta CI (95%)</th><th scope="col">FDR q</th><th scope="col">Cond. Site AUROC</th><th scope="col">Tier</th></tr></thead><tbody>` +
+            (sig.feature_reports || []).map(fr => {
+              const ciTxt = (fr.delta_auroc_ci_low != null && fr.delta_auroc_ci_high != null)
+                ? `[${fmt(fr.delta_auroc_ci_low, 3)}, ${fmt(fr.delta_auroc_ci_high, 3)}]` : "—";
+              const tierCls = fr.shortcut_tier === "clean_biological" ? "pill-ok" : (fr.shortcut_tier === "scanner_shortcut_risk" ? "pill-bad" : "pill-warn-sm");
+              return `<tr><td class="mono"><strong>${esc(fr.feature_name)}</strong></td><td class="mono">${fmt(fr.within_site_auroc, 3)}</td><td class="mono">${ciTxt}</td><td class="mono">${fmt(fr.fdr_q_value, 4)}</td><td class="mono">${fmt(fr.conditional_site_separability_auroc, 3)}</td><td><span class="pill ${tierCls}">${esc(fr.shortcut_tier)}</span></td></tr>`;
+            }).join("") + `</tbody></table></div>`);
+
+          // 2. ADR-0023 TRIPOD+AI Calibration & Clinical Selective Abstention
+          parts.push(`<h4 style="margin-top:12px;">ADR-0023 TRIPOD+AI Calibration (Raw vs Out-of-Sample Recalibrated) &amp; Selective Abstention</h4>`);
+          parts.push(`<div class="grid-4">` +
+            `<div class="card-muted"><div class="muted">Raw O/E | CITL | Slope</div><div class="kpi-val" style="font-size:15px;">${fmt(rawC.oe_ratio, 3)} | ${fmt(rawC.calibration_intercept, 3)} | ${fmt(rawC.calibration_slope, 3)}</div><div class="muted mono">Brier=${fmt(rawC.brier_score, 4)}</div></div>` +
+            `<div class="card-muted"><div class="muted">Recal O/E | CITL | Slope</div><div class="kpi-val" style="font-size:15px;">${fmt(postC.oe_ratio, 3)} | ${fmt(postC.calibration_intercept, 3)} | ${fmt(postC.calibration_slope, 3)}</div><div class="muted mono">Brier=${fmt(postC.brier_score, 4)} (Platt)</div></div>` +
+            `<div class="card-muted"><div class="muted">Survival IBS (raw)</div><div class="kpi-val">${fmt(sp.ibs_raw?.ibs, 4)}</div><div class="muted mono">O/E@24: ${fmt(sp.calibration_raw?.oe_ratio, 3)} → ${fmt(sp.calibration_recalibrated?.oe_ratio, 3)}</div></div>` +
+            `<div class="card-muted"><div class="muted">Cohort Integrity</div><div class="kpi-val">${(ci.findings || []).length} findings</div><div class="muted mono">n=${ci.n_records}, sites=${ci.n_sites}, disc=${(ci.label_discordances?.[0]?.discordance_rate != null ? fmt(ci.label_discordances[0].discordance_rate, 3) : "0")}</div></div>` +
+            `</div>`);
+          if ((sel.points || []).length) {
+            parts.push(`<div class="table-scroll"><table><thead><tr><th scope="col">Coverage</th><th scope="col">Retained NPV</th><th scope="col">Retained PPV</th><th scope="col">Sensitivity</th><th scope="col">Deferred Positives</th></tr></thead><tbody>` +
+              sel.points.map(pt => `<tr><td class="mono">${fmt(pt.coverage * 100, 0)}%</td><td class="mono">${fmt(pt.retained_npv, 3)}</td><td class="mono">${fmt(pt.retained_ppv, 3)}</td><td class="mono">${fmt(pt.retained_sensitivity, 3)}</td><td class="mono">${pt.n_deferred_positives ?? 0}</td></tr>`).join("") +
+              `</tbody></table></div>`);
+          }
+
+          // 3. ADR-0024 Attribution Sanity, Multi-Baseline Faithfulness, ROI Enrichment, Perturbation QA
+          parts.push(`<h4 style="margin-top:12px;">ADR-0024 Attribution Sanity, Multi-Baseline Faithfulness &amp; Contour Perturbation QA</h4>`);
+          const fRows = (faith.summaries || []).map(s =>
+            `<tr><td class="mono">${esc(s.baseline_name)}</td><td class="mono">${fmt(s.deletion_auc_ratio, 3)}</td><td class="mono">${fmt(s.insertion_auc_ratio, 3)}</td></tr>`
+          ).join("");
+          const pertTxt = pert && pert.stability
+            ? `${esc(pert.perturbation_name)} (n=${pert.n_cases}): Spearman=${fmt(pert.stability.spearman_rho, 3)}, ICC=${fmt(pert.stability.icc_a1, 3)}`
+            : (pert ? `${esc(pert.perturbation_name)} (${pert.baseline_voxels} → ${pert.dilated_voxels}/${pert.eroded_voxels} vox)` : "No ROI mask in session");
+          parts.push(`<div class="grid-2">` +
+            `<div class="card-muted"><strong>Randomization Sanity</strong><div class="mono" style="margin-top:4px;">Signed ρ=${fmt(asan.signed_spearman_rho, 3)} (${asan.passed_signed_check ? "PASS" : "FAIL"}) | Unsigned |attr| ρ=${fmt(asan.unsigned_spearman_rho, 3)}${asan.unsigned_input_artifact_detected ? " [ARTIFACT]" : ""}</div><div class="muted" style="margin-top:4px;">ROI enrichment: ${(roiA.roi_summaries || []).map(r => `${esc(r.roi_name)}=${fmt(r.enrichment_ratio, 2)}x`).join(" | ") || "—"}</div><div class="muted" style="margin-top:4px;">Perturbation QA: ${pertTxt}</div></div>` +
+            `<div class="table-scroll"><table><thead><tr><th scope="col">Baseline</th><th scope="col">Del AUC Ratio</th><th scope="col">Ins AUC Ratio</th></tr></thead><tbody>${fRows}</tbody></table></div>` +
+            `</div>`);
+
+          // 4. ADR-0021 RT QA (TG-263, BED/EQD2, Dose/Gamma summary)
+          const rb = rtq.radiobiology || {};
+          const tg = rtq.tg263;
+          const gm = rtq.gamma_qa;
+          parts.push(`<h4 style="margin-top:12px;">ADR-0021 Radiotherapy QA (TG-263 Nomenclature, BED/EQD2 &amp; Dose QA)</h4>`);
+          parts.push(`<div class="grid-3">` +
+            `<div class="card-muted"><div class="muted">TG-263 ROI Audit</div><div class="kpi-val" style="font-size:15px;">${tg ? `${tg.n_compliant}/${tg.n_total} compliant` : "No ROIs"}</div><div class="muted mono">${tg ? `non_compliant=${tg.n_non_compliant}` : "—"}</div></div>` +
+            `<div class="card-muted"><div class="muted">BED / EQD2 (60 Gy / 30 fx ref)</div><div class="kpi-val" style="font-size:14px;">α/β=10: ${fmt(rb.bed_tumor_ab10_gy, 1)} / ${fmt(rb.eqd2_tumor_ab10_gy, 1)} Gy</div><div class="muted mono">α/β=3: ${fmt(rb.bed_oar_ab3_gy, 1)} / ${fmt(rb.eqd2_oar_ab3_gy, 1)} Gy</div></div>` +
+            `<div class="card-muted"><div class="muted">Dose / Gamma QA</div><div class="kpi-val" style="font-size:15px;">${gm && gm.pass_rate != null ? `${fmt(gm.pass_rate * 100, 1)}% (${esc(gm.criterion)})` : (gm && gm.mae_gy != null ? `MAE=${fmt(gm.mae_gy, 2)} Gy` : "Not available")}</div><div class="muted mono">${gm && gm.rmse_gy != null ? `RMSE=${fmt(gm.rmse_gy, 2)} Gy | DVH=${fmt(gm.dvh_score_gy, 2)} Gy` : (gm ? `case=${esc(gm.case_id)}` : "Requires ref + pred dose")}</div></div>` +
+            `</div>`);
+
+          relBody.innerHTML = parts.join("");
+        } catch (err) {
+          relBody.innerHTML = `<p class="muted">Reliability audit unavailable: ${esc(err.message)}</p>`;
+        }
+      }
+      if (repBody) {
+        try {
+          const payload = await fetchJson("/api/audit-report");
+          const rep = payload.report || {};
+          const items = rep.checklist || [];
+          const passed = items.filter(i => i.status === "passed").length;
+          const failed = items.filter(i => i.status === "failed").length;
+          const unver = items.filter(i => i.status === "unverified").length;
+          let html = `<p class="muted" style="margin-top:0;">Digest: <code>${esc((rep.report_digest_sha256 || "").slice(0, 16))}…</code> · RunManifests linked: <strong>${(rep.run_manifest_digests || []).length}</strong> · Checklist: <span class="pill pill-ok">${passed} passed</span> <span class="pill ${failed ? "pill-bad" : "pill-off"}">${failed} failed</span> <span class="pill pill-warn-sm">${unver} unverified</span></p>`;
+          html += `<div class="table-scroll"><table><thead><tr><th scope="col">Guideline</th><th scope="col">Item</th><th scope="col">Status</th><th scope="col">Criterion</th><th scope="col">Evidence</th></tr></thead><tbody>`;
+          items.forEach(c => {
+            const cls = c.status === "passed" ? "pill-ok" : (c.status === "failed" ? "pill-bad" : "pill-warn-sm");
+            html += `<tr><td>${esc(c.guideline)}</td><td class="mono">${esc(c.item_id)}</td><td><span class="pill ${cls}">${esc(c.status.toUpperCase())}</span></td><td>${esc(c.criterion)}</td><td class="muted">${esc(c.evidence)}</td></tr>`;
+          });
+          html += `</tbody></table></div>`;
+          repBody.innerHTML = html;
+        } catch (err) {
+          repBody.innerHTML = `<p class="muted">AuditReport unavailable: ${esc(err.message)}</p>`;
+        }
+      }
     }
 
     async function init() {
@@ -4732,11 +5076,13 @@ serve_studio(ws, open_browser=True)</pre>
       });
       ["cmp-model-a", "cmp-model-b"].forEach(id => {
         document.getElementById(id)?.addEventListener("change", () => {
+          syncCompareButtonState();
           if (state.lastComparison) {
             renderComparisonBody(state.lastComparison.cmp, { isLive: state.lastComparison.isLive });
           }
         });
       });
+      setTimeout(syncCompareButtonState, 0);
       document.getElementById("btn-copy-manifests").addEventListener("click", () => {
         copyWithFeedback(document.getElementById("btn-copy-manifests"), state.manifestsText);
       });

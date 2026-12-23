@@ -23,12 +23,16 @@ from pynumbra.models.contracts import ModelAdapter, ModelCapability, TargetSpec
 __all__ = [
     "AttributionLocalizationResult",
     "AttributionSanityResult",
+    "BaselineFaithfulnessComparison",
+    "BaselineFaithfulnessSummary",
     "DeletionFaithfulnessPoint",
     "DeletionFaithfulnessResult",
     "IntegratedGradientsPlugin",
     "ROIAttributionSummary",
     "compare_attribution_randomization",
+    "compare_faithfulness_baselines",
     "evaluate_deletion_faithfulness",
+    "evaluate_insertion_faithfulness",
     "integrated_gradients",
     "summarize_attribution_by_roi",
 ]
@@ -802,5 +806,287 @@ def summarize_attribution_by_roi(
         total_abs_attribution=total_abs,
         roi_summaries=tuple(roi_summaries),
         channel_abs_shares=ch_shares,
+        findings=tuple(findings),
+    )
+
+
+def _separable_box_blur(arr: NDArray[np.float32], radius: int = 1) -> NDArray[np.float32]:
+    """Pure-NumPy edge-replicated separable box blur along every axis."""
+    out = arr.astype(np.float64, copy=True)
+    if radius <= 0:
+        return arr.copy()
+    k = 2 * radius + 1
+    for axis in range(out.ndim):
+        if out.shape[axis] <= 1:
+            continue
+        pad_width = [(0, 0)] * out.ndim
+        pad_width[axis] = (radius, radius)
+        padded = np.pad(out, pad_width, mode="edge")
+        acc = np.zeros_like(out)
+        n = out.shape[axis]
+        for offset in range(k):
+            slc = [slice(None)] * out.ndim
+            slc[axis] = slice(offset, offset + n)
+            acc += padded[tuple(slc)]
+        out = acc / float(k)
+    return out.astype(np.float32)
+
+
+def _trapezoid_auc(xs: Sequence[float], ys: Sequence[float]) -> float:
+    if len(xs) < 2:
+        return float(ys[0]) if ys else 0.0
+    xa = np.asarray(xs, dtype=np.float64)
+    ya = np.asarray(ys, dtype=np.float64)
+    span = float(xa[-1] - xa[0])
+    if span <= 0.0:
+        return float(np.mean(ya))
+    return float(np.sum(0.5 * (ya[:-1] + ya[1:]) * (xa[1:] - xa[:-1])) / span)
+
+
+def evaluate_insertion_faithfulness(
+    predict_fn: Callable[[NDArray[np.float32]], float],
+    input_array: NDArray[Any],
+    attribution: NDArray[Any],
+    *,
+    fractions: Sequence[float] = (0.05, 0.10, 0.20),
+    baseline: NDArray[Any] | float = 0.0,
+    n_random_trials: int = 5,
+    seed: int = 0,
+) -> DeletionFaithfulnessResult:
+    """Insert top-attributed elements from ``input_array`` onto ``baseline`` vs random controls.
+
+    Caller arrays are never mutated; every call to ``predict_fn`` receives a fresh
+    ``float32`` copy starting from ``baseline`` with the top-``k`` attributed
+    elements restored from ``input_array``.
+    """
+    x = np.asarray(input_array, dtype=np.float32)
+    attr = np.asarray(attribution, dtype=np.float64)
+    if x.size == 0:
+        raise InputError("input_array must be non-empty.")
+    if attr.shape != x.shape:
+        raise InputError(f"attribution shape {attr.shape} != input_array shape {x.shape}.")
+    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(attr)):
+        raise InputError("input_array and attribution must contain only finite values.")
+    if isinstance(n_random_trials, bool) or n_random_trials < 1:
+        raise InputError("n_random_trials must be an integer >= 1.")
+
+    fracs = [float(f) for f in fractions]
+    if not fracs or any(not math.isfinite(f) or f <= 0.0 or f >= 1.0 for f in fracs):
+        raise InputError("fractions must be non-empty and strictly within (0, 1).")
+
+    if np.ndim(baseline) == 0:
+        base_arr = np.full_like(x, float(np.asarray(baseline).item()), dtype=np.float32)
+    else:
+        base_arr = np.asarray(baseline, dtype=np.float32)
+        if base_arr.shape != x.shape:
+            raise InputError(f"baseline shape {base_arr.shape} != input_array shape {x.shape}.")
+    if not np.all(np.isfinite(base_arr)):
+        raise InputError("baseline must contain only finite values.")
+
+    base_score = float(predict_fn(base_arr.copy()))
+    if not math.isfinite(base_score):
+        raise InputError(f"predict_fn returned non-finite baseline score {base_score!r}.")
+
+    flat_x = x.reshape(-1)
+    flat_b = base_arr.reshape(-1)
+    flat_abs = np.abs(attr).reshape(-1)
+    n_total = int(flat_x.size)
+    order = np.argsort(-flat_abs, kind="mergesort")
+    rng = np.random.default_rng(seed)
+
+    points: list[DeletionFaithfulnessPoint] = []
+    for frac in sorted(fracs):
+        k = max(1, min(n_total, round(frac * n_total)))
+        top_idx = order[:k]
+        work = flat_b.copy()
+        work[top_idx] = flat_x[top_idx]
+        top_score = float(predict_fn(work.reshape(x.shape).copy()))
+        top_gain = top_score - base_score
+
+        rand_gains: list[float] = []
+        for _ in range(n_random_trials):
+            r_idx = rng.choice(n_total, size=k, replace=False)
+            rw = flat_b.copy()
+            rw[r_idx] = flat_x[r_idx]
+            rs = float(predict_fn(rw.reshape(x.shape).copy()))
+            rand_gains.append(rs - base_score)
+
+        mean_rand = float(np.mean(rand_gains))
+        top_abs = abs(top_gain)
+        rand_abs = abs(mean_rand)
+        ratio = top_abs / max(rand_abs, 1e-12)
+        points.append(
+            DeletionFaithfulnessPoint(
+                fraction=frac,
+                top_attribution_abs_drop=top_abs,
+                random_control_abs_drop=rand_abs,
+                faithfulness_ratio=ratio,
+            )
+        )
+
+    findings: list[Finding] = []
+    if all(pt.faithfulness_ratio <= 1.0 for pt in points):
+        findings.append(
+            Finding(
+                code="insertion_faithfulness_below_random",
+                severity="warning",
+                message=(
+                    "Inserting top-attributed elements did not outperform matched random "
+                    "controls at any evaluated fraction."
+                ),
+            )
+        )
+
+    return DeletionFaithfulnessResult(
+        baseline_score=base_score,
+        points=tuple(points),
+        n_random_trials=n_random_trials,
+        seed=seed,
+        findings=tuple(findings),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineFaithfulnessSummary:
+    """Deletion and insertion faithfulness summary for one reference baseline strategy."""
+
+    baseline_name: str
+    deletion_auc_ratio: float
+    insertion_auc_ratio: float
+    deletion: DeletionFaithfulnessResult
+    insertion: DeletionFaithfulnessResult
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize baseline faithfulness summary to strict JSON."""
+        return {
+            "baseline_name": self.baseline_name,
+            "deletion_auc_ratio": self.deletion_auc_ratio,
+            "insertion_auc_ratio": self.insertion_auc_ratio,
+            "deletion": self.deletion.to_dict(),
+            "insertion": self.insertion.to_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineFaithfulnessComparison:
+    """Cross-baseline comparison of deletion and insertion attribution faithfulness."""
+
+    summaries: tuple[BaselineFaithfulnessSummary, ...]
+    most_sensitive_baseline: str
+    baseline_spread_deletion: float
+    baseline_spread_insertion: float
+    findings: tuple[Finding, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize cross-baseline faithfulness comparison to strict JSON."""
+        return {
+            "summaries": [s.to_dict() for s in self.summaries],
+            "most_sensitive_baseline": self.most_sensitive_baseline,
+            "baseline_spread_deletion": self.baseline_spread_deletion,
+            "baseline_spread_insertion": self.baseline_spread_insertion,
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def compare_faithfulness_baselines(
+    predict_fn: Callable[[NDArray[np.float32]], float],
+    input_array: NDArray[Any],
+    attribution: NDArray[Any],
+    *,
+    baselines: Sequence[str] = ("zero", "mean", "noise", "blur"),
+    fractions: Sequence[float] = (0.05, 0.10, 0.20, 0.40),
+    n_random_trials: int = 5,
+    blur_radius: int = 1,
+    seed: int = 0,
+) -> BaselineFaithfulnessComparison:
+    """Compare deletion and insertion faithfulness across ``zero/mean/noise/blur`` baselines.
+
+    Caller arrays are never mutated. Pure NumPy (zero ``scipy`` required).
+    """
+    x = np.asarray(input_array, dtype=np.float32)
+    if x.size == 0 or not np.all(np.isfinite(x)):
+        raise InputError("input_array must be non-empty and finite.")
+    if not baselines:
+        raise InputError("baselines must be non-empty.")
+
+    rng = np.random.default_rng(seed)
+    x_mean = float(np.mean(x))
+    x_std = float(np.std(x))
+    summaries: list[BaselineFaithfulnessSummary] = []
+
+    for b_idx, b_name in enumerate(baselines):
+        if b_name == "zero":
+            b_arr: NDArray[np.float32] | float = 0.0
+        elif b_name == "mean":
+            b_arr = x_mean
+        elif b_name == "noise":
+            sd = x_std if x_std > 1e-8 else 1.0
+            b_arr = rng.normal(loc=x_mean, scale=sd, size=x.shape).astype(np.float32)
+        elif b_name == "blur":
+            b_arr = _separable_box_blur(x, radius=blur_radius)
+        else:
+            raise InputError(
+                f"Unsupported baseline {b_name!r}; expected one of 'zero', 'mean', 'noise', 'blur'."
+            )
+
+        d_res = evaluate_deletion_faithfulness(
+            predict_fn,
+            x,
+            attribution,
+            fractions=fractions,
+            baseline=b_arr,
+            n_random_trials=n_random_trials,
+            seed=seed + b_idx * 17,
+        )
+        i_res = evaluate_insertion_faithfulness(
+            predict_fn,
+            x,
+            attribution,
+            fractions=fractions,
+            baseline=b_arr,
+            n_random_trials=n_random_trials,
+            seed=seed + b_idx * 17 + 101,
+        )
+        d_auc = _trapezoid_auc(
+            [p.fraction for p in d_res.points],
+            [p.faithfulness_ratio for p in d_res.points],
+        )
+        i_auc = _trapezoid_auc(
+            [p.fraction for p in i_res.points],
+            [p.faithfulness_ratio for p in i_res.points],
+        )
+        summaries.append(
+            BaselineFaithfulnessSummary(
+                baseline_name=b_name,
+                deletion_auc_ratio=d_auc,
+                insertion_auc_ratio=i_auc,
+                deletion=d_res,
+                insertion=i_res,
+            )
+        )
+
+    del_aucs = [s.deletion_auc_ratio for s in summaries]
+    ins_aucs = [s.insertion_auc_ratio for s in summaries]
+    best_s = max(summaries, key=lambda s: s.deletion_auc_ratio + s.insertion_auc_ratio)
+    spread_del = float(max(del_aucs) - min(del_aucs)) if len(del_aucs) > 1 else 0.0
+    spread_ins = float(max(ins_aucs) - min(ins_aucs)) if len(ins_aucs) > 1 else 0.0
+    findings: list[Finding] = []
+    if max(spread_del, spread_ins) >= 0.5:
+        findings.append(
+            Finding(
+                code="attribution_baseline_sensitivity_detected",
+                severity="warning",
+                message=(
+                    f"Faithfulness ratio varies across baselines (del spread={spread_del:.3f}, "
+                    f"insertion spread={spread_ins:.3f}); report results across multiple "
+                    "reference baselines."
+                ),
+            )
+        )
+    return BaselineFaithfulnessComparison(
+        summaries=tuple(summaries),
+        most_sensitive_baseline=best_s.baseline_name,
+        baseline_spread_deletion=spread_del,
+        baseline_spread_insertion=spread_ins,
         findings=tuple(findings),
     )

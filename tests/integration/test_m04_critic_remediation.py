@@ -304,7 +304,7 @@ def test_m04_studio_html_remediation_contracts() -> None:
     assert re.search(r"#btn-banner-load-real\s*\{[^}]*white-space:\s*nowrap", html)
     assert re.search(r"#btn-banner-load-real\s*\{[^}]*flex-shrink:\s*0", html)
     assert ".fmap-grid.fmap-grid-4" in html
-    assert "const wrapFlow = nodes.length > 5;" in html
+    assert "const cols = isNarrow" in html
     assert "svg-scroll-shell.has-overflow::after" in html
     assert "updateSvgOverflowCue" in html
 

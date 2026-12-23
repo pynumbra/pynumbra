@@ -58,10 +58,13 @@ from pynumbra.core.splits import (
     CaseRecord,
     CrossValidationFold,
     CrossValidationPlan,
+    NestedSplitFold,
+    NestedSplitPlan,
     SplitAssignment,
     group_kfold_cases,
     group_split_cases,
     leave_site_out_splits,
+    nested_splits,
 )
 from pynumbra.core.tabular import CombatParameters, FeatureTable, MultimodalCase
 from pynumbra.core.text import (
@@ -101,6 +104,8 @@ __all__ = [
     "LongitudinalSeries",
     "MultimodalCase",
     "MultimodalRadiomicsResult",
+    "NestedSplitFold",
+    "NestedSplitPlan",
     "NormMethod",
     "ProcessingStep",
     "RadiomicsResult",
@@ -130,6 +135,7 @@ __all__ = [
     "leave_site_out_splits",
     "lps_to_ras_points",
     "map_roi_names",
+    "nested_splits",
     "normalize_intensity",
     "resample_image",
     "sanitize_identifiers",

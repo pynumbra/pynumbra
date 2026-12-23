@@ -39,6 +39,7 @@ from pynumbra.errors import (
     CapabilityError,
     ContractViolationError,
     InputError,
+    PyNumbraError,
     UnsupportedInputError,
 )
 from pynumbra.evaluation.classification import (
@@ -1087,6 +1088,7 @@ class StudioWorkspace:
         self._slicer_exporter = slicer_exporter
         self._tabular_loader = tabular_loader
         self._has_torch = importlib.util.find_spec("torch") is not None
+        self._has_nifti = importlib.util.find_spec("nibabel") is not None
         self._adapters: dict[str, ModelAdapter] = {}
         self._adapter_meta: dict[str, tuple[bool, str]] = {}
         self._active_model_key: str = ""
@@ -1281,6 +1283,7 @@ class StudioWorkspace:
                 "can_export_slicer": self._slicer_exporter is not None,
                 "can_load_tabular": self._tabular_loader is not None,
                 "has_torch": self._has_torch,
+                "has_nifti": self._has_nifti,
                 "local_data_hints": data_hints,
                 "local_tabular_hints": tabular_hints,
             }
@@ -3076,3 +3079,396 @@ class StudioWorkspace:
                 "intervened_prob_slice": _downsample_map_2d(sub_prob[mid_s]),
                 "diff_slice": _downsample_map_2d(sub_prob[mid_s] - full_prob[mid_s]),
             }
+
+    def reliability_audit_payload(self) -> dict[str, Any]:
+        """Compute live ADR-0021/0022/0023/0024 and UC-004/005/006 audit payloads in Python.
+
+        All calculations run strictly in the Python engine (zero frontend math).
+        Synthetic demonstration fixtures are explicitly flagged with
+        ``is_synthetic_demo: true`` so they are never confused with real patient metrics.
+        """
+        from pynumbra.analysis.attribution import (
+            compare_attribution_randomization,
+            compare_faithfulness_baselines,
+            summarize_attribution_by_roi,
+        )
+        from pynumbra.analysis.interventions import (
+            evaluate_perturbation_stability,
+            perturb_mask_mm,
+        )
+        from pynumbra.analysis.signal_audit import audit_feature_signals
+        from pynumbra.analysis.uncertainty import (
+            calibration_metrics,
+            fit_probability_recalibrator,
+            selective_classification_curve,
+        )
+        from pynumbra.core.nomenclature import audit_tg263_names
+        from pynumbra.core.radiobiology import compute_bed, compute_eqd2
+        from pynumbra.evaluation.cohort_integrity import audit_cohort_integrity
+        from pynumbra.evaluation.decision import evaluate_survival_decision_curve
+        from pynumbra.evaluation.dose import compute_gamma_index
+        from pynumbra.evaluation.survival import (
+            compute_integrated_brier_score,
+            evaluate_site_survival,
+            evaluate_survival_calibration,
+            fit_survival_recalibrator,
+        )
+
+        with self._lock:
+            session = self._session
+            is_demo = bool(session.is_synthetic_demo)
+            dvh_names = sorted(session.dvh_curves.keys())
+            all_bundles = list(session.cases.values())
+            first_bundle = all_bundles[0] if all_bundles else None
+
+        # 1. ADR-0022 Label-conditioned signal audit (synthetic multi-site demo with BH-FDR)
+        rng = np.random.default_rng(42)
+        n_sig = 80
+        sites_sig = np.array(["site_a"] * 40 + ["site_b"] * 40)
+        y_sig = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
+        bio = y_sig * 1.45 + rng.normal(0.0, 0.75, size=n_sig)
+        shortcut = (sites_sig == "site_b").astype(np.float64) * 2.4 + rng.normal(
+            0.0, 0.55, size=n_sig
+        )
+        null_f = rng.normal(0.0, 1.0, size=n_sig)
+        sig_tbl = FeatureTable(
+            values=np.column_stack([bio, shortcut, null_f]),
+            feature_names=("bio_signal", "scanner_shift", "null_noise"),
+            sample_ids=tuple(f"S_{i:03d}" for i in range(n_sig)),
+            patient_ids=tuple(f"P_{i:03d}" for i in range(n_sig)),
+            modality="synthetic_demo",
+        )
+        sig_res = audit_feature_signals(
+            sig_tbl,
+            y_sig,
+            sites_sig,
+            feature_groups={"all": sig_tbl.feature_names},
+            n_bootstrap=80,
+            seed=42,
+        )
+
+        # 2. ADR-0023 TRIPOD+AI calibration (O/E, CITL, slope, raw vs recalibrated) + abstention
+        cal_fit_p = np.array(
+            [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
+        )
+        cal_fit_y = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+        cal_ev_p = np.array(
+            [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
+        )
+        cal_ev_y = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+        raw_cal = calibration_metrics(cal_ev_p, cal_ev_y, n_bins=4)
+        recal = fit_probability_recalibrator(cal_fit_p, cal_fit_y, method="platt")
+        post_p = recal.transform(cal_ev_p)
+        post_cal = calibration_metrics(post_p, cal_ev_y, n_bins=4)
+        unc_sel = 1.0 - np.abs(post_p - 0.5) * 2.0
+        sel_res = selective_classification_curve(
+            cal_ev_y, post_p, uncertainties=unc_sel, coverages=(1.0, 0.75, 0.5)
+        )
+
+        # 3. ADR-0024 Attribution sanity + deletion/insertion baseline sensitivity + ROI enrichment
+        g_rng = np.random.default_rng(7)
+        x_toy = g_rng.normal(0.0, 1.0, size=(8, 8, 8)).astype(np.float32)
+        w_toy = np.zeros_like(x_toy)
+        w_toy[2:6, 2:6, 2:6] = 1.0
+        attr_trained = (w_toy * x_toy).astype(np.float64)
+        attr_rand = (g_rng.normal(0.0, 0.1, size=x_toy.shape)).astype(np.float64)
+        attr_sanity = compare_attribution_randomization(
+            attr_trained, attr_rand, input_array=x_toy, control_name="cascading_demo"
+        )
+        faith_cmp = compare_faithfulness_baselines(
+            lambda arr: float(np.sum(arr * w_toy)),
+            x_toy,
+            attr_trained,
+            baselines=("zero", "mean", "noise", "blur"),
+            fractions=(0.10, 0.25, 0.50),
+            n_random_trials=4,
+            seed=7,
+        )
+        roi_mask = w_toy > 0.5
+        roi_attr = summarize_attribution_by_roi(
+            attr_trained, {"target_roi": roi_mask, "background": ~roi_mask}
+        )
+
+        # 4. ADR-0024 Contour perturbation stability in physical mm
+        pert_summary: dict[str, Any] | None = None
+        case_with_mask = next((b for b in all_bundles if b.reference_mask is not None), None)
+        if case_with_mask is not None and case_with_mask.reference_mask is not None:
+            ref_m = case_with_mask.reference_mask
+            spacing_mm = ref_m.geometry.spacing
+            dil_vol_list: list[float] = []
+            base_vol_list: list[float] = []
+            for b in all_bundles:
+                if b.reference_mask is not None:
+                    base_vol_list.append(float(np.count_nonzero(b.reference_mask.array)))
+                    dil_res = perturb_mask_mm(b.reference_mask, mode="dilate", radius_mm=2.0)
+                    dil_vol_list.append(float(np.count_nonzero(dil_res.perturbed_mask.array)))
+            if len(base_vol_list) >= 2:
+                stab = evaluate_perturbation_stability(
+                    np.asarray(base_vol_list, dtype=np.float64),
+                    np.asarray(dil_vol_list, dtype=np.float64),
+                    perturbation_name="dilate_2mm",
+                )
+                pert_summary = {
+                    "case_id": case_with_mask.case_id,
+                    "n_cases": len(base_vol_list),
+                    "spacing_mm": list(spacing_mm),
+                    "perturbation_name": "dilate_2mm",
+                    "stability": stab.to_dict(),
+                    "is_synthetic_demo": is_demo,
+                }
+            else:
+                dil_single = perturb_mask_mm(ref_m, mode="dilate", radius_mm=2.0)
+                ero_single = perturb_mask_mm(ref_m, mode="erode", radius_mm=2.0)
+                pert_summary = {
+                    "case_id": case_with_mask.case_id,
+                    "n_cases": 1,
+                    "spacing_mm": list(spacing_mm),
+                    "perturbation_name": "dilate_2mm/erode_2mm",
+                    "baseline_voxels": int(np.count_nonzero(ref_m.array)),
+                    "dilated_voxels": int(np.count_nonzero(dil_single.perturbed_mask.array)),
+                    "eroded_voxels": int(np.count_nonzero(ero_single.perturbed_mask.array)),
+                    "stability": None,
+                    "is_synthetic_demo": is_demo,
+                }
+
+        # 5. ADR-0021 RT QA (TG-263 ROI audit, BED/EQD2, Gamma QA)
+        tg263_rois = (
+            dvh_names
+            if dvh_names
+            else (
+                sorted(first_bundle.reference_masks.keys())
+                if first_bundle is not None and first_bundle.reference_masks
+                else []
+            )
+        )
+        tg263_payload = audit_tg263_names(tg263_rois).to_dict() if tg263_rois else None
+        radiobio_payload: dict[str, Any] = {
+            "rx_total_gy": 60.0,
+            "n_fractions": 30,
+            "dose_per_fx_gy": 2.0,
+            "bed_tumor_ab10_gy": float(compute_bed(60.0, n_fractions=30, alpha_beta=10.0)),
+            "eqd2_tumor_ab10_gy": float(compute_eqd2(60.0, n_fractions=30, alpha_beta=10.0)),
+            "bed_oar_ab3_gy": float(compute_bed(60.0, n_fractions=30, alpha_beta=3.0)),
+            "eqd2_oar_ab3_gy": float(compute_eqd2(60.0, n_fractions=30, alpha_beta=3.0)),
+            "is_reference_schedule": True,
+        }
+        gamma_payload: dict[str, Any] | None = None
+        if first_bundle is not None:
+            pred_ov = first_bundle.overlays.get("pred_dose")
+            ref_ov = first_bundle.overlays.get("ref_dose")
+            if pred_ov is not None and ref_ov is not None:
+                try:
+                    g_res = compute_gamma_index(
+                        pred_ov.image,
+                        ref_ov.image,
+                        dd_pct=3.0,
+                        dta_mm=3.0,
+                        dose_threshold_pct=10.0,
+                    )
+                    gamma_payload = {
+                        "case_id": first_bundle.case_id,
+                        "criterion": "3%/3mm",
+                        "pass_rate": g_res.pass_rate,
+                        "mean_gamma": g_res.mean_gamma,
+                        "max_gamma": g_res.max_gamma,
+                        "n_evaluated": g_res.n_evaluated_voxels,
+                    }
+                except PyNumbraError:
+                    gamma_payload = None
+            elif session.dose_evaluation is not None:
+                de = session.dose_evaluation.to_dict()
+                gamma_payload = {
+                    "case_id": first_bundle.case_id,
+                    "criterion": "dose_eval_summary",
+                    "mae_gy": de.get("global_mae_gy"),
+                    "rmse_gy": de.get("global_rmse_gy"),
+                    "bias_gy": de.get("global_bias_gy"),
+                    "dvh_score_gy": de.get("dvh_score_gy"),
+                    "pass_rate": None,
+                    "n_evaluated": None,
+                }
+
+        # 6. UC-005 Survival external recalibration, IBS, multi-site survival & horizon DCA
+        s_t_fit = np.array([4.0, 7.0, 10.0, 14.0, 16.0, 20.0, 22.0, 26.0, 28.0, 32.0, 36.0, 40.0])
+        s_e_fit = np.array([1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0], dtype=np.int64)
+        s_p_fit_24 = np.array(
+            [0.22, 0.30, 0.38, 0.45, 0.50, 0.55, 0.62, 0.70, 0.76, 0.82, 0.88, 0.92]
+        )
+        s_t_ev = np.array([5.0, 8.0, 11.0, 13.0, 17.0, 19.0, 23.0, 25.0, 29.0, 33.0, 37.0, 41.0])
+        s_e_ev = np.array([1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0], dtype=np.int64)
+        s_p_ev_12 = np.clip(s_p_fit_24 + 0.14, 0.05, 0.98)
+        s_p_ev_24 = np.clip(s_p_fit_24 + 0.08, 0.05, 0.95)
+        s_sites = ["site_a"] * 6 + ["site_b"] * 6
+        s_recal = fit_survival_recalibrator(
+            s_t_fit, s_e_fit, s_p_fit_24, 24.0, method="slope_intercept"
+        )
+        s_p_ev_24_cal = s_recal.transform(s_p_ev_24)
+        surv_cal_raw = evaluate_survival_calibration(s_t_ev, s_e_ev, s_p_ev_24, 24.0, n_bins=3)
+        surv_cal_post = evaluate_survival_calibration(s_t_ev, s_e_ev, s_p_ev_24_cal, 24.0, n_bins=3)
+        ibs_raw = compute_integrated_brier_score(s_t_ev, s_e_ev, {12.0: s_p_ev_12, 24.0: s_p_ev_24})
+        site_surv = evaluate_site_survival(
+            s_t_ev,
+            s_e_ev,
+            1.0 - s_p_ev_24,
+            s_sites,
+            survival_probs_by_horizon={12.0: s_p_ev_12, 24.0: s_p_ev_24},
+            n_bootstrap=80,
+            seed=42,
+        )
+        surv_dca = evaluate_survival_decision_curve(s_t_ev, s_e_ev, 1.0 - s_p_ev_24_cal, 24.0)
+
+        # 7. UC-004 Pre-modeling cohort integrity audit (synthetic fixture)
+        coh_int = audit_cohort_integrity(
+            patient_ids=["P01", "P02", "P03", "P04", "P05", "P06"],
+            site_ids=["site_a", "site_a", "site_a", "site_b", "site_b", "site_b"],
+            timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
+            features={
+                "age_yr": [62.0, 66.0, 64.0, 72.0, 74.0, 70.0],
+                "biomarker_a": [1.2, 1.5, 1.1, None, None, 2.3],
+            },
+            labels=[0, 0, 1, 1, 1, 1],
+            label_sources={
+                "registry": [0, 0, 1, 1, 1, 0],
+                "pathology": [0, 0, 1, 1, 1, 1],
+            },
+        )
+
+        return {
+            "is_synthetic_demo": True,
+            "disclosure": (
+                "Signal audit, TRIPOD+AI calibration/recalibration, attribution sanity, "
+                "survival parity, and cohort integrity cards run live in Python on "
+                "deterministic synthetic reference fixtures unless linked to external CSV data."
+            ),
+            "signal_audit": sig_res.to_dict(),
+            "calibration_tripod": {
+                "raw": raw_cal.to_dict(),
+                "recalibrator": recal.to_dict(),
+                "recalibrated": post_cal.to_dict(),
+            },
+            "selective_classification": sel_res.to_dict(),
+            "attribution_sanity": attr_sanity.to_dict(),
+            "faithfulness_baselines": faith_cmp.to_dict(),
+            "roi_attribution": roi_attr.to_dict(),
+            "perturbation_qa": pert_summary,
+            "cohort_integrity": coh_int.to_dict(),
+            "survival_parity": {
+                "horizon": 24.0,
+                "calibration_raw": surv_cal_raw.to_dict(),
+                "recalibrator": s_recal.to_dict(),
+                "calibration_recalibrated": surv_cal_post.to_dict(),
+                "ibs_raw": ibs_raw.to_dict(),
+                "site_survival": site_surv.to_dict(),
+                "survival_dca": surv_dca.to_dict(),
+            },
+            "rt_qa": {
+                "tg263": tg263_payload,
+                "radiobiology": radiobio_payload,
+                "gamma_qa": gamma_payload,
+            },
+        }
+
+    def audit_report_payload(self) -> dict[str, Any]:
+        """Compile a deterministic, identifier-free TRIPOD+AI/CLAIM/FUTURE-AI AuditReport."""
+        from pynumbra.artifacts.audit_report import AuditMetricRow, build_audit_report
+
+        with self._lock:
+            session = self._session
+            manifests = session.manifests_payload()
+            cohort = session.cohort_payload()
+            analytics = session.analytics_payload()
+            is_demo = bool(session.is_synthetic_demo)
+            title = f"PyNumbra Studio Audit Report ({self._preset_key})"
+
+        rel = self.reliability_audit_payload()
+        run_digests = [str(m.get("run_id") or m.get("manifest_sha256") or "") for m in manifests]
+        metrics: list[AuditMetricRow] = []
+        raw_overall: Any = cohort.get("overall", {}) if cohort is not None else {}
+        if isinstance(raw_overall, dict):
+            overall_map = cast(dict[str, Any], raw_overall)
+            for m_name, summary in sorted(overall_map.items()):
+                if isinstance(summary, dict):
+                    sm = cast(dict[str, Any], summary)
+                    metrics.append(
+                        AuditMetricRow(
+                            scope="cohort_overall",
+                            metric_name=str(m_name),
+                            value=cast(float | None, sm.get("mean")),
+                            ci_low=cast(float | None, sm.get("ci_low")),
+                            ci_high=cast(float | None, sm.get("ci_high")),
+                            n_samples=cast(int | None, sm.get("n_cases")),
+                        )
+                    )
+        cal_raw = rel["calibration_tripod"]["raw"]
+        cal_post = rel["calibration_tripod"]["recalibrated"]
+        metrics.append(
+            AuditMetricRow(
+                scope="synthetic_tripod",
+                metric_name="raw_oe_ratio",
+                value=cal_raw.get("oe_ratio"),
+                n_samples=cal_raw.get("n_samples"),
+                notes="Standalone demo fixture",
+            )
+        )
+        metrics.append(
+            AuditMetricRow(
+                scope="synthetic_tripod",
+                metric_name="recalibrated_oe_ratio",
+                value=cal_post.get("oe_ratio"),
+                n_samples=cal_post.get("n_samples"),
+                notes="Out-of-sample Platt",
+            )
+        )
+        surv_p = rel["survival_parity"]
+        metrics.append(
+            AuditMetricRow(
+                scope="synthetic_survival",
+                metric_name="ibs_raw",
+                value=surv_p["ibs_raw"].get("ibs"),
+                n_samples=surv_p["site_survival"].get("n_samples"),
+                notes="Horizons 12, 24",
+            )
+        )
+
+        # Gather findings across signal & cohort integrity audits
+        findings: list[Finding] = []
+        for src in (rel["signal_audit"], rel["cohort_integrity"]):
+            for raw_f in src.get("findings", []):
+                if isinstance(raw_f, dict):
+                    f_dict = cast(dict[str, Any], raw_f)
+                    if f_dict.get("code") and f_dict.get("message"):
+                        sev: Literal["info", "warning"] = (
+                            "warning"
+                            if str(f_dict.get("severity", "info")) == "warning"
+                            else "info"
+                        )
+                        findings.append(
+                            Finding(
+                                code=str(f_dict["code"]),
+                                severity=sev,
+                                message=str(f_dict["message"]),
+                            )
+                        )
+
+        report = build_audit_report(
+            report_title=title,
+            run_manifest_digests=[d for d in run_digests if d],
+            split_digest_sha256=None,
+            data_integrity_digest_sha256=rel["cohort_integrity"].get("input_digest_sha256"),
+            metrics=metrics,
+            findings=findings,
+            has_calibration=True,
+            has_recalibration=True,
+            has_site_stratified=bool(surv_p["site_survival"].get("by_site")),
+            has_signal_audit=True,
+            has_attribution_sanity=True,
+            has_perturbation_qa=rel["perturbation_qa"] is not None,
+            has_decision_curve=analytics.get("decision_curve") is not None,
+            is_synthetic_demo=is_demo,
+            metadata={"preset_key": self._preset_key},
+        )
+        return {
+            "report": report.to_dict(),
+            "markdown": report.to_markdown(),
+            "csv": report.to_csv(),
+        }

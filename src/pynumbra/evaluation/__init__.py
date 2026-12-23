@@ -17,7 +17,19 @@ from pynumbra.evaluation.cohort import (
     MetricSummary,
     aggregate_cohort_metrics,
 )
-from pynumbra.evaluation.decision import DecisionCurveResult, decision_curve_analysis
+from pynumbra.evaluation.cohort_integrity import (
+    CohortIntegrityReport,
+    LabelDiscordanceSummary,
+    SiteMissingnessRecord,
+    SiteShiftSummary,
+    audit_cohort_integrity,
+)
+from pynumbra.evaluation.decision import (
+    DecisionCurveResult,
+    SurvivalDecisionCurveResult,
+    decision_curve_analysis,
+    evaluate_survival_decision_curve,
+)
 from pynumbra.evaluation.dose import (
     DoseEvaluationResult,
     GammaResult,
@@ -54,11 +66,21 @@ from pynumbra.evaluation.segmentation import (
 )
 from pynumbra.evaluation.survival import (
     CompetingRisksResult,
+    IntegratedBrierResult,
     KaplanMeierResult,
+    SiteSurvivalReport,
+    SiteSurvivalSummary,
+    SurvivalCalibrationBin,
+    SurvivalHorizonCalibration,
     SurvivalMetrics,
+    SurvivalRecalibrator,
+    compute_integrated_brier_score,
     compute_kaplan_meier,
     evaluate_competing_risks,
+    evaluate_site_survival,
     evaluate_survival,
+    evaluate_survival_calibration,
+    fit_survival_recalibrator,
 )
 
 __all__ = [
@@ -66,6 +88,7 @@ __all__ = [
     "ClassificationCI",
     "ClassificationCurves",
     "ClassificationMetrics",
+    "CohortIntegrityReport",
     "CohortResult",
     "CompetingRisksResult",
     "DecisionCurveResult",
@@ -75,8 +98,10 @@ __all__ = [
     "ExtractionAuditResult",
     "FieldAuditMetrics",
     "GammaResult",
+    "IntegratedBrierResult",
     "InterRaterResult",
     "KaplanMeierResult",
+    "LabelDiscordanceSummary",
     "LongitudinalChangeReport",
     "MetricSummary",
     "ROIChangeSummary",
@@ -85,13 +110,23 @@ __all__ = [
     "SiteClassificationSummary",
     "SiteGeneralizationReport",
     "SiteMetricComparison",
+    "SiteMissingnessRecord",
+    "SiteShiftSummary",
+    "SiteSurvivalReport",
+    "SiteSurvivalSummary",
+    "SurvivalCalibrationBin",
+    "SurvivalDecisionCurveResult",
+    "SurvivalHorizonCalibration",
     "SurvivalMetrics",
+    "SurvivalRecalibrator",
     "aggregate_cohort_metrics",
+    "audit_cohort_integrity",
     "bootstrap_classification_ci",
     "build_dose_difference_map",
     "build_error_map",
     "compute_classification_curves",
     "compute_gamma_index",
+    "compute_integrated_brier_score",
     "compute_inter_rater_agreement",
     "compute_kaplan_meier",
     "decision_curve_analysis",
@@ -102,6 +137,10 @@ __all__ = [
     "evaluate_longitudinal_change",
     "evaluate_segmentation",
     "evaluate_site_classification",
+    "evaluate_site_survival",
     "evaluate_structured_extraction",
     "evaluate_survival",
+    "evaluate_survival_calibration",
+    "evaluate_survival_decision_curve",
+    "fit_survival_recalibrator",
 ]

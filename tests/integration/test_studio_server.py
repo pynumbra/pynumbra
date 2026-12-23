@@ -812,7 +812,8 @@ def test_studio_html_contract_and_ui_hardening() -> None:
         # m02: Tab 1 SEG selector, safe shape display, and Tab 2 GT Mask selector + cache key
         assert 'id="pick-seg"' in html
         assert "seg_series: segPicked" in html
-        assert '(s.rows != null && s.columns != null) ? `${s.rows}x${s.columns}` : "—"' in html
+        assert "s.n_frames != null && s.n_frames > 1" in html
+        assert "${s.n_frames}x${s.rows}x${s.columns}" in html
         assert 'id="gt-mask-wrap"' in html
         assert 'id="mask-select"' in html
         assert "function effectiveMaskKey()" in html

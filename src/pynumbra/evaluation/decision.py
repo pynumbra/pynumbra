@@ -14,7 +14,12 @@ from numpy.typing import ArrayLike, NDArray
 from pynumbra.core.findings import Finding
 from pynumbra.errors import ContractViolationError, InputError
 
-__all__ = ["DecisionCurveResult", "decision_curve_analysis"]
+__all__ = [
+    "DecisionCurveResult",
+    "SurvivalDecisionCurveResult",
+    "decision_curve_analysis",
+    "evaluate_survival_decision_curve",
+]
 
 
 @dataclass(frozen=True)
@@ -188,5 +193,203 @@ def decision_curve_analysis(
         net_benefit_all=nb_all,
         net_benefit_none=nb_none,
         net_interventions_avoided_per_100=avoided,
+        findings=tuple(findings),
+    )
+
+
+def _km_event_prob_at_horizon(
+    times: NDArray[np.float64],
+    events: NDArray[np.bool_],
+    horizon: float,
+) -> float:
+    if times.size == 0:
+        return 0.0
+    ev_times = np.unique(times[events & (times <= horizon)])
+    surv = 1.0
+    for t_k in ev_times:
+        n_risk = int(np.count_nonzero(times >= t_k))
+        d_k = int(np.count_nonzero((times == t_k) & events))
+        if n_risk > 0:
+            surv *= 1.0 - (d_k / n_risk)
+    return float(max(0.0, min(1.0, 1.0 - surv)))
+
+
+@dataclass(frozen=True)
+class SurvivalDecisionCurveResult:
+    """Horizon-specific censored survival Decision Curve Analysis (Vickers et al. 2008).
+
+    Uses Kaplan-Meier cumulative incidence ``1 - S_KM(horizon)`` overall and within
+    screen-positive subgroups (``predicted_event_prob >= p_t``) to compute Net Benefit
+    under right-censoring.
+    """
+
+    n_samples: int
+    horizon: float
+    km_event_rate: float
+    thresholds: NDArray[np.float64]
+    net_benefit_model: NDArray[np.float64]
+    net_benefit_all: NDArray[np.float64]
+    net_benefit_none: NDArray[np.float64]
+    net_interventions_avoided_per_100: NDArray[np.float64]
+    screen_positive_fraction: NDArray[np.float64]
+    findings: tuple[Finding, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Freeze internal NumPy arrays."""
+        for attr in (
+            "thresholds",
+            "net_benefit_model",
+            "net_benefit_all",
+            "net_benefit_none",
+            "net_interventions_avoided_per_100",
+            "screen_positive_fraction",
+        ):
+            arr = np.array(getattr(self, attr), dtype=np.float64, copy=True)
+            arr.flags.writeable = False
+            object.__setattr__(self, attr, arr)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize survival DCA curve to strict JSON."""
+        return {
+            "n_samples": self.n_samples,
+            "horizon": self.horizon,
+            "km_event_rate": self.km_event_rate,
+            "thresholds": self.thresholds.tolist(),
+            "net_benefit_model": self.net_benefit_model.tolist(),
+            "net_benefit_all": self.net_benefit_all.tolist(),
+            "net_benefit_none": self.net_benefit_none.tolist(),
+            "net_interventions_avoided_per_100": self.net_interventions_avoided_per_100.tolist(),
+            "screen_positive_fraction": self.screen_positive_fraction.tolist(),
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def evaluate_survival_decision_curve(
+    event_times: ArrayLike,
+    event_observed: ArrayLike,
+    predicted_event_probs: ArrayLike,
+    horizon: float,
+    *,
+    thresholds: Sequence[float] | NDArray[Any] | None = None,
+) -> SurvivalDecisionCurveResult:
+    """Compute horizon-specific right-censored survival Decision Curve Analysis.
+
+    Parameters
+    ----------
+    event_times : array_like
+        1D non-negative follow-up times.
+    event_observed : array_like
+        1D binary event indicators (``1`` = event, ``0`` = right-censored).
+    predicted_event_probs : array_like
+        1D predicted cumulative event probabilities ``1 - S(horizon)`` in ``[0, 1]``.
+    horizon : float
+        Positive finite time horizon ``tau`` (same time unit as ``event_times``).
+    thresholds : Sequence[float] | ndarray | None, optional
+        Decision probability thresholds strictly inside ``(0, 1)``. Defaults to
+        19 evenly spaced thresholds from ``0.05`` to ``0.95``.
+    """
+    t_raw = np.asarray(event_times)
+    e_raw = np.asarray(event_observed)
+    p_raw = np.asarray(predicted_event_probs)
+    if (
+        t_raw.ndim != 1
+        or e_raw.ndim != 1
+        or p_raw.ndim != 1
+        or t_raw.size == 0
+        or not (t_raw.size == e_raw.size == p_raw.size)
+    ):
+        raise InputError(
+            "event_times, event_observed, and predicted_event_probs must be non-empty 1D equal."
+        )
+    if type(horizon) is bool or not math.isfinite(float(horizon)) or float(horizon) <= 0.0:
+        raise ContractViolationError(f"horizon must be finite and > 0, got {horizon!r}.")
+    tau = float(horizon)
+
+    times = np.asarray(t_raw, dtype=np.float64)
+    if not np.all(np.isfinite(times)) or np.any(times < 0.0):
+        raise InputError("event_times must be finite and non-negative.")
+    if np.issubdtype(e_raw.dtype, np.bool_):
+        events = e_raw.astype(np.bool_)
+    else:
+        ef = np.asarray(e_raw, dtype=np.float64)
+        if not np.all(np.isfinite(ef)) or not np.all((ef == 0.0) | (ef == 1.0)):
+            raise InputError("event_observed must contain only binary values {0, 1}.")
+        events = ef == 1.0
+    probs = np.asarray(p_raw, dtype=np.float64)
+    if not np.all(np.isfinite(probs)) or np.any(probs < 0.0) or np.any(probs > 1.0):
+        raise InputError("predicted_event_probs must be finite and within [0, 1].")
+
+    if thresholds is None:
+        thresh_arr = np.linspace(0.05, 0.95, 19, dtype=np.float64)
+    else:
+        thresh_arr = np.asarray(thresholds, dtype=np.float64)
+        if thresh_arr.ndim != 1 or thresh_arr.size == 0:
+            raise ContractViolationError("thresholds must be a non-empty 1D sequence.")
+        if (
+            not np.all(np.isfinite(thresh_arr))
+            or np.any(thresh_arr <= 0.0)
+            or np.any(thresh_arr >= 1.0)
+        ):
+            raise ContractViolationError("thresholds must lie strictly within (0.0, 1.0).")
+
+    km_all = _km_event_prob_at_horizon(times, events, tau)
+    nb_model = np.empty_like(thresh_arr)
+    nb_all = np.empty_like(thresh_arr)
+    nb_none = np.zeros_like(thresh_arr)
+    avoided = np.empty_like(thresh_arr)
+    sp_frac = np.empty_like(thresh_arr)
+
+    for idx, pt_val in enumerate(thresh_arr):
+        pt = float(pt_val)
+        odds = pt / (1.0 - pt)
+        pos_mask = probs >= pt
+        frac = float(np.mean(pos_mask))
+        sp_frac[idx] = frac
+        if frac > 0.0:
+            km_pos = _km_event_prob_at_horizon(times[pos_mask], events[pos_mask], tau)
+            tp_rate = frac * km_pos
+            fp_rate = frac * (1.0 - km_pos)
+            nb_m = tp_rate - fp_rate * odds
+        else:
+            nb_m = 0.0
+        nb_a = km_all - (1.0 - km_all) * odds
+        nb_model[idx] = nb_m
+        nb_all[idx] = nb_a
+        avoided[idx] = 100.0 * (nb_m - nb_a) / odds
+
+    findings: list[Finding] = []
+    if float(np.max(times)) < tau:
+        findings.append(
+            Finding(
+                code="survival_dca_horizon_beyond_followup",
+                severity="warning",
+                message=(
+                    f"Maximum observed follow-up ({float(np.max(times)):g}) is shorter than "
+                    f"horizon ({tau:g}); interpret KM event estimates cautiously."
+                ),
+            )
+        )
+    if np.any(nb_model < 0.0):
+        findings.append(
+            Finding(
+                code="negative_net_benefit_thresholds",
+                severity="warning",
+                message=(
+                    "Model achieves negative survival Net Benefit at one or more thresholds "
+                    "(verify horizon calibration)."
+                ),
+            )
+        )
+
+    return SurvivalDecisionCurveResult(
+        n_samples=int(times.size),
+        horizon=tau,
+        km_event_rate=km_all,
+        thresholds=thresh_arr,
+        net_benefit_model=nb_model,
+        net_benefit_all=nb_all,
+        net_benefit_none=nb_none,
+        net_interventions_avoided_per_100=avoided,
+        screen_positive_fraction=sp_frac,
         findings=tuple(findings),
     )

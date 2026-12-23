@@ -40,6 +40,7 @@ class ClaimProvenanceRow:
     start: int | None
     end: int | None
     doc_sha256: str | None
+    expected_is_null: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize per-claim provenance row to a JSON-safe dictionary."""
@@ -53,6 +54,7 @@ class ClaimProvenanceRow:
             "start": self.start,
             "end": self.end,
             "doc_sha256": self.doc_sha256,
+            "expected_is_null": self.expected_is_null,
         }
 
 
@@ -81,7 +83,8 @@ class FieldAuditMetrics:
     n_spans_total : int
         Total evidence spans cited across cases for this field.
     n_spans_hallucinated : int
-        Cited spans referencing unknown documents or failing character-span verification.
+        Total cited spans failing document/offset verification (sum of
+        ``n_spans_offset_mismatch + n_spans_ungrounded``; retained for backward compatibility).
     accuracy : float
         Overall exact accuracy (``n_correct / n_cases``).
     selective_accuracy : float | None
@@ -92,6 +95,15 @@ class FieldAuditMetrics:
         Fraction of answered claims that are strictly evidence-grounded.
     hallucination_rate : float | None
         Fraction of cited spans failing verification, or ``None`` if ``n_spans_total == 0``.
+    n_spans_offset_mismatch : int, optional
+        Cited spans pointing to a known document whose character offsets/quote did not match.
+    n_spans_ungrounded : int, optional
+        Cited spans referencing an unknown/missing document (ungrounded citation).
+    offset_mismatch_rate : float | None, optional
+        Fraction of cited spans with ``offset_mismatch``, or ``None`` if ``n_spans_total == 0``.
+    ungrounded_rate : float | None, optional
+        Fraction of cited spans with missing/unknown document, or ``None`` if
+        ``n_spans_total == 0``.
     """
 
     field_name: str
@@ -109,6 +121,10 @@ class FieldAuditMetrics:
     abstention_rate: float
     grounding_rate: float | None
     hallucination_rate: float | None
+    n_spans_offset_mismatch: int = 0
+    n_spans_ungrounded: int = 0
+    offset_mismatch_rate: float | None = None
+    ungrounded_rate: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize field audit metrics to a strict JSON dictionary."""
@@ -123,11 +139,15 @@ class FieldAuditMetrics:
             "n_unsupported": self.n_unsupported,
             "n_spans_total": self.n_spans_total,
             "n_spans_hallucinated": self.n_spans_hallucinated,
+            "n_spans_offset_mismatch": self.n_spans_offset_mismatch,
+            "n_spans_ungrounded": self.n_spans_ungrounded,
             "accuracy": self.accuracy,
             "selective_accuracy": self.selective_accuracy,
             "abstention_rate": self.abstention_rate,
             "grounding_rate": self.grounding_rate,
             "hallucination_rate": self.hallucination_rate,
+            "offset_mismatch_rate": self.offset_mismatch_rate,
+            "ungrounded_rate": self.ungrounded_rate,
         }
 
 
@@ -147,6 +167,8 @@ class ExtractionAuditResult:
     field_metrics: Mapping[str, FieldAuditMetrics]
     findings: tuple[Finding, ...]
     claim_audits: tuple[ClaimProvenanceRow, ...] = ()
+    offset_mismatch_rate: float | None = None
+    ungrounded_citation_rate: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize cohort extraction audit metrics and findings without raw text."""
@@ -155,6 +177,10 @@ class ExtractionAuditResult:
         n_verified_grounded = sum(v.n_verified_grounded for v in self.field_metrics.values())
         n_spans_total = sum(v.n_spans_total for v in self.field_metrics.values())
         n_spans_hallucinated = sum(v.n_spans_hallucinated for v in self.field_metrics.values())
+        n_spans_offset_mismatch = sum(
+            v.n_spans_offset_mismatch for v in self.field_metrics.values()
+        )
+        n_spans_ungrounded = sum(v.n_spans_ungrounded for v in self.field_metrics.values())
         return {
             "n_records": self.n_records,
             "n_claims_evaluated": self.n_claims_evaluated,
@@ -163,6 +189,8 @@ class ExtractionAuditResult:
             "n_verified_grounded": n_verified_grounded,
             "n_spans_total": n_spans_total,
             "n_spans_hallucinated": n_spans_hallucinated,
+            "n_spans_offset_mismatch": n_spans_offset_mismatch,
+            "n_spans_ungrounded": n_spans_ungrounded,
             "exact_accuracy": self.exact_accuracy,
             "severity_weighted_accuracy": self.severity_weighted_accuracy,
             "selective_accuracy": self.selective_accuracy,
@@ -170,6 +198,8 @@ class ExtractionAuditResult:
             "evidence_grounding_rate": self.evidence_grounding_rate,
             "unsupported_claim_rate": self.unsupported_claim_rate,
             "hallucinated_citation_rate": self.hallucinated_citation_rate,
+            "offset_mismatch_rate": self.offset_mismatch_rate,
+            "ungrounded_citation_rate": self.ungrounded_citation_rate,
             "field_metrics": {k: v.to_dict() for k, v in sorted(self.field_metrics.items())},
             "claim_audits": [row.to_dict() for row in self.claim_audits],
             "findings": [f.to_dict() for f in self.findings],
@@ -275,6 +305,8 @@ def evaluate_structured_extraction(
                     "n_unsupported": 0,
                     "n_spans_total": 0,
                     "n_spans_hallucinated": 0,
+                    "n_spans_offset_mismatch": 0,
+                    "n_spans_ungrounded": 0,
                 },
             )
             bucket["n_cases"] += 1
@@ -290,6 +322,7 @@ def evaluate_structured_extraction(
                     if doc is None:
                         n_bad_spans += 1
                         bucket["n_spans_hallucinated"] += 1
+                        bucket["n_spans_ungrounded"] += 1
                         span_records.append(
                             (span.doc_id, "doc_missing", span.start, span.end, None)
                         )
@@ -307,6 +340,7 @@ def evaluate_structured_extraction(
                     else:
                         n_bad_spans += 1
                         bucket["n_spans_hallucinated"] += 1
+                        bucket["n_spans_offset_mismatch"] += 1
                         span_records.append(
                             (
                                 span.doc_id,
@@ -339,6 +373,7 @@ def evaluate_structured_extraction(
                 elif n_verified_spans == 0:
                     bucket["n_unsupported"] += 1
 
+            expected_null = ref_val is None
             if span_records:
                 for doc_id, s_status, s_start, s_end, doc_hash in span_records:
                     claim_audit_rows.append(
@@ -352,6 +387,7 @@ def evaluate_structured_extraction(
                             start=s_start,
                             end=s_end,
                             doc_sha256=doc_hash,
+                            expected_is_null=expected_null,
                         )
                     )
             else:
@@ -366,6 +402,7 @@ def evaluate_structured_extraction(
                         start=None,
                         end=None,
                         doc_sha256=None,
+                        expected_is_null=expected_null,
                     )
                 )
 
@@ -379,6 +416,8 @@ def evaluate_structured_extraction(
     total_unsupported = 0
     total_spans = 0
     total_bad_spans = 0
+    total_offset_mismatch = 0
+    total_ungrounded = 0
     weighted_correct = 0.0
     total_weight = 0.0
 
@@ -394,6 +433,8 @@ def evaluate_structured_extraction(
         n_un = b["n_unsupported"]
         n_sp = b["n_spans_total"]
         n_bad = b["n_spans_hallucinated"]
+        n_off = b["n_spans_offset_mismatch"]
+        n_ung = b["n_spans_ungrounded"]
 
         field_results[fname] = FieldAuditMetrics(
             field_name=fname,
@@ -411,6 +452,10 @@ def evaluate_structured_extraction(
             abstention_rate=n_ab / n_c,
             grounding_rate=(n_vg / n_a) if n_a > 0 else None,
             hallucination_rate=(n_bad / n_sp) if n_sp > 0 else None,
+            n_spans_offset_mismatch=n_off,
+            n_spans_ungrounded=n_ung,
+            offset_mismatch_rate=(n_off / n_sp) if n_sp > 0 else None,
+            ungrounded_rate=(n_ung / n_sp) if n_sp > 0 else None,
         )
         total_claims += n_c
         total_answered += n_a
@@ -421,10 +466,14 @@ def evaluate_structured_extraction(
         total_unsupported += n_un
         total_spans += n_sp
         total_bad_spans += n_bad
+        total_offset_mismatch += n_off
+        total_ungrounded += n_ung
         weighted_correct += w * n_ok
         total_weight += w * n_c
 
     halluc_rate = (total_bad_spans / total_spans) if total_spans > 0 else None
+    offset_mismatch_rate = (total_offset_mismatch / total_spans) if total_spans > 0 else None
+    ungrounded_rate = (total_ungrounded / total_spans) if total_spans > 0 else None
     findings: list[Finding] = [
         Finding(
             code="reasoning_not_verified",
@@ -435,6 +484,28 @@ def evaluate_structured_extraction(
             ),
         )
     ]
+    if total_ungrounded > 0:
+        findings.append(
+            Finding(
+                code="ungrounded_citations_detected",
+                severity="warning",
+                message=(
+                    f"{total_ungrounded} of {total_spans} cited evidence spans referenced "
+                    "unknown/missing documents (ungrounded citation)."
+                ),
+            )
+        )
+    if total_offset_mismatch > 0:
+        findings.append(
+            Finding(
+                code="span_offset_mismatch_detected",
+                severity="warning",
+                message=(
+                    f"{total_offset_mismatch} of {total_spans} cited evidence spans matched "
+                    "a known document ID but failed exact character-offset/quote verification."
+                ),
+            )
+        )
     if halluc_rate is not None and halluc_rate > 0.0:
         findings.append(
             Finding(
@@ -442,7 +513,8 @@ def evaluate_structured_extraction(
                 severity="warning",
                 message=(
                     f"{total_bad_spans} of {total_spans} cited evidence spans failed "
-                    "document/offset verification."
+                    f"document/offset verification ({total_ungrounded} ungrounded/missing doc, "
+                    f"{total_offset_mismatch} offset mismatch)."
                 ),
             )
         )
@@ -462,6 +534,8 @@ def evaluate_structured_extraction(
         field_metrics=MappingProxyType(field_results),
         findings=tuple(findings),
         claim_audits=tuple(claim_audit_rows),
+        offset_mismatch_rate=offset_mismatch_rate,
+        ungrounded_citation_rate=ungrounded_rate,
     )
 
 

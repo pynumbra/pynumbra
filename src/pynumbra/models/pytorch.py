@@ -38,7 +38,7 @@ from pynumbra.models.contracts import (
     TargetSpec,
 )
 
-__all__ = ["PyTorchModelAdapter", "load_torch_state_dict"]
+__all__ = ["PyTorchModelAdapter", "load_torch_state_dict", "randomize_pytorch_model"]
 
 TorchOutputKind = Literal["logits", "probabilities", "continuous_maps"]
 
@@ -891,3 +891,67 @@ class PyTorchModelAdapter:
             return masked_vals.mean() if target.reduction == "mean" else masked_vals.sum()
 
         return selected.mean() if target.reduction == "mean" else selected.sum()
+
+
+def randomize_pytorch_model(
+    module: Any,
+    *,
+    seed: int = 0,
+    layer_names: Sequence[str] | None = None,
+) -> Any:
+    """Return a deep-copied PyTorch module with deterministically randomized parameters.
+
+    Designed for Adebayo et al. (2018) cascading/independent parameter randomization
+    attribution sanity checks. The source ``module`` and its RNG state are never
+    mutated. Lazily imports ``torch`` and ``copy``.
+
+    Parameters
+    ----------
+    module : torch.nn.Module
+        Source PyTorch module to copy and randomize.
+    seed : int, optional
+        Deterministic PRNG seed for parameter re-initialization. Defaults to ``0``.
+    layer_names : Sequence[str] | None, optional
+        Optional explicit module names (matching ``module.named_modules()``) to
+        randomize. When ``None``, all submodules with parameters are randomized.
+
+    Returns
+    -------
+    torch.nn.Module
+        New deep-copied module in ``eval()`` mode with randomized weights.
+    """
+    copy_mod = importlib.import_module("copy")
+    torch = _import_torch()
+    if not isinstance(module, torch.nn.Module):
+        raise InputError(
+            f"randomize_pytorch_model requires a torch.nn.Module, got {type(module).__name__}."
+        )
+    if isinstance(seed, bool) or type(seed) is not int:
+        raise ContractViolationError(f"seed must be an integer, got {seed!r}.")
+
+    randomized = copy_mod.deepcopy(module)
+    named = dict(randomized.named_modules())
+    if layer_names is not None:
+        targets: list[Any] = []
+        for lname in layer_names:
+            if lname not in named:
+                raise InputError(f"layer_name {lname!r} not found in module.named_modules().")
+            targets.append(named[lname])
+    else:
+        targets = [mod for name, mod in named.items() if name != ""]
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        with torch.no_grad():
+            for mod in targets:
+                if hasattr(mod, "reset_parameters") and callable(mod.reset_parameters):
+                    mod.reset_parameters()
+                else:
+                    for param in mod.parameters(recurse=False):
+                        if param.ndim >= 2:
+                            torch.nn.init.xavier_uniform_(param)
+                        else:
+                            param.zero_()
+
+    randomized.eval()
+    return randomized
