@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.core._metrics import tie_aware_auroc as _tie_aware_auroc
 from pynumbra.core.findings import Finding
 from pynumbra.errors import ContractViolationError, InputError
 
@@ -106,29 +107,6 @@ class ClassificationMetrics:
 
 def _safe_ratio(num: int, den: int) -> float | None:
     return None if den == 0 else float(num / den)
-
-
-def _tie_aware_auroc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:
-    n_pos = int(np.count_nonzero(y == 1))
-    n_neg = int(np.count_nonzero(y == 0))
-    order = np.argsort(scores, kind="mergesort")
-    sorted_scores = scores[order]
-    sorted_y = y[order]
-
-    ranks = np.empty(len(scores), dtype=np.float64)
-    idx = 0
-    n = len(sorted_scores)
-    while idx < n:
-        end = idx + 1
-        while end < n and sorted_scores[end] == sorted_scores[idx]:
-            end += 1
-        avg_rank = 0.5 * ((idx + 1) + end)
-        ranks[idx:end] = avg_rank
-        idx = end
-
-    pos_rank_sum = float(np.sum(ranks[sorted_y == 1]))
-    mann_whitney_u = pos_rank_sum - (n_pos * (n_pos + 1)) / 2.0
-    return float(mann_whitney_u / (n_pos * n_neg))
 
 
 def _step_auprc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:

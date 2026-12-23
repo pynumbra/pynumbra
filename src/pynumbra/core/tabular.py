@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -11,6 +12,7 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.core._metrics import find_exact_duplicate_columns
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import ProcessingStep, SpatialImage
 from pynumbra.errors import ContractViolationError
@@ -44,7 +46,21 @@ def _require_nonempty_unique_strings(label: str, values: Sequence[str]) -> tuple
 
 @dataclass(frozen=True)
 class CombatParameters:
-    """Fitted Empirical Bayes ComBat location/scale harmonization parameters."""
+    """Fitted Empirical Bayes ComBat location/scale harmonization parameters.
+
+    Parameters
+    ----------
+    feature_names : tuple[str, ...]
+        Ordered, unique non-empty feature names matching the fitted matrix columns.
+    grand_mean : numpy.ndarray
+        1D finite array of per-feature grand means estimated on the training subset.
+    pooled_std : numpy.ndarray
+        1D finite strictly positive array of per-feature pooled standard deviations.
+    gamma_star : Mapping[str, numpy.ndarray]
+        Mapping from batch label to 1D finite Empirical Bayes location shift array.
+    delta_star : Mapping[str, numpy.ndarray]
+        Mapping from batch label to 1D finite strictly positive Empirical Bayes scale array.
+    """
 
     feature_names: tuple[str, ...]
     grand_mean: NDArray[np.float64]
@@ -53,26 +69,93 @@ class CombatParameters:
     delta_star: Mapping[str, NDArray[np.float64]]
 
     def __post_init__(self) -> None:
-        """Freeze internal NumPy arrays and batch parameter mappings."""
+        """Validate shapes, finiteness, batch parity, and freeze internal arrays/mappings."""
+        names = _require_nonempty_unique_strings(
+            "CombatParameters.feature_names", self.feature_names
+        )
+        object.__setattr__(self, "feature_names", names)
+        expected = (len(names),)
+
         gm = np.array(self.grand_mean, dtype=np.float64, copy=True)
         ps = np.array(self.pooled_std, dtype=np.float64, copy=True)
+        if gm.shape != expected or ps.shape != expected:
+            raise ContractViolationError(
+                f"grand_mean and pooled_std must have shape {expected}, "
+                f"got {gm.shape} and {ps.shape}."
+            )
+        if not np.all(np.isfinite(gm)) or not np.all(np.isfinite(ps)):
+            raise ContractViolationError(
+                "grand_mean and pooled_std must contain only finite values."
+            )
+        if np.any(ps <= 0.0):
+            raise ContractViolationError("pooled_std entries must be strictly positive.")
         gm.flags.writeable = False
         ps.flags.writeable = False
         object.__setattr__(self, "grand_mean", gm)
         object.__setattr__(self, "pooled_std", ps)
 
+        gamma_keys = set(self.gamma_star.keys())
+        delta_keys = set(self.delta_star.keys())
+        if not gamma_keys or gamma_keys != delta_keys:
+            raise ContractViolationError(
+                "gamma_star and delta_star must be non-empty mappings with identical batch keys."
+            )
+
         frozen_g: dict[str, NDArray[np.float64]] = {}
         frozen_d: dict[str, NDArray[np.float64]] = {}
-        for k, v in self.gamma_star.items():
-            arr = np.array(v, dtype=np.float64, copy=True)
-            arr.flags.writeable = False
-            frozen_g[str(k)] = arr
-        for k, v in self.delta_star.items():
-            arr = np.array(v, dtype=np.float64, copy=True)
-            arr.flags.writeable = False
-            frozen_d[str(k)] = arr
+        for k in sorted(gamma_keys):
+            if type(k) is not str or not k.strip():
+                raise ContractViolationError(
+                    "CombatParameters batch keys must be non-empty strings."
+                )
+            g_arr = np.array(self.gamma_star[k], dtype=np.float64, copy=True)
+            d_arr = np.array(self.delta_star[k], dtype=np.float64, copy=True)
+            if g_arr.shape != expected or d_arr.shape != expected:
+                raise ContractViolationError(
+                    f"gamma_star[{k!r}] and delta_star[{k!r}] must have shape {expected}, "
+                    f"got {g_arr.shape} and {d_arr.shape}."
+                )
+            if not np.all(np.isfinite(g_arr)) or not np.all(np.isfinite(d_arr)):
+                raise ContractViolationError(
+                    f"gamma_star[{k!r}] and delta_star[{k!r}] must contain only finite values."
+                )
+            if np.any(d_arr <= 0.0):
+                raise ContractViolationError(
+                    f"delta_star[{k!r}] entries must be strictly positive."
+                )
+            g_arr.flags.writeable = False
+            d_arr.flags.writeable = False
+            frozen_g[k] = g_arr
+            frozen_d[k] = d_arr
         object.__setattr__(self, "gamma_star", MappingProxyType(frozen_g))
         object.__setattr__(self, "delta_star", MappingProxyType(frozen_d))
+
+    def transform(self, table: FeatureTable, batches: Sequence[str]) -> FeatureTable:
+        """Apply frozen training ComBat parameters to ``table`` without refitting.
+
+        Fitting ComBat globally across pooled train and test cohorts leaks held-out
+        distribution information (grand mean, pooled variance, and Empirical Bayes
+        shrinkage priors) into training folds, inducing cross-validation leakage.
+        Use :meth:`transform` (or :meth:`FeatureTable.apply_combat`) to apply
+        training-fitted parameters out of sample while rejecting unseen batch labels.
+
+        Parameters
+        ----------
+        table : FeatureTable
+            Held-out or training feature matrix with columns matching ``feature_names``.
+        batches : Sequence[str]
+            Non-empty batch/site label per row of ``table``; every label must exist
+            in ``gamma_star`` / ``delta_star``.
+
+        Returns
+        -------
+        FeatureTable
+            Harmonized feature table with preserved units, ``NaN`` missingness, and
+            appended ``ProcessingStep`` lineage.
+        """
+        if not isinstance(cast(Any, table), FeatureTable):
+            raise ContractViolationError("CombatParameters.transform requires a FeatureTable.")
+        return table.apply_combat(self, batches)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize fitted ComBat parameters to a JSON-compatible dictionary."""
@@ -384,6 +467,103 @@ class FeatureTable:
         )
         return new_table, mean_arr, std_arr
 
+    def deduplicate_features(
+        self,
+        *,
+        atol: float = 1e-10,
+    ) -> tuple[FeatureTable, tuple[tuple[str, ...], ...]]:
+        """Drop exact duplicate feature columns while preserving first-seen canonical columns.
+
+        Aligned ``NaN`` entries are treated as equal across columns. Units are
+        retained for kept features, and a ``tabular.deduplicate_features``
+        :class:`ProcessingStep` is appended to lineage.
+
+        Parameters
+        ----------
+        atol : float, optional
+            Non-negative absolute tolerance (with ``rtol=0.0``) for comparing finite
+            column entries. Defaults to ``1e-10``.
+
+        Returns
+        -------
+        tuple[FeatureTable, tuple[tuple[str, ...], ...]]
+            Pair ``(deduplicated_table, duplicate_groups)`` where ``duplicate_groups``
+            lists each group of two or more identical columns in first-seen order.
+        """
+        raw_atol: Any = atol
+        if isinstance(raw_atol, bool | np.bool_) or not isinstance(
+            raw_atol, int | float | np.integer | np.floating
+        ):
+            raise ContractViolationError(
+                f"atol must be a finite non-negative real scalar, got {atol!r}."
+            )
+        tol = float(raw_atol.item() if isinstance(raw_atol, np.generic) else raw_atol)
+        if not math.isfinite(tol) or tol < 0.0:
+            raise ContractViolationError(
+                f"atol must be a finite non-negative real scalar, got {atol!r}."
+            )
+
+        dup_map, dup_groups = find_exact_duplicate_columns(
+            self.values, self.feature_names, atol=tol
+        )
+        keep_indices = [idx for idx, name in enumerate(self.feature_names) if name not in dup_map]
+        keep_names = tuple(self.feature_names[idx] for idx in keep_indices)
+        dropped_names = [name for name in self.feature_names if name in dup_map]
+        kept_units = {name: self.units[name] for name in keep_names if name in self.units}
+
+        step = ProcessingStep(
+            name="tabular.deduplicate_features",
+            parameters={
+                "atol": tol,
+                "n_features_before": self.n_features,
+                "n_features_after": len(keep_names),
+                "n_duplicate_groups": len(dup_groups),
+                "dropped_features": dropped_names,
+            },
+        )
+        dedup_table = FeatureTable(
+            modality=self.modality,
+            sample_ids=self.sample_ids,
+            patient_ids=self.patient_ids,
+            feature_names=keep_names,
+            values=self.values[:, keep_indices],
+            units=kept_units,
+            lineage=(*self.lineage, step),
+        )
+        return dedup_table, dup_groups
+
+    def apply_combat(
+        self,
+        parameters: CombatParameters,
+        batches: Sequence[str],
+    ) -> FeatureTable:
+        """Apply previously fitted :class:`CombatParameters` without refitting.
+
+        Applies frozen training-set Empirical Bayes location/scale parameters to
+        held-out rows without inspecting held-out cohort statistics, avoiding
+        the cross-validation leakage caused by global train+test ComBat fitting.
+        Unseen batch labels are rejected explicitly with
+        :class:`~pynumbra.errors.ContractViolationError`.
+
+        Parameters
+        ----------
+        parameters : CombatParameters
+            Parameters fitted strictly on a training subset.
+        batches : Sequence[str]
+            Non-empty batch/site label per row of this table.
+
+        Returns
+        -------
+        FeatureTable
+            Harmonized feature table with preserved ``NaN`` entries and lineage.
+        """
+        if not isinstance(cast(Any, parameters), CombatParameters):
+            raise ContractViolationError(
+                "FeatureTable.apply_combat requires a CombatParameters instance."
+            )
+        harmonized, _ = self.combat_harmonize(batches, parameters=parameters)
+        return harmonized
+
     def combat_harmonize(
         self,
         batches: Sequence[str],
@@ -398,6 +578,13 @@ class FeatureTable:
         (defaulting to all rows if both ``fit_indices`` and ``parameters`` are
         ``None``) OR apply previously fitted ``parameters`` to held-out samples.
         Preserves ``NaN`` missingness without silent zero imputation.
+
+        Note that fitting ComBat globally across pooled train and test rows
+        induces cross-validation leakage because held-out observations influence
+        the grand mean, pooled variance, and Empirical Bayes shrinkage priors
+        used inside training folds. Always fit on training rows only and apply
+        to held-out cohorts via ``parameters=...``, :meth:`apply_combat`, or
+        :meth:`CombatParameters.transform`.
         """
         if fit_indices is not None and parameters is not None:
             raise ContractViolationError(
