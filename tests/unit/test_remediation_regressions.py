@@ -908,3 +908,45 @@ def test_audit_fixes_ca001_through_ca015() -> None:
     assert "unrelated_warning" not in t9a.evidence
     md_15 = rep_15.to_markdown()
     assert "a\\|b" in md_15
+
+
+def test_studio_reliability_ui_keys_match_payload() -> None:
+    payload = StudioWorkspace(build_demo_session()).reliability_audit_payload()
+    html = (
+        Path(__file__).resolve().parents[2] / "src/pynumbra/studio/_static/index.html"
+    ).read_text(encoding="utf-8")
+    pts = payload["selective_classification"]["points"]
+    for key in re.findall(
+        r"\bpt\.([a-z_]+)", html[html.index("async function loadReliabilityAndAuditReport") :]
+    ):
+        assert key in pts[0], key
+    assert "icc_agreement" in html
+    assert "icc_a1" not in html
+    assert payload["perturbation_qa"]["stability"]["icc_agreement"] is not None
+    partial = [p for p in pts if p["coverage"] < 1.0]
+    assert any(p["n_deferred_positives"] > 0 for p in partial)
+    for p in partial:
+        assert p["n_deferred_positives"] <= p["n_deferred"]
+        if p["deferred_positive_rate"] is not None:
+            assert p["n_deferred_positives"] == round(p["deferred_positive_rate"] * p["n_deferred"])
+
+
+def test_cohort_integrity_canonical_int_float_labels() -> None:
+    def run(a: list, b: list):
+        return audit_cohort_integrity(
+            patient_ids=["P1", "P2", "P3", "P4"],
+            site_ids=["A", "A", "B", "B"],
+            label_sources={"registry": a, "pathology": b},
+        )
+
+    r1 = run([0, 1, 0, None], [0.0, 1.0, 0.0, float("nan")])
+    r2 = run([0, 1, 0, None], [0, 1, 0, None])
+    r3 = run([np.int64(0), True, 0, None], [np.float64(0.0), 1.0, 0.0, None])
+    for r in (r1, r3):
+        d = r.label_discordances[0]
+        assert d.n_paired == 3
+        assert d.n_discordant == 0
+        assert d.discordance_rate == 0.0
+    assert r1.input_digest_sha256 == r2.input_digest_sha256 == r3.input_digest_sha256
+    bad = run([0, 1, 0, None], [1.0, 1.0, 0.0, None])
+    assert bad.label_discordances[0].n_discordant == 1

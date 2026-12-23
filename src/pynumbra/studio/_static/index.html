@@ -3422,7 +3422,6 @@ serve_studio(ws, open_browser=True)</pre>
           });
         }
         const clsScopeNote = an.cohort_scope_notes?.classification ? ` · ${an.cohort_scope_notes.classification}` : "";
-        const survScopeNote = an.cohort_scope_notes?.survival ? ` · ${an.cohort_scope_notes.survival}` : "";
         document.getElementById("roc-stats").textContent =
           `AUROC=${fmt(rc.auroc, 3)}${aurocCiLabel} | n=${rc.n_samples} (+${rc.n_positive}/-${rc.n_negative}) | thr=${fmt(rc.threshold, 2)}${clsScopeNote}`;
       }
@@ -3907,6 +3906,7 @@ serve_studio(ws, open_browser=True)</pre>
           `<div class="card-muted" style="margin-bottom:8px;"><strong>Classification</strong>${demoBadge} ${scalePill}${empCalPill}` +
           `<div class="mono muted" style="margin-top:4px;">n=${cl.n_samples} (pos=${cl.n_positive}, neg=${cl.n_negative}, prev=${fmt((cl.prevalence ?? 0) * 100, 1)}%) | thr=${fmt(cl.threshold, 2)}${eceInline}</div>` +
           `<div class="mono muted">AUROC=${fmt(cl.auroc, 3)}${aurocCiLabel} | AUPRC=${fmt(cl.auprc, 3)}${auprcCiLabel} | Sens=${fmt(cl.sensitivity, 3)} | Spec=${fmt(cl.specificity, 3)} | PPV=${fmt(cl.ppv, 3)} | NPV=${fmt(cl.npv, 3)} | F1=${fmt(cl.f1, 3)} | BalAcc=${fmt(cl.balanced_accuracy, 3)}</div>` +
+          `${an.cohort_scope_notes?.classification ? `<div class="muted" style="margin-top:3px;">${esc(an.cohort_scope_notes.classification)}</div>` : ""}` +
           `${clFindings}</div>`
         );
       }
@@ -3923,7 +3923,8 @@ serve_studio(ws, open_browser=True)</pre>
         blocks.push(
           `<div class="card-muted" style="margin-bottom:8px;"><strong>Survival</strong>${demoBadge}` +
           `<div class="mono muted" style="margin-top:4px;">n=${sv.n_samples} | events=${sv.n_events} | censored=${nCens} (${fmt((sv.censoring_fraction ?? 0) * 100, 1)}%) | pairs=${sv.n_comparable_pairs}${unitLabel ? " | unit=" + esc(unitLabel) : ""}</div>` +
-          `<div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} | median=${esc(medStr)}${brierEntries ? " | IPCW Brier [" + esc(brierEntries) + "]" : ""}</div></div>`
+          `<div class="mono muted">Harrell C=${fmt(sv.c_index, 3)} | median=${esc(medStr)}${brierEntries ? " | IPCW Brier [" + esc(brierEntries) + "]" : ""}</div>` +
+          `${an.cohort_scope_notes?.survival ? `<div class="muted" style="margin-top:3px;">${esc(an.cohort_scope_notes.survival)}</div>` : ""}</div>`
         );
       }
       if (an.external_validation) {
@@ -5021,7 +5022,7 @@ serve_studio(ws, open_browser=True)</pre>
             `</div>`);
           if ((sel.points || []).length) {
             parts.push(`<div class="table-scroll"><table><thead><tr><th scope="col">Coverage</th><th scope="col">Retained NPV</th><th scope="col">Retained PPV</th><th scope="col">Sensitivity</th><th scope="col">Deferred Positives</th></tr></thead><tbody>` +
-              sel.points.map(pt => `<tr><td class="mono">${fmt(pt.coverage * 100, 0)}%</td><td class="mono">${fmt(pt.retained_npv, 3)}</td><td class="mono">${fmt(pt.retained_ppv, 3)}</td><td class="mono">${fmt(pt.retained_sensitivity, 3)}</td><td class="mono">${pt.n_deferred_positives ?? 0}</td></tr>`).join("") +
+              sel.points.map(pt => `<tr><td class="mono">${fmt(pt.coverage * 100, 0)}%</td><td class="mono">${fmt(pt.npv, 3)}</td><td class="mono">${fmt(pt.ppv, 3)}</td><td class="mono">${fmt(pt.sensitivity, 3)}</td><td class="mono">${pt.n_deferred_positives ?? 0}</td></tr>`).join("") +
               `</tbody></table></div>`);
           }
 
@@ -5031,7 +5032,7 @@ serve_studio(ws, open_browser=True)</pre>
             `<tr><td class="mono">${esc(s.baseline_name)}</td><td class="mono">${fmt(s.deletion_auc_ratio, 3)}</td><td class="mono">${fmt(s.insertion_auc_ratio, 3)}</td></tr>`
           ).join("");
           const pertTxt = pert && pert.stability
-            ? `${esc(pert.perturbation_name)} (n=${pert.n_cases}): Spearman=${fmt(pert.stability.spearman_rho, 3)}, ICC=${fmt(pert.stability.icc_a1, 3)}`
+            ? `${esc(pert.perturbation_name)} (n=${pert.n_cases}): Spearman=${fmt(pert.stability.spearman_rho, 3)}, ICC=${fmt(pert.stability.icc_agreement, 3)}`
             : (pert ? `${esc(pert.perturbation_name)} (${pert.baseline_voxels} → ${pert.dilated_voxels}/${pert.eroded_voxels} vox)` : "No ROI mask in session");
           parts.push(`<div class="grid-2">` +
             `<div class="card-muted"><strong>Randomization Sanity</strong><div class="mono" style="margin-top:4px;">Signed ρ=${fmt(asan.signed_spearman_rho, 3)} (${asan.passed_signed_check ? "PASS" : "FAIL"}) | Unsigned |attr| ρ=${fmt(asan.unsigned_spearman_rho, 3)}${asan.unsigned_input_artifact_detected ? " [ARTIFACT]" : ""}</div><div class="muted" style="margin-top:4px;">ROI enrichment: ${(roiA.roi_summaries || []).map(r => `${esc(r.roi_name)}=${fmt(r.enrichment_ratio, 2)}x`).join(" | ") || "—"}</div><div class="muted" style="margin-top:4px;">Perturbation QA: ${pertTxt}</div></div>` +
@@ -5134,7 +5135,7 @@ serve_studio(ws, open_browser=True)</pre>
             body.innerHTML = `<div class="banner" style="margin:0;"><strong>Comparison Unavailable (HTTP ${esc(String(err.status ?? "err"))}):</strong> ${esc(err.message)}</div>`;
           }
         } finally {
-          btn.disabled = false;
+          syncCompareButtonState();
           btn.textContent = origTxt;
         }
       });

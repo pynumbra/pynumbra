@@ -585,6 +585,7 @@ class SelectiveClassificationPoint:
     npv: float | None
     retained_positive_rate: float
     deferred_positive_rate: float | None
+    n_deferred_positives: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the operating point to a strict JSON-safe dictionary."""
@@ -600,6 +601,7 @@ class SelectiveClassificationPoint:
             "npv": self.npv,
             "retained_positive_rate": self.retained_positive_rate,
             "deferred_positive_rate": self.deferred_positive_rate,
+            "n_deferred_positives": self.n_deferred_positives,
         }
 
 
@@ -734,6 +736,7 @@ def selective_classification_curve(
                 npv=npv,
                 retained_positive_rate=ret_pos,
                 deferred_positive_rate=def_pos,
+                n_deferred_positives=int(np.count_nonzero(y[dfn] == 1)),
             )
         )
 

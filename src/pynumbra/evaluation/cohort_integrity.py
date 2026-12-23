@@ -9,7 +9,7 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -250,6 +250,19 @@ def _is_missing_label(val: Any) -> bool:
     if isinstance(val, (float, np.floating)):
         return bool(math.isnan(float(val.item() if isinstance(val, np.generic) else val)))
     return False
+
+
+def _canon_label(val: Any) -> str:
+    """Return a canonical string so numerically equal int/float/bool labels match."""
+    item: object = cast("object", val.item()) if isinstance(val, np.generic) else val
+    if isinstance(item, (bool, int)):
+        return str(int(item))
+    if isinstance(item, float):
+        fval = float(item)
+        if math.isfinite(fval) and fval.is_integer():
+            return str(int(fval))
+        return repr(fval)
+    return str(item).strip()
 
 
 def _compute_max_pairwise_smd(
@@ -558,8 +571,8 @@ def audit_cohort_integrity(
                 for va, vb in zip(la, lb, strict=True):
                     if _is_missing_label(va) or _is_missing_label(vb):
                         continue
-                    sa_val = str(va).strip()
-                    sb_val = str(vb).strip()
+                    sa_val = _canon_label(va)
+                    sb_val = _canon_label(vb)
                     n_paired += 1
                     conf[f"{sa_val}->{sb_val}"] += 1
                     if sa_val != sb_val:
@@ -668,7 +681,7 @@ def audit_cohort_integrity(
     if label_sources is not None:
         for sname in sorted(label_sources):
             canonical_label_sources[sname] = [
-                None if _is_missing_label(v) else str(v).strip() for v in label_sources[sname]
+                None if _is_missing_label(v) else _canon_label(v) for v in label_sources[sname]
             ]
     hasher = hashlib.sha256()
     hasher.update(
