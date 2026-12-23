@@ -938,20 +938,36 @@ def randomize_pytorch_model(
                 raise InputError(f"layer_name {lname!r} not found in module.named_modules().")
             targets.append(named[lname])
     else:
-        targets = [mod for name, mod in named.items() if name != ""]
+        # Include root module so direct root-level nn.Parameter tensors are randomized too.
+        targets = list(named.values())
 
+    seen_param_ids: set[int] = set()
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
         with torch.no_grad():
             for mod in targets:
-                if hasattr(mod, "reset_parameters") and callable(mod.reset_parameters):
+                if (
+                    mod is not randomized
+                    and hasattr(mod, "reset_parameters")
+                    and callable(mod.reset_parameters)
+                ):
+                    mod_params = list(mod.parameters(recurse=False))
+                    if mod_params and all(id(p) in seen_param_ids for p in mod_params):
+                        continue
                     mod.reset_parameters()
+                    for p in mod_params:
+                        seen_param_ids.add(id(p))
                 else:
                     for param in mod.parameters(recurse=False):
+                        if id(param) in seen_param_ids:
+                            continue
+                        seen_param_ids.add(id(param))
                         if param.ndim >= 2:
                             torch.nn.init.xavier_uniform_(param)
+                        elif param.ndim == 1:
+                            torch.nn.init.normal_(param, mean=0.0, std=0.02)
                         else:
-                            param.zero_()
+                            param.normal_(mean=0.0, std=0.02)
 
     randomized.eval()
     return randomized

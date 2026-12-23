@@ -155,7 +155,11 @@ def create_studio_server(
                 return
             if path == "/api/audit-report":
                 try:
-                    payload = workspace.audit_report_payload()
+                    include_rel = qs.get("include_reliability", ["0"])[0] == "1"
+                    rel_payload = workspace.reliability_audit_payload() if include_rel else None
+                    payload = workspace.audit_report_payload(reliability=rel_payload)
+                    if include_rel:
+                        payload = {**payload, "reliability": rel_payload}
                     fmt = (qs.get("format", ["json"])[0] or "json").lower()
                     dl = qs.get("download", ["0"])[0] == "1"
                     if fmt == "markdown":

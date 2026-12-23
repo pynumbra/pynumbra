@@ -309,12 +309,25 @@ def test_audit_report_exports_and_cli_audit_subcommands(tmp_path: Path) -> None:
     assert cli_main(["audit", "calibration", "--demo", "--out", str(tmp_path / "cal.json")]) == 0
     assert (
         cli_main(
+            ["audit", "cohort", "--demo", "--format", "json", "--out", str(tmp_path / "coh.json")]
+        )
+        == 0
+    )
+    assert (
+        cli_main(
             ["audit", "cohort", "--demo", "--format", "markdown", "--out", str(tmp_path / "coh.md")]
         )
         == 0
     )
     assert cli_main(["audit", "report", "--demo", "--out-dir", str(tmp_path / "rep")]) == 0
     assert (tmp_path / "rep" / "audit_report.md").is_file()
+    for jf in (tmp_path / "sig.json", tmp_path / "cal.json", tmp_path / "coh.json"):
+        payload = json.loads(jf.read_text(encoding="utf-8"))
+        assert payload["is_synthetic_demo"] is True
+    rep_json = json.loads((tmp_path / "rep" / "audit_report.json").read_text(encoding="utf-8"))
+    assert rep_json["metadata"]["is_synthetic_demo"] is True
+    assert rep_json["run_manifest_digests"]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", d) for d in rep_json["run_manifest_digests"])
 
 
 def test_extraction_splits_offset_mismatch_from_ungrounded_and_expected_null() -> None:
@@ -420,6 +433,31 @@ def test_studio_html_wcag_chart_contrast_and_accessibility_contracts() -> None:
         if key == "--chart-halo":
             continue
         assert _wcag_contrast(hex_col, "#ffffff") >= 3.0, f"Light {key}={hex_col} fails 3:1"
+
+    # CA-009: forbid hardcoded chart hex literals in renderExplorerArchSvg and renderAnalytics
+    arch_fn = html.split("function renderExplorerArchSvg(")[1].split("function ")[0]
+    an_fn = html.split("function renderAnalytics(")[1].split("function renderDiscoveryAndNlp(")[0]
+    for fn_name, fn_body in (("renderExplorerArchSvg", arch_fn), ("renderAnalytics", an_fn)):
+        for bad_hex in ("#f59e0b", "#f43f5e", "#64748b", "#00d2ff", "#0072B2"):
+            assert bad_hex.lower() not in fn_body.lower(), (
+                f"Hardcoded {bad_hex} found inside {fn_name}"
+            )
+
+    # CA-010: cohort_scope_notes wired to ALL 7 decoupled Tab 5 stat elements
+    for stat_id in (
+        "roc-stats",
+        "pr-stats",
+        "cal-stats",
+        "rc-stats",
+        "km-stats",
+        "cr-stats",
+        "dca-stats",
+    ):
+        idx = an_fn.rindex(f'getElementById("{stat_id}")')
+        snippet = an_fn[idx : idx + 360]
+        assert "cohort_scope_notes" in snippet or "ScopeNote" in snippet, (
+            f"Missing cohort_scope_notes disclosure in #{stat_id}"
+        )
 
     # UI-004, UI-006, UI-007, UI-008, UI-009 static contracts
     assert "No inspectable layers (activations:NO)" in html
@@ -651,3 +689,222 @@ def test_new_modules_validation_and_edge_coverage() -> None:
         seed=3,
     )
     assert res_pb.n_clusters == 4
+
+
+def test_audit_fixes_ca001_through_ca015() -> None:
+    from dataclasses import replace
+
+    from pynumbra.core import SpatialImage
+    from pynumbra.core.findings import Finding
+    from pynumbra.errors import ContractViolationError, InputError
+    from pynumbra.studio.session import StudioOverlay
+
+    # CA-001: Real session (is_synthetic_demo=False) must NEVER spoof passed synthetic items
+    real_sess = replace(build_demo_session(), is_synthetic_demo=False)
+    real_ws = StudioWorkspace(real_sess)
+    real_rep = real_ws.audit_report_payload()["report"]
+    assert real_rep["metadata"]["is_synthetic_demo"] is False
+    checklist_by_id = {c["item_id"]: c for c in real_rep["checklist"]}
+    for unrun_id in ("TRIPOD-9a", "TRIPOD-16", "FUTURE-T1", "FUTURE-E1", "FUTURE-R1"):
+        assert checklist_by_id[unrun_id]["status"] == "unverified", unrun_id
+    assert all(
+        m["scope"] not in ("synthetic_tripod", "synthetic_survival") for m in real_rep["metrics"]
+    )
+    assert real_rep["data_integrity_digest_sha256"] is None
+
+    # CA-002: RunManifest SHA-256 cache_key digests (64 hex chars), never run_id strings
+    demo_ws = StudioWorkspace(build_demo_session())
+    demo_rep = demo_ws.audit_report_payload()["report"]
+    expected_ck = demo_ws.session.manifests_payload()[0]["cache_key"]
+    assert demo_rep["run_manifest_digests"] == [expected_ck]
+    assert re.fullmatch(r"[0-9a-f]{64}", expected_ck) is not None
+
+    # CA-003: Infinite pairwise covariate SMD flags shift while keeping strict JSON valid
+    inf_rep = audit_cohort_integrity(
+        patient_ids=["P1", "P2", "P3", "P4"],
+        site_ids=["a", "a", "b", "b"],
+        features={"const_shifted": [1.0, 1.0, 5.0, 5.0]},
+    )
+    assert inf_rep.site_shift is not None
+    assert "const_shifted" in inf_rep.site_shift.shifted_covariates
+    assert any(f.code == "site_covariate_shift" for f in inf_rep.findings)
+    json.loads(inf_rep.to_json())
+
+    # CA-004: input_digest_sha256 changes for record_ids, timepoints, features, label_sources
+    base_d = audit_cohort_integrity(
+        patient_ids=["P1", "P2"],
+        site_ids=["a", "b"],
+        record_ids=["R1", "R2"],
+        timepoints=["t0", "t0"],
+        features={"x": [1.0, 2.0]},
+        label_sources={"src1": [0, 1]},
+    ).input_digest_sha256
+    assert (
+        audit_cohort_integrity(
+            patient_ids=["P1", "P2"],
+            site_ids=["a", "b"],
+            record_ids=["R1", "R9"],
+            timepoints=["t0", "t0"],
+            features={"x": [1.0, 2.0]},
+            label_sources={"src1": [0, 1]},
+        ).input_digest_sha256
+        != base_d
+    )
+    assert (
+        audit_cohort_integrity(
+            patient_ids=["P1", "P2"],
+            site_ids=["a", "b"],
+            record_ids=["R1", "R2"],
+            timepoints=["t0", "t1"],
+            features={"x": [1.0, 2.0]},
+            label_sources={"src1": [0, 1]},
+        ).input_digest_sha256
+        != base_d
+    )
+    assert (
+        audit_cohort_integrity(
+            patient_ids=["P1", "P2"],
+            site_ids=["a", "b"],
+            record_ids=["R1", "R2"],
+            timepoints=["t0", "t0"],
+            features={"x": [1.0, float("nan")]},
+            label_sources={"src1": [0, 1]},
+        ).input_digest_sha256
+        != base_d
+    )
+    assert (
+        audit_cohort_integrity(
+            patient_ids=["P1", "P2"],
+            site_ids=["a", "b"],
+            record_ids=["R1", "R2"],
+            timepoints=["t0", "t0"],
+            features={"x": [1.0, 2.0]},
+            label_sources={"src1": [0, 0]},
+        ).input_digest_sha256
+        != base_d
+    )
+
+    # CA-005: blank timepoints don't bypass collapse check; NaN labels excluded from pairing
+    blank_rep = audit_cohort_integrity(
+        patient_ids=["P1"] * 5,
+        timepoints=["t1", "t2", "t3", "t4", "   "],
+    )
+    assert any(f.code == "collapsed_patient_ids_detected" for f in blank_rep.findings)
+    nan_lbl_rep = audit_cohort_integrity(
+        patient_ids=["P1", "P2"],
+        label_sources={"a": [float("nan"), 1], "b": [float("nan"), 0]},
+    )
+    assert nan_lbl_rep.label_discordances[0].n_paired == 1
+    assert nan_lbl_rep.label_discordances[0].discordance_rate == pytest.approx(1.0)
+
+    # CA-006: evaluate_site_survival validates single-entry horizons and [0, 1] probs
+    t_s = np.linspace(1.0, 20.0, 20)
+    e_s = np.array([1, 0] * 10, dtype=np.int64)
+    r_s = np.linspace(0.1, 0.9, 20)
+    with pytest.raises(ContractViolationError):
+        evaluate_site_survival(
+            t_s, e_s, r_s, ["a"] * 20, survival_probs_by_horizon={-5.0: np.full(20, 0.5)}
+        )
+    with pytest.raises(ContractViolationError):
+        evaluate_site_survival(
+            t_s, e_s, r_s, ["a"] * 20, survival_probs_by_horizon={True: np.full(20, 0.5)}
+        )
+    with pytest.raises(InputError):
+        evaluate_site_survival(
+            t_s, e_s, r_s, ["a"] * 20, survival_probs_by_horizon={10.0: np.full(20, 2.5)}
+        )
+
+    # CA-007: pynumbra audit subcommands fail loudly without --demo
+    for sub in ("signal", "calibration", "cohort", "report"):
+        assert cli_main(["audit", sub]) == 3
+
+    # CA-008: patient-clustered bootstrap & n_bootstrap/ci_level validation in signal_audit
+    rng = np.random.default_rng(7)
+    y_cl = np.tile([0, 0, 1, 1], 15).astype(np.int64)
+    sites_cl = np.array(["a"] * 30 + ["b"] * 30)
+    pids_cl = tuple(f"P_{i % 6}" for i in range(60))
+    x_cl = y_cl * 1.5 + rng.normal(0.0, 0.8, size=60)
+    tbl_cl = FeatureTable(
+        values=x_cl[:, None],
+        feature_names=("f1",),
+        sample_ids=tuple(f"S_{i}" for i in range(60)),
+        patient_ids=pids_cl,
+        modality="synth",
+    )
+    with pytest.raises(InputError):
+        audit_feature_signals(tbl_cl, y_cl, sites_cl, n_bootstrap=-1)
+    with pytest.raises(InputError):
+        audit_feature_signals(tbl_cl, y_cl, sites_cl, n_bootstrap=20, ci_level=1.5)
+    sig_cl = audit_feature_signals(tbl_cl, y_cl, sites_cl, n_bootstrap=40, seed=7)
+    assert sig_cl.feature_reports[0].fdr_q_value is not None
+
+    # CA-011: root-level nn.Parameter randomization without mutating source
+    torch = pytest.importorskip("torch")
+    from pynumbra.models.pytorch import randomize_pytorch_model
+
+    class _RootParamMod(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.ones(4))
+
+    rp = _RootParamMod()
+    orig_p = rp.scale.detach().clone()
+    rp_copy = randomize_pytorch_model(rp, seed=9)
+    assert torch.equal(rp.scale, orig_p)
+    assert not torch.equal(rp_copy.scale, orig_p)
+
+    # CA-012: damped 2x2 Newton-Raphson converges on strongly miscalibrated survival probs
+    rng2 = np.random.default_rng(42)
+    z2 = rng2.normal(0.0, 1.0, size=160)
+    t2 = np.clip(np.exp(2.7 - 0.8 * z2 + rng2.normal(0.0, 0.7, size=160)), 1.0, 60.0)
+    e2 = (rng2.uniform(0.0, 1.0, size=160) < 0.75).astype(np.int64)
+    # Strongly miscalibrated (large cloglog intercept + slope distortion) yet unclipped/interior
+    p2_shifted = np.clip(np.exp(-np.exp(1.1 + 0.55 * z2)), 1e-4, 1.0 - 1e-4)
+    recal_nr = fit_survival_recalibrator(t2, e2, p2_shifted, 20.0, method="slope_intercept")
+    assert recal_nr.converged is True
+    assert recal_nr.intercept < -0.5
+
+    # CA-013: insertion faithfulness rejects non-finite perturbed scores
+    x_i = np.ones((2, 2), dtype=np.float32)
+    a_i = np.array([[1.0, 2.0], [3.0, 4.0]])
+    calls = {"n": 0}
+
+    def _bad_pred(arr: np.ndarray) -> float:
+        calls["n"] += 1
+        return 0.0 if calls["n"] == 1 else float("nan")
+
+    with pytest.raises(InputError, match="non-finite"):
+        evaluate_insertion_faithfulness(_bad_pred, x_i, a_i, fractions=(0.25,), n_random_trials=2)
+
+    # CA-014: gamma_qa path runs compute_gamma_index when pred_dose & ref_dose overlays exist
+    sess_g = build_demo_session()
+    first_cid = next(iter(sess_g.cases))
+    g_geom = sess_g.cases[first_cid].image.geometry
+    dose_arr = np.full(g_geom.shape, 50.0, dtype=np.float32)
+    dose_img = SpatialImage(array=dose_arr, geometry=g_geom, intensity_unit="Gy")
+    new_ov = dict(sess_g.cases[first_cid].overlays)
+    new_ov["pred_dose"] = StudioOverlay(label="Pred Dose", image=dose_img)
+    new_ov["ref_dose"] = StudioOverlay(label="Ref Dose", image=dose_img)
+    new_cases = dict(sess_g.cases)
+    new_cases[first_cid] = replace(sess_g.cases[first_cid], overlays=new_ov)
+    ws_g = StudioWorkspace(replace(sess_g, cases=new_cases))
+    rel_g = ws_g.reliability_audit_payload()
+    assert rel_g["rt_qa"]["gamma_qa"]["criterion"] == "3%/3mm"
+    assert rel_g["rt_qa"]["gamma_qa"]["pass_rate"] == pytest.approx(1.0)
+
+    # CA-015: TRIPOD-9a prints only blocking error codes; AuditMetricRow rejects NaN; escapes '|'
+    with pytest.raises(InputError):
+        AuditMetricRow(scope="s", metric_name="m", value=float("nan"))
+    rep_15 = build_audit_report(
+        report_title="Escape | Test",
+        metrics=[AuditMetricRow(scope="s|1", metric_name="m|1", value=0.5, notes="a|b")],
+        findings=[
+            Finding(code="duplicate_record_ids", severity="warning", message="dup"),
+            Finding(code="unrelated_warning", severity="warning", message="other"),
+        ],
+    )
+    t9a = next(c for c in rep_15.checklist if c.item_id == "TRIPOD-9a")
+    assert "duplicate_record_ids" in t9a.evidence
+    assert "unrelated_warning" not in t9a.evidence
+    md_15 = rep_15.to_markdown()
+    assert "a\\|b" in md_15

@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -53,6 +54,11 @@ class AuditChecklistItem:
         }
 
 
+def _md_cell(text: str) -> str:
+    """Escape Markdown table pipe characters and newlines."""
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
 @dataclass(frozen=True, slots=True)
 class AuditMetricRow:
     """One manuscript-ready metric row (overall or site-stratified)."""
@@ -64,6 +70,19 @@ class AuditMetricRow:
     ci_high: float | None = None
     n_samples: int | None = None
     notes: str = ""
+
+    def __post_init__(self) -> None:
+        """Validate that all numeric fields are finite when provided."""
+        for fname in ("value", "ci_low", "ci_high"):
+            raw = getattr(self, fname)
+            if raw is None:
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise InputError(f"AuditMetricRow.{fname} must be finite numeric or None.")
+            fval = float(raw)
+            if not math.isfinite(fval):
+                raise InputError(f"AuditMetricRow.{fname} must be finite, got {raw!r}.")
+            object.__setattr__(self, fname, fval)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize metric row to a strict JSON dictionary."""
@@ -199,8 +218,8 @@ class AuditReport:
                 )
                 n_str = str(m.n_samples) if m.n_samples is not None else "—"
                 lines.append(
-                    f"| `{m.scope}` | `{m.metric_name}` | {v_str} | {ci_str} | {n_str} | "
-                    f"{m.notes} |"
+                    f"| `{_md_cell(m.scope)}` | `{_md_cell(m.metric_name)}` | {v_str} | {ci_str} | "
+                    f"{n_str} | {_md_cell(m.notes)} |"
                 )
         else:
             lines.append("No metric rows provided.")
@@ -218,8 +237,8 @@ class AuditReport:
         )
         for c in self.checklist:
             lines.append(
-                f"| {c.guideline} | `{c.item_id}` | **{c.status.upper()}** | "
-                f"{c.criterion} | {c.evidence} |"
+                f"| {_md_cell(c.guideline)} | `{_md_cell(c.item_id)}` | "
+                f"**{c.status.upper()}** | {_md_cell(c.criterion)} | {_md_cell(c.evidence)} |"
             )
 
         lines.extend(["", "## Findings & Alerts", ""])
@@ -269,7 +288,7 @@ def _auto_checklist(
                 else ("passed" if data_integrity_digest_sha256 is not None else "unverified")
             ),
             evidence=(
-                f"Blocking findings: {sorted(finding_codes)}"
+                f"Blocking findings: {error_codes}"
                 if integrity_failed
                 else (
                     f"Cohort integrity digest {data_integrity_digest_sha256[:12]}..."

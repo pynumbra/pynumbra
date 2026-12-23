@@ -2128,6 +2128,11 @@ def _handle_audit(args: argparse.Namespace) -> int:
     from pynumbra.evaluation.cohort_integrity import audit_cohort_integrity
 
     cmd = args.audit_command
+    if not getattr(args, "demo", False):
+        raise InputError(
+            f"'pynumbra audit {cmd}' currently requires --demo to run against the built-in "
+            "synthetic fixture (real-data CLI input flags are not yet supported)."
+        )
     if cmd == "signal":
         rng = np.random.default_rng(int(args.seed))
         n = 80
@@ -2151,7 +2156,9 @@ def _handle_audit(args: argparse.Namespace) -> int:
             n_bootstrap=int(args.bootstrap),
             seed=int(args.seed),
         )
-        text = json.dumps(res.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+        payload = res.to_dict()
+        payload["is_synthetic_demo"] = True
+        text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.out is not None:
             Path(args.out).write_text(text, encoding="utf-8")
         else:
@@ -2205,7 +2212,12 @@ def _handle_audit(args: argparse.Namespace) -> int:
                 "pathology": [0, 0, 1, 1, 1, 1],
             },
         )
-        text = report.to_markdown() if args.format == "markdown" else report.to_json() + "\n"
+        if args.format == "markdown":
+            text = report.to_markdown()
+        else:
+            coh_payload = report.to_dict()
+            coh_payload["is_synthetic_demo"] = True
+            text = json.dumps(coh_payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.out is not None:
             Path(args.out).write_text(text, encoding="utf-8")
         else:
@@ -2222,7 +2234,7 @@ def _handle_audit(args: argparse.Namespace) -> int:
         )
         rep = build_audit_report(
             report_title="PyNumbra Synthetic Multi-Site Audit Report",
-            run_manifest_digests=[rm.run_id],
+            run_manifest_digests=[rm.cache_key()],
             split_digest_sha256="0" * 64,
             data_integrity_digest_sha256="1" * 64,
             metrics=[

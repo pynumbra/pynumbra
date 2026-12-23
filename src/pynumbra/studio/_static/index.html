@@ -2228,7 +2228,7 @@ serve_studio(ws, open_browser=True)</pre>
           }
         }
         const isReused = reused.has(n.module_name);
-        const stroke = isReused ? "#f59e0b" : "var(--cyan)";
+        const stroke = isReused ? "var(--chart-amber)" : "var(--chart-cyan)";
         const fill = isReused ? "rgba(245,158,11,0.18)" : "rgba(37,99,235,0.22)";
         const ch = (n.output_shapes[0] || [])[1] ?? "";
         const disAttrs = isCompatible
@@ -3385,7 +3385,7 @@ serve_studio(ws, open_browser=True)</pre>
             highlights.push({
               x: rc.operating_fpr,
               y: rc.operating_tpr,
-              color: "#f43f5e",
+              color: "var(--chart-rose)",
               label: `thr=${fmt(rc.threshold, 2)}`,
               tooltipLabel: `Operating Point (thr=${fmt(rc.threshold, 2)})`,
             });
@@ -3421,8 +3421,10 @@ serve_studio(ws, open_browser=True)</pre>
             },
           });
         }
+        const clsScopeNote = an.cohort_scope_notes?.classification ? ` · ${an.cohort_scope_notes.classification}` : "";
+        const survScopeNote = an.cohort_scope_notes?.survival ? ` · ${an.cohort_scope_notes.survival}` : "";
         document.getElementById("roc-stats").textContent =
-          `AUROC=${fmt(rc.auroc, 3)}${aurocCiLabel} | n=${rc.n_samples} (+${rc.n_positive}/-${rc.n_negative}) | thr=${fmt(rc.threshold, 2)}`;
+          `AUROC=${fmt(rc.auroc, 3)}${aurocCiLabel} | n=${rc.n_samples} (+${rc.n_positive}/-${rc.n_negative}) | thr=${fmt(rc.threshold, 2)}${clsScopeNote}`;
       }
 
       // 2. Precision-Recall Curve
@@ -3437,7 +3439,7 @@ serve_studio(ws, open_browser=True)</pre>
             highlights.push({
               x: pr.operating_recall,
               y: pr.operating_precision,
-              color: "#f43f5e",
+              color: "var(--chart-rose)",
               label: `thr=${fmt(pr.threshold, 2)}`,
               tooltipLabel: `Operating Point (thr=${fmt(pr.threshold, 2)})`,
             });
@@ -3482,7 +3484,7 @@ serve_studio(ws, open_browser=True)</pre>
           });
         }
         document.getElementById("pr-stats").textContent =
-          `AUPRC=${fmt(pr.auprc, 3)}${auprcCiLabel} | prev=${fmt(pr.prevalence * 100, 1)}% | n=${pr.n_samples}`;
+          `AUPRC=${fmt(pr.auprc, 3)}${auprcCiLabel} | prev=${fmt(pr.prevalence * 100, 1)}% | n=${pr.n_samples}${an.cohort_scope_notes?.classification ? " · " + an.cohort_scope_notes.classification : ""}`;
       }
 
       // 3. Calibration Reliability Diagram
@@ -3557,7 +3559,8 @@ serve_studio(ws, open_browser=True)</pre>
           tooltipFormatter: pt =>
             `<strong>Risk-Coverage</strong><br/>Coverage=${pt.x.toFixed(3)}, Risk=${pt.y.toFixed(3)}`,
         });
-        document.getElementById("rc-stats").textContent = `AURC=${fmt(r.aurc, 4)} | n=${r.n_samples}`;
+        document.getElementById("rc-stats").textContent =
+          `AURC=${fmt(r.aurc, 4)} | n=${r.n_samples}${an.cohort_scope_notes?.classification ? " · " + an.cohort_scope_notes.classification : ""}`;
       }
 
       // 5. Kaplan-Meier Survival Curve (supports optional OS/DFS endpoint & subgroup stratification)
@@ -3626,7 +3629,7 @@ serve_studio(ws, open_browser=True)</pre>
             yLabel: "Survival Probability S(t)",
             xFormat: v => v.toFixed(1),
             yFormat: v => v.toFixed(2),
-            refLines: [{ type: "h", value: 0.5, color: "#64748b", dash: "4,4", label: "S=0.50" }],
+            refLines: [{ type: "h", value: 0.5, color: "var(--chart-ref)", dash: "4,4", label: "S=0.50" }],
             series: sSeries,
             legendHtml: _renderLegend(sLegend),
             tooltipFormatter: pt => `<strong>${esc(pt.seriesName)}</strong><br/>t=${pt.x.toFixed(2)} ${esc(unit)}, S(t)=${pt.y.toFixed(3)}`,
@@ -3636,10 +3639,10 @@ serve_studio(ws, open_browser=True)</pre>
             groups.map(g => `<tr><td><strong>${esc(g.label)}</strong></td><td class="mono">${g.n}</td><td class="mono">${g.n_events}</td><td class="mono">${typeof g.median_survival === "number" ? fmt(g.median_survival, 1) : "NR"}</td></tr>`).join("") +
             `</tbody></table>`;
           const epLbl = activeEp ? `${activeEp.label} | ` : "";
-          document.getElementById("km-stats").textContent = `${epLbl}stratified=${selStratKey} | groups=${groups.length} | missing_excluded=${sk.n_missing_excluded || 0}`;
+          document.getElementById("km-stats").textContent = `${epLbl}stratified=${selStratKey} | groups=${groups.length} | missing_excluded=${sk.n_missing_excluded || 0}${an.cohort_scope_notes?.survival ? " · " + an.cohort_scope_notes.survival : ""}`;
         } else {
         const maxT = Math.max(1.0, ...(km.times || [1.0]));
-        const refLines = [{ type: "h", value: 0.5, color: "#64748b", dash: "4,4", label: "S=0.50" }];
+        const refLines = [{ type: "h", value: 0.5, color: "var(--chart-ref)", dash: "4,4", label: "S=0.50" }];
         const highlights = [];
         if (typeof km.median_survival === "number") {
           refLines.push({ type: "v", value: km.median_survival, color: "var(--chart-amber)", dash: "3,3", label: `median=${fmt(km.median_survival, 1)}` });
@@ -3768,7 +3771,7 @@ serve_studio(ws, open_browser=True)</pre>
         const hStr = Object.entries(cr.cif_by_horizon || {}).map(([k, v]) => `CIF@${k}=${fmt(v, 3)}`).join(" | ");
         const cStr = cr.cause_specific_c_index != null ? ` | CS-C=${fmt(cr.cause_specific_c_index, 3)}` : "";
         document.getElementById("cr-stats").textContent =
-          `n=${cr.n_samples} (target=${cr.n_target_events}, competing=${cr.n_competing_events}, cens=${cr.n_censored})${cStr}${hStr ? " | " + hStr : ""}`;
+          `n=${cr.n_samples} (target=${cr.n_target_events}, competing=${cr.n_competing_events}, cens=${cr.n_censored})${cStr}${hStr ? " | " + hStr : ""}${an.cohort_scope_notes?.survival ? " · " + an.cohort_scope_notes.survival : ""}`;
       }
 
       // 7. Decision Curve Analysis (Net Benefit)
@@ -3814,7 +3817,7 @@ serve_studio(ws, open_browser=True)</pre>
           if (clippedModel) clipNotes.push(`Model clipped below ${yMin.toFixed(2)}`);
           if (clippedAll) clipNotes.push(`Treat-All tail clipped below ${yMin.toFixed(2)}`);
           document.getElementById("dca-stats").textContent =
-            `n=${dc.n_samples} | prevalence=${fmt((dc.prevalence || 0) * 100, 1)}%${clipNotes.length ? " | " + clipNotes.join("; ") : ""}`;
+            `n=${dc.n_samples} | prevalence=${fmt((dc.prevalence || 0) * 100, 1)}%${clipNotes.length ? " | " + clipNotes.join("; ") : ""}${an.cohort_scope_notes?.classification ? " · " + an.cohort_scope_notes.classification : ""}`;
         }
       }
 
@@ -4971,9 +4974,18 @@ serve_studio(ws, open_browser=True)</pre>
       const relBody = document.getElementById("reliability-audit-body");
       const repBody = document.getElementById("audit-report-body");
       const discEl = document.getElementById("rel-disclosure");
-      if (relBody) {
+      let _combinedPayload = null;
+      if (relBody || repBody) {
         try {
-          const rel = await fetchJson("/api/reliability");
+          _combinedPayload = await fetchJson("/api/audit-report?include_reliability=1");
+        } catch (err) {
+          if (relBody) relBody.innerHTML = `<p class="muted">Reliability audit unavailable: ${esc(err.message)}</p>`;
+          if (repBody) repBody.innerHTML = `<p class="muted">AuditReport unavailable: ${esc(err.message)}</p>`;
+        }
+      }
+      if (relBody && _combinedPayload && _combinedPayload.reliability) {
+        try {
+          const rel = _combinedPayload.reliability;
           if (discEl && rel.disclosure) discEl.textContent = rel.disclosure;
           const sig = rel.signal_audit || {};
           const cal = rel.calibration_tripod || {};
@@ -5042,9 +5054,9 @@ serve_studio(ws, open_browser=True)</pre>
           relBody.innerHTML = `<p class="muted">Reliability audit unavailable: ${esc(err.message)}</p>`;
         }
       }
-      if (repBody) {
+      if (repBody && _combinedPayload) {
         try {
-          const payload = await fetchJson("/api/audit-report");
+          const payload = _combinedPayload;
           const rep = payload.report || {};
           const items = rep.checklist || [];
           const passed = items.filter(i => i.status === "passed").length;

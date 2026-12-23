@@ -901,25 +901,29 @@ def evaluate_insertion_faithfulness(
         work = flat_b.copy()
         work[top_idx] = flat_x[top_idx]
         top_score = float(predict_fn(work.reshape(x.shape).copy()))
-        top_gain = top_score - base_score
+        if not math.isfinite(top_score):
+            raise InputError("predict_fn returned a non-finite score during top-k insertion.")
+        top_gain_abs = abs(top_score - base_score)
 
-        rand_gains: list[float] = []
+        rand_gains_abs: list[float] = []
         for _ in range(n_random_trials):
             r_idx = rng.choice(n_total, size=k, replace=False)
             rw = flat_b.copy()
             rw[r_idx] = flat_x[r_idx]
             rs = float(predict_fn(rw.reshape(x.shape).copy()))
-            rand_gains.append(rs - base_score)
+            if not math.isfinite(rs):
+                raise InputError(
+                    "predict_fn returned a non-finite score during random-control insertion."
+                )
+            rand_gains_abs.append(abs(rs - base_score))
 
-        mean_rand = float(np.mean(rand_gains))
-        top_abs = abs(top_gain)
-        rand_abs = abs(mean_rand)
-        ratio = top_abs / max(rand_abs, 1e-12)
+        mean_rand_abs = float(np.mean(rand_gains_abs))
+        ratio = top_gain_abs / max(mean_rand_abs, 1e-12)
         points.append(
             DeletionFaithfulnessPoint(
                 fraction=frac,
-                top_attribution_abs_drop=top_abs,
-                random_control_abs_drop=rand_abs,
+                top_attribution_abs_drop=top_gain_abs,
+                random_control_abs_drop=mean_rand_abs,
                 faithfulness_ratio=ratio,
             )
         )

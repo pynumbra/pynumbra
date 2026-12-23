@@ -808,6 +808,38 @@ def compute_kaplan_meier(
     )
 
 
+def _validate_horizon_and_survival_probs(
+    horizon: Any,
+    probs: ArrayLike,
+    n_samples: int,
+) -> tuple[float, NDArray[np.float64]]:
+    """Validate a positive finite non-bool horizon and finite ``[0, 1]`` survival probs."""
+    if type(horizon) is bool or isinstance(horizon, np.bool_):
+        raise ContractViolationError(f"Horizon must be finite and > 0, got {horizon!r}.")
+    try:
+        tau = float(horizon)
+    except (TypeError, ValueError) as exc:
+        raise ContractViolationError(f"Horizon must be finite and > 0, got {horizon!r}.") from exc
+    if not math.isfinite(tau) or tau <= 0.0:
+        raise ContractViolationError(f"Horizon must be finite and > 0, got {horizon!r}.")
+    raw = np.asarray(probs)
+    if np.issubdtype(raw.dtype, np.bool_):
+        raise ContractViolationError(
+            f"Survival probabilities at horizon {tau} must be numeric, not booleans."
+        )
+    try:
+        arr = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ContractViolationError(
+            f"Survival probabilities at horizon {tau} must be numeric: {exc}"
+        ) from exc
+    if arr.ndim != 1 or arr.size != n_samples:
+        raise InputError(f"Survival probabilities at horizon {tau} must have shape ({n_samples},).")
+    if not np.all(np.isfinite(arr)) or np.any(arr < 0.0) or np.any(arr > 1.0):
+        raise InputError(f"Survival probabilities at horizon {tau} must lie in [0, 1].")
+    return tau, arr
+
+
 def _validate_survival_arrays(
     event_times: ArrayLike,
     event_observed: ArrayLike,
@@ -939,16 +971,8 @@ def compute_integrated_brier_score(
 
     sorted_items: list[tuple[float, NDArray[np.float64]]] = []
     for raw_tau, probs in survival_probs_by_horizon.items():
-        if type(raw_tau) is bool or not math.isfinite(float(raw_tau)) or float(raw_tau) <= 0.0:
-            raise ContractViolationError(f"Horizon must be finite and > 0, got {raw_tau!r}.")
-        arr = np.asarray(probs, dtype=np.float64)
-        if arr.ndim != 1 or arr.size != times.size:
-            raise InputError(
-                f"Survival probabilities at horizon {raw_tau} must have shape ({times.size},)."
-            )
-        if not np.all(np.isfinite(arr)) or np.any(arr < 0.0) or np.any(arr > 1.0):
-            raise InputError(f"Survival probabilities at horizon {raw_tau} must lie in [0, 1].")
-        sorted_items.append((float(raw_tau), arr))
+        tau, arr = _validate_horizon_and_survival_probs(raw_tau, probs, int(times.size))
+        sorted_items.append((tau, arr))
     sorted_items.sort(key=lambda item: item[0])
 
     cens_times, g_vals = _kaplan_meier_censoring_jumps(times, events)
@@ -1074,17 +1098,9 @@ def evaluate_survival_calibration(
         Number of quantile risk bins for the reliability curve (defaults to ``5``).
     """
     times, events = _validate_survival_arrays(event_times, event_observed)
-    if type(horizon) is bool or not math.isfinite(float(horizon)) or float(horizon) <= 0.0:
-        raise ContractViolationError(f"horizon must be finite and > 0, got {horizon!r}.")
-    tau = float(horizon)
     if type(n_bins) is bool or n_bins < 1:
         raise ContractViolationError("n_bins must be an integer >= 1.")
-
-    s_probs = np.asarray(survival_probs, dtype=np.float64)
-    if s_probs.ndim != 1 or s_probs.size != times.size:
-        raise InputError(f"survival_probs must have shape ({times.size},).")
-    if not np.all(np.isfinite(s_probs)) or np.any(s_probs < 0.0) or np.any(s_probs > 1.0):
-        raise InputError("survival_probs must be finite and within [0, 1].")
+    tau, s_probs = _validate_horizon_and_survival_probs(horizon, survival_probs, int(times.size))
 
     pred_risk = 1.0 - s_probs
     expected = float(np.mean(pred_risk))
@@ -1231,14 +1247,7 @@ def fit_survival_recalibrator(
     if method not in ("baseline_hazard", "slope_intercept"):
         raise ContractViolationError(f"Unsupported survival recalibration method: {method!r}.")
     times, events = _validate_survival_arrays(event_times, event_observed)
-    if type(horizon) is bool or not math.isfinite(float(horizon)) or float(horizon) <= 0.0:
-        raise ContractViolationError(f"horizon must be finite and > 0, got {horizon!r}.")
-    tau = float(horizon)
-    s_probs = np.asarray(survival_probs, dtype=np.float64)
-    if s_probs.ndim != 1 or s_probs.size != times.size:
-        raise InputError(f"survival_probs must have shape ({times.size},).")
-    if not np.all(np.isfinite(s_probs)) or np.any(s_probs < 0.0) or np.any(s_probs > 1.0):
-        raise InputError("survival_probs must be finite and within [0, 1].")
+    tau, s_probs = _validate_horizon_and_survival_probs(horizon, survival_probs, int(times.size))
 
     weights, y_ev, inc = _ipcw_binary_targets(times, events, tau)
     if int(np.count_nonzero(inc)) < 4 or np.unique(y_ev[inc]).size < 2:
@@ -1252,36 +1261,60 @@ def fit_survival_recalibrator(
     y = y_ev[inc]
     x = _cloglog_survival(s_probs[inc])
 
-    def _loss_and_grad(alpha: float, beta: float) -> tuple[float, float, float]:
+    def _loss_grad_hess(
+        alpha: float, beta: float
+    ) -> tuple[float, float, float, float, float, float]:
         eta = np.clip(alpha + beta * x, -12.0, 12.0)
         ex = np.exp(eta)
         s = np.clip(np.exp(-ex), 1e-12, 1.0 - 1e-12)
         p = 1.0 - s
         nll = -float(np.sum(w * (y * np.log(p) + (1.0 - y) * np.log(s))))
         reg = 0.5 * l2_reg * (alpha * alpha + (beta - 1.0) ** 2)
-        # d(-log(1-exp(-e^eta)))/d(eta) = -e^eta*s/p; d(-log(exp(-e^eta)))/d(eta) = e^eta
+        # First & second derivatives of negative log-likelihood w.r.t. eta
         d_eta = np.where(y > 0.5, -(ex * s) / p, ex)
+        d2_raw = np.where(y > 0.5, (ex * s * (ex - p)) / (p * p), ex)
+        d2_eta = np.maximum(d2_raw, 1e-8)
         g_a = float(np.sum(w * d_eta)) + l2_reg * alpha
         g_b = float(np.sum(w * d_eta * x)) + l2_reg * (beta - 1.0)
-        return nll + reg, g_a, g_b
+        h_aa = float(np.sum(w * d2_eta)) + l2_reg
+        h_ab = float(np.sum(w * d2_eta * x))
+        h_bb = float(np.sum(w * d2_eta * x * x)) + l2_reg
+        return nll + reg, g_a, g_b, h_aa, h_ab, h_bb
 
     alpha = 0.0
     beta = 1.0
     converged = False
     for _ in range(max_iter):
-        cur_loss, g_a, g_b = _loss_and_grad(alpha, beta)
+        cur_loss, g_a, g_b, h_aa, h_ab, h_bb = _loss_grad_hess(alpha, beta)
         if method == "baseline_hazard":
             g_b = 0.0
-        grad_norm = math.hypot(g_a, g_b)
+            grad_norm = abs(g_a)
+            da = -g_a / max(h_aa, 1e-6)
+            db = 0.0
+        else:
+            grad_norm = math.hypot(g_a, g_b)
+            # Damped 2x2 Newton-Raphson step with positive-definite ridge fallback
+            damp = 1e-6
+            det = (h_aa + damp) * (h_bb + damp) - h_ab * h_ab
+            if det <= 1e-12:
+                da, db = -g_a, -g_b
+            else:
+                da = -((h_bb + damp) * g_a - h_ab * g_b) / det
+                db = -(-h_ab * g_a + (h_aa + damp) * g_b) / det
         if grad_norm < 1e-7:
             converged = True
             break
+        # Clip overly aggressive Newton steps while preserving direction
+        step_norm = math.hypot(da, db)
+        if step_norm > 4.0:
+            da *= 4.0 / step_norm
+            db *= 4.0 / step_norm
         step = 1.0
         accepted = False
-        while step >= 1e-5:
-            cand_a = max(-8.0, min(8.0, alpha - step * g_a))
-            cand_b = 1.0 if method == "baseline_hazard" else max(0.05, min(6.0, beta - step * g_b))
-            cand_loss, _, _ = _loss_and_grad(cand_a, cand_b)
+        while step >= 1e-6:
+            cand_a = max(-8.0, min(8.0, alpha + step * da))
+            cand_b = 1.0 if method == "baseline_hazard" else max(0.05, min(6.0, beta + step * db))
+            cand_loss, _, _, _, _, _ = _loss_grad_hess(cand_a, cand_b)
             if cand_loss <= cur_loss + 1e-12:
                 if abs(cand_a - alpha) < 1e-8 and abs(cand_b - beta) < 1e-8:
                     alpha, beta = cand_a, cand_b
@@ -1460,10 +1493,7 @@ def evaluate_site_survival(
     surv_map: dict[float, NDArray[np.float64]] = {}
     if survival_probs_by_horizon is not None:
         for raw_tau, raw_p in survival_probs_by_horizon.items():
-            tau = float(raw_tau)
-            arr = np.asarray(raw_p, dtype=np.float64)
-            if arr.ndim != 1 or arr.size != n:
-                raise InputError(f"Survival probabilities at {tau} must have length {n}.")
+            tau, arr = _validate_horizon_and_survival_probs(raw_tau, raw_p, n)
             surv_map[tau] = arr
 
     s_norm = [str(s) for s in site_ids]

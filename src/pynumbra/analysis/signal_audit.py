@@ -517,6 +517,15 @@ def audit_feature_signals(
     if len(unique_sites) < 2:
         raise InputError("audit_feature_signals requires at least 2 distinct sites.")
 
+    raw_nb: Any = n_bootstrap
+    if isinstance(raw_nb, bool | np.bool_) or not isinstance(raw_nb, int | np.integer):
+        raise InputError(f"n_bootstrap must be an integer >= 0, got {n_bootstrap!r}.")
+    n_boot = int(raw_nb.item() if isinstance(raw_nb, np.generic) else raw_nb)
+    if n_boot < 0:
+        raise InputError(f"n_bootstrap must be an integer >= 0, got {n_bootstrap!r}.")
+    ci_lvl = _validate_finite_real("ci_level", ci_level)
+    if not (0.0 < ci_lvl < 1.0):
+        raise InputError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
     if perturbation_stability is not None:
         for fname in table.feature_names:
             if fname in perturbation_stability:
@@ -586,32 +595,45 @@ def audit_feature_signals(
         d_ci_lo: float | None = None
         d_ci_hi: float | None = None
         p_val: float | None = None
-        if n_bootstrap > 0:
+        if n_boot > 0:
             delta_auc = bio_auc - 0.5
             rng = np.random.default_rng(seed + j * 131)
-            boot_deltas = np.empty(n_bootstrap, dtype=np.float64)
+            boot_deltas = np.empty(n_boot, dtype=np.float64)
             valid_b = 0
-            # Paired bootstrap within site strata comparing bio_auc against null 0.5
+            # Patient-clustered bootstrap within each site stratum (folded bio_auc >= 0.5)
             col_dir = col if w_auc >= 0.5 else -col
-            for _ in range(n_bootstrap):
+            pat_arr = np.asarray(table.patient_ids)
+            site_clusters: dict[str, list[NDArray[np.int64]]] = {}
+            for site in unique_sites:
+                s_idx = np.flatnonzero((sites == site) & np.isfinite(col_dir))
+                if s_idx.size < min_site:
+                    continue
+                by_pat: dict[str, list[int]] = {}
+                for row_i in s_idx:
+                    by_pat.setdefault(str(pat_arr[int(row_i)]), []).append(int(row_i))
+                site_clusters[site] = [
+                    np.array(by_pat[pid], dtype=np.int64) for pid in sorted(by_pat)
+                ]
+            for _ in range(n_boot):
                 b_aucs: list[float] = []
                 b_w: list[int] = []
-                for site in unique_sites:
-                    s_idx = np.flatnonzero((sites == site) & np.isfinite(col_dir))
-                    if s_idx.size < min_site:
+                for _site, clusters in site_clusters.items():
+                    n_cl = len(clusters)
+                    if n_cl == 0:
                         continue
-                    pick = rng.choice(s_idx, size=s_idx.size, replace=True)
+                    picked_cl = rng.integers(0, n_cl, size=n_cl)
+                    pick = np.concatenate([clusters[int(ci)] for ci in picked_cl])
                     yp = y[pick]
                     if np.unique(yp).size < 2:
                         continue
                     b_aucs.append(tie_aware_auroc(yp, col_dir[pick]))
-                    b_w.append(int(s_idx.size))
+                    b_w.append(int(pick.size))
                 if b_aucs:
                     boot_deltas[valid_b] = float(np.average(b_aucs, weights=b_w)) - 0.5
                     valid_b += 1
-            if valid_b >= max(2, n_bootstrap // 4):
+            if valid_b >= max(2, n_boot // 4):
                 bd = boot_deltas[:valid_b]
-                alpha = 1.0 - ci_level
+                alpha = 1.0 - ci_lvl
                 d_ci_lo = float(np.percentile(bd, 100.0 * (alpha / 2.0)))
                 d_ci_hi = float(np.percentile(bd, 100.0 * (1.0 - alpha / 2.0)))
                 # Two-sided bootstrap p-value with +1 continuity correction

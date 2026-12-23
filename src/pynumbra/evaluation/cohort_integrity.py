@@ -244,11 +244,19 @@ class CohortIntegrityReport:
         return "\n".join(lines)
 
 
+def _is_missing_label(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, (float, np.floating)):
+        return bool(math.isnan(float(val.item() if isinstance(val, np.generic) else val)))
+    return False
+
+
 def _compute_max_pairwise_smd(
     values: np.ndarray,
     sites: list[str],
     unique_sites: list[str],
-) -> float | None:
+) -> tuple[float | None, bool]:
     means_vars: list[tuple[float, float]] = []
     for site in unique_sites:
         mask = np.array([s == site for s in sites], dtype=np.bool_)
@@ -258,20 +266,27 @@ def _compute_max_pairwise_smd(
             continue
         means_vars.append((float(np.mean(fin)), float(np.var(fin, ddof=1))))
     if len(means_vars) < 2:
-        return None
+        return None, False
     max_smd = 0.0
+    has_inf = False
     for i in range(len(means_vars)):
         mu_i, var_i = means_vars[i]
         for j in range(i + 1, len(means_vars)):
             mu_j, var_j = means_vars[j]
             pooled_sd = math.sqrt(0.5 * (var_i + var_j))
             if pooled_sd <= 1e-12:
-                smd = 0.0 if math.isclose(mu_i, mu_j, abs_tol=1e-12) else math.inf
+                if math.isclose(mu_i, mu_j, abs_tol=1e-12):
+                    smd = 0.0
+                else:
+                    has_inf = True
+                    smd = math.inf
             else:
                 smd = abs(mu_i - mu_j) / pooled_sd
             if smd > max_smd:
                 max_smd = smd
-    return float(max_smd) if math.isfinite(max_smd) else None
+    if has_inf:
+        return None, True
+    return float(max_smd), False
 
 
 def audit_cohort_integrity(
@@ -282,7 +297,7 @@ def audit_cohort_integrity(
     timepoints: Sequence[str | None] | None = None,
     features: FeatureTable | Mapping[str, Sequence[float | None]] | None = None,
     labels: Sequence[int | float | None] | None = None,
-    label_sources: Mapping[str, Sequence[int | str | None]] | None = None,
+    label_sources: Mapping[str, Sequence[int | float | str | None]] | None = None,
     collapse_min_records: int = 5,
     missingness_spike_delta: float = 0.20,
     prevalence_gap_threshold: float = 0.15,
@@ -435,7 +450,13 @@ def audit_cohort_integrity(
     for pid, idxs in sorted(pid_indices.items()):
         is_placeholder = pid.lower() in _PLACEHOLDER_TOKENS
         distinct_tps = (
-            len({str(timepoints[i]).strip() for i in idxs if timepoints[i] is not None})
+            len(
+                {
+                    str(timepoints[i]).strip()
+                    for i in idxs
+                    if timepoints[i] is not None and str(timepoints[i]).strip()
+                }
+            )
             if timepoints is not None
             else 0
         )
@@ -535,7 +556,7 @@ def audit_cohort_integrity(
                 n_disc = 0
                 conf: Counter[str] = Counter()
                 for va, vb in zip(la, lb, strict=True):
-                    if va is None or vb is None:
+                    if _is_missing_label(va) or _is_missing_label(vb):
                         continue
                     sa_val = str(va).strip()
                     sb_val = str(vb).strip()
@@ -603,9 +624,11 @@ def audit_cohort_integrity(
         shifted_covs: list[str] = []
         if feat_mat is not None and feat_names and len(unique_sites) >= 2:
             for col_idx, fname in enumerate(feat_names):
-                smd = _compute_max_pairwise_smd(feat_mat[:, col_idx], s_norm, unique_sites)
+                smd, has_inf_smd = _compute_max_pairwise_smd(
+                    feat_mat[:, col_idx], s_norm, unique_sites
+                )
                 max_smds[fname] = smd
-                if smd is not None and smd >= smd_threshold:
+                if has_inf_smd or (smd is not None and smd >= smd_threshold):
                     shifted_covs.append(fname)
             if shifted_covs:
                 findings.append(
@@ -627,7 +650,26 @@ def audit_cohort_integrity(
             shifted_covariates=tuple(shifted_covs),
         )
 
-    # Deterministic input digest without storing raw identifiers
+    # Deterministic identifier-free input digest covering all integrity inputs
+    canonical_features: list[list[float | str | None]] = []
+    if feat_mat is not None:
+        for row in feat_mat:
+            row_vals: list[float | str | None] = []
+            for raw_v in row.tolist():
+                fv = float(raw_v)
+                if math.isnan(fv):
+                    row_vals.append(None)
+                elif math.isinf(fv):
+                    row_vals.append("inf" if fv > 0.0 else "-inf")
+                else:
+                    row_vals.append(fv)
+            canonical_features.append(row_vals)
+    canonical_label_sources: dict[str, list[str | None]] = {}
+    if label_sources is not None:
+        for sname in sorted(label_sources):
+            canonical_label_sources[sname] = [
+                None if _is_missing_label(v) else str(v).strip() for v in label_sources[sname]
+            ]
     hasher = hashlib.sha256()
     hasher.update(
         json.dumps(
@@ -636,8 +678,23 @@ def audit_cohort_integrity(
                 "n_unique_patients": len(pid_indices),
                 "sites": s_norm,
                 "patient_hashes": [_anon_digest(p) for p in p_norm],
+                "record_hashes": (
+                    [_anon_digest(str(r).strip()) for r in record_ids]
+                    if record_ids is not None
+                    else []
+                ),
+                "timepoints": (
+                    ["" if tp is None else str(tp).strip() for tp in timepoints]
+                    if timepoints is not None
+                    else []
+                ),
                 "feature_names": list(feat_names),
-                "labels": [None if v is None else float(v) for v in (labels or ())],
+                "feature_values": canonical_features,
+                "labels": [
+                    None if (v is None or math.isnan(float(v))) else float(v)
+                    for v in (labels or ())
+                ],
+                "label_sources": canonical_label_sources,
             },
             sort_keys=True,
         ).encode("utf-8")

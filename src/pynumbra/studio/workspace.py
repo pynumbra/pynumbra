@@ -3368,8 +3368,17 @@ class StudioWorkspace:
             },
         }
 
-    def audit_report_payload(self) -> dict[str, Any]:
-        """Compile a deterministic, identifier-free TRIPOD+AI/CLAIM/FUTURE-AI AuditReport."""
+    def audit_report_payload(
+        self,
+        *,
+        reliability: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Compile a deterministic, identifier-free TRIPOD+AI/CLAIM/FUTURE-AI AuditReport.
+
+        Never spoofs real-session (``is_synthetic_demo=False``) checklist items or metrics
+        with hardcoded synthetic demo fixtures. Real sessions report only checks backed by
+        actual session data and leave unrun audits explicitly ``"unverified"``.
+        """
         from pynumbra.artifacts.audit_report import AuditMetricRow, build_audit_report
 
         with self._lock:
@@ -3378,10 +3387,14 @@ class StudioWorkspace:
             cohort = session.cohort_payload()
             analytics = session.analytics_payload()
             is_demo = bool(session.is_synthetic_demo)
+            has_ref_masks = any(b.reference_mask is not None for b in session.cases.values())
             title = f"PyNumbra Studio Audit Report ({self._preset_key})"
 
-        rel = self.reliability_audit_payload()
-        run_digests = [str(m.get("run_id") or m.get("manifest_sha256") or "") for m in manifests]
+        run_digests = [
+            str(m["cache_key"])
+            for m in manifests
+            if isinstance(m.get("cache_key"), str) and len(str(m["cache_key"])) == 64
+        ]
         metrics: list[AuditMetricRow] = []
         raw_overall: Any = cohort.get("overall", {}) if cohort is not None else {}
         if isinstance(raw_overall, dict):
@@ -3399,74 +3412,115 @@ class StudioWorkspace:
                             n_samples=cast(int | None, sm.get("n_cases")),
                         )
                     )
-        cal_raw = rel["calibration_tripod"]["raw"]
-        cal_post = rel["calibration_tripod"]["recalibrated"]
-        metrics.append(
-            AuditMetricRow(
-                scope="synthetic_tripod",
-                metric_name="raw_oe_ratio",
-                value=cal_raw.get("oe_ratio"),
-                n_samples=cal_raw.get("n_samples"),
-                notes="Standalone demo fixture",
-            )
-        )
-        metrics.append(
-            AuditMetricRow(
-                scope="synthetic_tripod",
-                metric_name="recalibrated_oe_ratio",
-                value=cal_post.get("oe_ratio"),
-                n_samples=cal_post.get("n_samples"),
-                notes="Out-of-sample Platt",
-            )
-        )
-        surv_p = rel["survival_parity"]
-        metrics.append(
-            AuditMetricRow(
-                scope="synthetic_survival",
-                metric_name="ibs_raw",
-                value=surv_p["ibs_raw"].get("ibs"),
-                n_samples=surv_p["site_survival"].get("n_samples"),
-                notes="Horizons 12, 24",
-            )
-        )
 
-        # Gather findings across signal & cohort integrity audits
         findings: list[Finding] = []
-        for src in (rel["signal_audit"], rel["cohort_integrity"]):
-            for raw_f in src.get("findings", []):
+        raw_cohort_findings: Any = cohort.get("findings", []) if cohort is not None else []
+        if isinstance(raw_cohort_findings, list):
+            for raw_f in cast(list[Any], raw_cohort_findings):
                 if isinstance(raw_f, dict):
-                    f_dict = cast(dict[str, Any], raw_f)
-                    if f_dict.get("code") and f_dict.get("message"):
+                    fd = cast(dict[str, Any], raw_f)
+                    if fd.get("code") and fd.get("message"):
                         sev: Literal["info", "warning"] = (
-                            "warning"
-                            if str(f_dict.get("severity", "info")) == "warning"
-                            else "info"
+                            "warning" if str(fd.get("severity", "info")) == "warning" else "info"
                         )
                         findings.append(
                             Finding(
-                                code=str(f_dict["code"]),
+                                code=str(fd["code"]),
                                 severity=sev,
-                                message=str(f_dict["message"]),
+                                message=str(fd["message"]),
                             )
                         )
 
-        report = build_audit_report(
-            report_title=title,
-            run_manifest_digests=[d for d in run_digests if d],
-            split_digest_sha256=None,
-            data_integrity_digest_sha256=rel["cohort_integrity"].get("input_digest_sha256"),
-            metrics=metrics,
-            findings=findings,
-            has_calibration=True,
-            has_recalibration=True,
-            has_site_stratified=bool(surv_p["site_survival"].get("by_site")),
-            has_signal_audit=True,
-            has_attribution_sanity=True,
-            has_perturbation_qa=rel["perturbation_qa"] is not None,
-            has_decision_curve=analytics.get("decision_curve") is not None,
-            is_synthetic_demo=is_demo,
-            metadata={"preset_key": self._preset_key},
-        )
+        has_cal = analytics.get("calibration") is not None
+        has_dca = analytics.get("decision_curve") is not None
+        has_ext = analytics.get("external_validation") is not None
+
+        if is_demo:
+            rel = dict(reliability) if reliability is not None else self.reliability_audit_payload()
+            cal_raw = rel["calibration_tripod"]["raw"]
+            cal_post = rel["calibration_tripod"]["recalibrated"]
+            metrics.append(
+                AuditMetricRow(
+                    scope="synthetic_tripod",
+                    metric_name="raw_oe_ratio",
+                    value=cal_raw.get("oe_ratio"),
+                    n_samples=cal_raw.get("n_samples"),
+                    notes="Standalone synthetic demo fixture",
+                )
+            )
+            metrics.append(
+                AuditMetricRow(
+                    scope="synthetic_tripod",
+                    metric_name="recalibrated_oe_ratio",
+                    value=cal_post.get("oe_ratio"),
+                    n_samples=cal_post.get("n_samples"),
+                    notes="Standalone synthetic demo fixture (Platt)",
+                )
+            )
+            surv_p = rel["survival_parity"]
+            metrics.append(
+                AuditMetricRow(
+                    scope="synthetic_survival",
+                    metric_name="ibs_raw",
+                    value=surv_p["ibs_raw"].get("ibs"),
+                    n_samples=surv_p["site_survival"].get("n_samples"),
+                    notes="Standalone synthetic demo fixture (horizons 12, 24)",
+                )
+            )
+            for src in (rel["signal_audit"], rel["cohort_integrity"]):
+                for raw_f in src.get("findings", []):
+                    if isinstance(raw_f, dict):
+                        f_dict = cast(dict[str, Any], raw_f)
+                        if f_dict.get("code") and f_dict.get("message"):
+                            sev2: Literal["info", "warning"] = (
+                                "warning"
+                                if str(f_dict.get("severity", "info")) == "warning"
+                                else "info"
+                            )
+                            findings.append(
+                                Finding(
+                                    code=str(f_dict["code"]),
+                                    severity=sev2,
+                                    message=str(f_dict["message"]),
+                                )
+                            )
+            report = build_audit_report(
+                report_title=title,
+                run_manifest_digests=run_digests,
+                split_digest_sha256=None,
+                data_integrity_digest_sha256=rel["cohort_integrity"].get("input_digest_sha256"),
+                metrics=metrics,
+                findings=findings,
+                has_calibration=True,
+                has_recalibration=True,
+                has_site_stratified=bool(surv_p["site_survival"].get("by_site")),
+                has_signal_audit=True,
+                has_attribution_sanity=True,
+                has_perturbation_qa=rel["perturbation_qa"] is not None,
+                has_decision_curve=has_dca,
+                is_synthetic_demo=True,
+                metadata={"preset_key": self._preset_key},
+            )
+        else:
+            # Real session: strictly report active-session evidence; never spoof demo audits.
+            report = build_audit_report(
+                report_title=title,
+                run_manifest_digests=run_digests,
+                split_digest_sha256=None,
+                data_integrity_digest_sha256=None,
+                metrics=metrics,
+                findings=findings,
+                has_calibration=has_cal,
+                has_recalibration=False,
+                has_site_stratified=has_ext,
+                has_signal_audit=False,
+                has_attribution_sanity=False,
+                has_perturbation_qa=False,
+                has_decision_curve=has_dca,
+                is_synthetic_demo=False,
+                metadata={"preset_key": self._preset_key, "has_reference_masks": has_ref_masks},
+            )
+
         return {
             "report": report.to_dict(),
             "markdown": report.to_markdown(),
