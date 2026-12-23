@@ -12,7 +12,18 @@ from numpy.typing import NDArray
 
 from pynumbra.errors import InputError
 
-__all__ = ["find_exact_duplicate_columns", "tie_aware_auroc"]
+__all__ = [
+    "binary_predictive_entropy",
+    "clip_probabilities",
+    "compute_binned_calibration",
+    "find_exact_duplicate_columns",
+    "fit_calibration_intercept",
+    "fit_logistic_recalibration_2d",
+    "fit_temperature_scaling",
+    "logit",
+    "sigmoid",
+    "tie_aware_auroc",
+]
 
 
 def tie_aware_auroc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:
@@ -125,3 +136,337 @@ def find_exact_duplicate_columns(
 
     dup_tuples = tuple(tuple(group) for group in groups.values() if len(group) > 1)
     return duplicate_of, dup_tuples
+
+
+def clip_probabilities(
+    probabilities: NDArray[Any] | Sequence[float],
+    *,
+    eps: float = 1e-6,
+) -> NDArray[np.float64]:
+    """Validate 1D probabilities in ``[0, 1]`` and clip symmetrically to ``[eps, 1 - eps]``.
+
+    Parameters
+    ----------
+    probabilities : array_like
+        Non-empty 1D numeric array of finite probabilities in ``[0.0, 1.0]``
+        (booleans are rejected).
+    eps : float, optional
+        Symmetrical open-interval clipping bound strictly in ``(0.0, 0.5)``.
+        Defaults to ``1e-6``.
+
+    Returns
+    -------
+    numpy.ndarray
+        1D ``float64`` array clipped to ``[eps, 1.0 - eps]``.
+    """
+    raw_eps: Any = eps
+    if isinstance(raw_eps, bool | np.bool_) or not isinstance(
+        raw_eps, int | float | np.integer | np.floating
+    ):
+        raise InputError(f"eps must be a finite scalar in (0.0, 0.5), got {eps!r}.")
+    eps_val = float(raw_eps.item() if isinstance(raw_eps, np.generic) else raw_eps)
+    if not math.isfinite(eps_val) or not (0.0 < eps_val < 0.5):
+        raise InputError(f"eps must be a finite scalar in (0.0, 0.5), got {eps!r}.")
+
+    raw = np.asarray(probabilities)
+    if np.issubdtype(raw.dtype, np.bool_):
+        raise InputError("probabilities must contain numeric values in [0, 1], not booleans.")
+    try:
+        arr = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise InputError(f"probabilities must be numeric: {exc}") from exc
+
+    if arr.ndim != 1 or arr.size == 0:
+        raise InputError("probabilities must be a non-empty 1D array.")
+    if not np.all(np.isfinite(arr)) or bool(np.any(arr < 0.0)) or bool(np.any(arr > 1.0)):
+        raise InputError("probabilities must be finite values in [0, 1].")
+    return np.asarray(np.clip(arr, eps_val, 1.0 - eps_val), dtype=np.float64)
+
+
+def sigmoid(z: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Compute numerically stable elementwise logistic sigmoid."""
+    z_clipped = np.clip(z, -500.0, 500.0)
+    return np.asarray(1.0 / (1.0 + np.exp(-z_clipped)), dtype=np.float64)
+
+
+def logit(p: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Compute elementwise log-odds ``log(p / (1 - p))`` for ``p`` in ``(0, 1)``."""
+    return np.asarray(np.log(p / (1.0 - p)), dtype=np.float64)
+
+
+def binary_predictive_entropy(
+    probabilities: NDArray[Any] | Sequence[float],
+    *,
+    eps: float = 1e-12,
+) -> NDArray[np.float64]:
+    """Compute binary Shannon predictive entropy in nats for ``p`` in ``[0, 1]``.
+
+    Parameters
+    ----------
+    probabilities : array_like
+        Non-empty 1D array of finite probabilities in ``[0.0, 1.0]``.
+    eps : float, optional
+        Numerical stability clipping bound strictly in ``(0.0, 0.5)``. Defaults to ``1e-12``.
+
+    Returns
+    -------
+    numpy.ndarray
+        1D ``float64`` entropy array in nats (bounded in ``[0, ln(2)]``).
+    """
+    p = clip_probabilities(probabilities, eps=eps)
+    return np.asarray(-(p * np.log(p) + (1.0 - p) * np.log(1.0 - p)), dtype=np.float64)
+
+
+def fit_calibration_intercept(
+    y_true: NDArray[np.int64],
+    logits: NDArray[np.float64],
+    *,
+    max_iter: int = 50,
+    tol: float = 1e-10,
+) -> float:
+    """Fit calibration-in-the-large (CITL) intercept with fixed slope ``1.0``.
+
+    Solves ``sum(sigmoid(a + logits)) == sum(y_true)`` using damped Newton-Raphson
+    with a bracketed bisection fallback on ``[-30.0, 30.0]``.
+
+    Parameters
+    ----------
+    y_true : numpy.ndarray
+        1D binary target labels in ``{0, 1}``.
+    logits : numpy.ndarray
+        1D finite model log-odds aligned with ``y_true``.
+    max_iter : int, optional
+        Maximum Newton iterations before bisection fallback. Defaults to ``50``.
+    tol : float, optional
+        Gradient/step convergence tolerance. Defaults to ``1e-10``.
+
+    Returns
+    -------
+    float
+        Estimated intercept ``a``, or ``NaN`` when only one class is present.
+    """
+    y = np.asarray(y_true, dtype=np.float64)
+    eta = np.asarray(logits, dtype=np.float64)
+    target = float(np.sum(y))
+    if target <= 0.0 or target >= float(y.size):
+        return float("nan")
+
+    intercept = 0.0
+    for _ in range(max_iter):
+        p = sigmoid(intercept + eta)
+        grad = float(np.sum(p) - target)
+        if abs(grad) < tol:
+            return float(intercept)
+        hess = float(np.sum(p * (1.0 - p)))
+        if hess <= 1e-12:
+            break
+        step = float(np.clip(grad / hess, -5.0, 5.0))
+        intercept -= step
+        if abs(step) < tol:
+            return float(intercept)
+
+    lo = -30.0
+    hi = 30.0
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        if float(np.sum(sigmoid(mid + eta))) < target:
+            lo = mid
+        else:
+            hi = mid
+    return float(0.5 * (lo + hi))
+
+
+def fit_logistic_recalibration_2d(
+    y_true: NDArray[np.int64],
+    logits: NDArray[np.float64],
+    *,
+    l2_penalty: float = 1e-8,
+    max_iter: int = 100,
+    tol: float = 1e-9,
+) -> tuple[float, float, bool]:
+    """Fit ``P(y = 1) = sigmoid(a + b * logits)`` via damped Newton-Raphson.
+
+    Applies a minimal ``l2_penalty`` on the slope coefficient solely to protect
+    against a numerically singular Hessian under quasi-complete separation.
+
+    Parameters
+    ----------
+    y_true : numpy.ndarray
+        1D binary target labels in ``{0, 1}``.
+    logits : numpy.ndarray
+        1D finite model log-odds aligned with ``y_true``.
+    l2_penalty : float, optional
+        Tiny L2 penalty on slope ``b``. Defaults to ``1e-8``.
+    max_iter : int, optional
+        Maximum Newton iterations. Defaults to ``100``.
+    tol : float, optional
+        Infinity-norm gradient/step convergence tolerance. Defaults to ``1e-9``.
+
+    Returns
+    -------
+    tuple[float, float, bool]
+        Tuple ``(intercept, slope, converged)``, or ``(nan, nan, False)`` when only
+        one class is present or ``logits`` is constant.
+    """
+    y = np.asarray(y_true, dtype=np.float64)
+    eta = np.asarray(logits, dtype=np.float64)
+    if np.unique(y).size < 2 or float(np.std(eta)) <= 1e-12:
+        return float("nan"), float("nan"), False
+
+    design = np.column_stack([np.ones(eta.size, dtype=np.float64), eta])
+    theta = np.array([0.0, 1.0], dtype=np.float64)
+    reg = np.diag([0.0, l2_penalty])
+
+    def _nll(params: NDArray[np.float64]) -> float:
+        z = design @ params
+        loss = np.sum(np.logaddexp(0.0, z) - y * z)
+        return float(loss + 0.5 * l2_penalty * params[1] * params[1])
+
+    converged = False
+    for _ in range(max_iter):
+        z = design @ theta
+        p = sigmoid(z)
+        weights = np.clip(p * (1.0 - p), 1e-12, None)
+        grad = design.T @ (p - y) + reg @ theta
+        if float(np.max(np.abs(grad))) < tol:
+            converged = True
+            break
+        hess = (design.T * weights) @ design + reg + np.eye(2, dtype=np.float64) * 1e-12
+        try:
+            delta = np.linalg.solve(hess, grad)
+        except np.linalg.LinAlgError:
+            break
+
+        cur_loss = _nll(theta)
+        step_scale = 1.0
+        while step_scale >= 1e-6:
+            cand = theta - step_scale * delta
+            if _nll(cand) <= cur_loss + 1e-12:
+                theta = cand
+                break
+            step_scale *= 0.5
+        else:
+            break
+        if float(np.max(np.abs(step_scale * delta))) < tol:
+            converged = True
+            break
+
+    return float(theta[0]), float(theta[1]), converged
+
+
+def fit_temperature_scaling(
+    y_true: NDArray[np.int64],
+    logits: NDArray[np.float64],
+    *,
+    max_iter: int = 80,
+    tol: float = 1e-9,
+) -> float:
+    """Fit positive temperature ``T > 0`` minimizing NLL of ``sigmoid(logits / T)``.
+
+    Parameters
+    ----------
+    y_true : numpy.ndarray
+        1D binary target labels in ``{0, 1}``.
+    logits : numpy.ndarray
+        1D finite model log-odds aligned with ``y_true``.
+    max_iter : int, optional
+        Maximum damped 1D Newton iterations on ``u = log(1 / T)``. Defaults to ``80``.
+    tol : float, optional
+        Gradient/step convergence tolerance. Defaults to ``1e-9``.
+
+    Returns
+    -------
+    float
+        Strictly positive temperature ``T``, defaulting to ``1.0`` for single-class
+        or constant-logit inputs.
+    """
+    y = np.asarray(y_true, dtype=np.float64)
+    eta = np.asarray(logits, dtype=np.float64)
+    if np.unique(y).size < 2 or float(np.std(eta)) <= 1e-12:
+        return 1.0
+
+    log_inv_t = 0.0
+
+    def _nll_u(u_val: float) -> float:
+        scale = math.exp(float(np.clip(u_val, -6.0, 6.0)))
+        z = scale * eta
+        return float(np.sum(np.logaddexp(0.0, z) - y * z))
+
+    for _ in range(max_iter):
+        inv_t = math.exp(float(np.clip(log_inv_t, -6.0, 6.0)))
+        z = inv_t * eta
+        p = sigmoid(z)
+        g_s = float(np.sum((p - y) * eta))
+        h_s = float(np.sum(p * (1.0 - p) * eta * eta))
+        g_u = inv_t * g_s
+        h_u = inv_t * g_s + (inv_t * inv_t) * h_s
+        if abs(g_u) < tol:
+            break
+        step = math.copysign(0.25, g_u) if h_u <= 1e-9 else float(np.clip(g_u / h_u, -2.0, 2.0))
+        cur_loss = _nll_u(log_inv_t)
+        alpha = 1.0
+        while alpha >= 1e-5:
+            cand = float(np.clip(log_inv_t - alpha * step, -6.0, 6.0))
+            if _nll_u(cand) <= cur_loss + 1e-12:
+                log_inv_t = cand
+                break
+            alpha *= 0.5
+        if abs(alpha * step) < tol:
+            break
+
+    inv_t_opt = math.exp(float(np.clip(log_inv_t, -6.0, 6.0)))
+    return float(1.0 / inv_t_opt)
+
+
+def compute_binned_calibration(
+    probs: NDArray[np.float64],
+    labels: NDArray[np.float64],
+    *,
+    n_bins: int = 10,
+) -> tuple[float, float, tuple[int, ...], tuple[float | None, ...], tuple[float | None, ...]]:
+    """Compute equal-width binned ECE, MCE, and per-bin counts/confidences/accuracies.
+
+    Uses closed left bound on the first bin (``[0, edge_1]``) and half-open bounds
+    ``(edge_k, edge_{k+1}]`` on subsequent bins.
+
+    Parameters
+    ----------
+    probs : numpy.ndarray
+        1D array of finite probabilities in ``[0.0, 1.0]``.
+    labels : numpy.ndarray
+        1D array of binary ``{0.0, 1.0}`` labels aligned with ``probs``.
+    n_bins : int, optional
+        Positive number of equal-width probability bins. Defaults to ``10``.
+
+    Returns
+    -------
+    tuple
+        ``(ece, mce, bin_counts, bin_confidences, bin_accuracies)``.
+    """
+    n_samples = int(probs.size)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    bin_counts: list[int] = []
+    bin_confs: list[float | None] = []
+    bin_accs: list[float | None] = []
+    ece = 0.0
+    mce = 0.0
+
+    for idx in range(n_bins):
+        lo = float(edges[idx])
+        hi = float(edges[idx + 1])
+        in_bin = (probs >= lo) & (probs <= hi) if idx == 0 else (probs > lo) & (probs <= hi)
+        cnt = int(np.count_nonzero(in_bin))
+        bin_counts.append(cnt)
+        if cnt == 0:
+            bin_confs.append(None)
+            bin_accs.append(None)
+            continue
+        conf = float(np.mean(probs[in_bin]))
+        acc = float(np.mean(labels[in_bin]))
+        gap = abs(acc - conf)
+        ece += (cnt / float(n_samples)) * gap
+        mce = max(mce, gap)
+        bin_confs.append(conf)
+        bin_accs.append(acc)
+
+    return ece, mce, tuple(bin_counts), tuple(bin_confs), tuple(bin_accs)

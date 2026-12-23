@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -103,6 +104,23 @@ def _normalize_json_value(value: Any) -> JSONValue:
     raise ContractViolationError(
         f"ModelSpec.metadata value of type {type(value).__name__} is not JSON-serializable."
     )
+
+
+def _to_json_safe(value: Any) -> Any:
+    """Recursively unwrap read-only mappings, NumPy scalars, and non-finite floats."""
+    if value is None or isinstance(value, str | bool | int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, np.generic):
+        return _to_json_safe(value.item())
+    if isinstance(value, Mapping):
+        mapping = cast(Mapping[Any, Any], value)
+        return {str(k): _to_json_safe(v) for k, v in mapping.items()}
+    if isinstance(value, list | tuple):
+        seq = cast(Sequence[Any], value)
+        return [_to_json_safe(v) for v in seq]
+    return value
 
 
 @dataclass(frozen=True)
@@ -208,7 +226,7 @@ class ModelSpec:
             "class_names": list(self.class_names),
             "capabilities": sorted(c.value for c in self.capabilities),
             "checkpoint_sha256": self.checkpoint_sha256,
-            "metadata": dict(self.metadata),
+            "metadata": _to_json_safe(self.metadata),
         }
 
 
@@ -357,6 +375,10 @@ class PredictionBundle:
             "warnings": [w.to_dict() for w in self.warnings],
             "lineage": [step.to_dict() for step in self.lineage],
         }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Alias for :meth:`to_summary_dict` returning a JSON-safe metadata dictionary."""
+        return self.to_summary_dict()
 
 
 @dataclass(frozen=True, eq=False)
@@ -601,6 +623,10 @@ class GradientResult:
             "gradient_sha256": sha256_array(self.input_gradient),
             "warnings": [w.to_dict() for w in self.warnings],
         }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Alias for :meth:`to_summary_dict` returning a JSON-safe metadata dictionary."""
+        return self.to_summary_dict()
 
 
 class ModelAdapter(Protocol):

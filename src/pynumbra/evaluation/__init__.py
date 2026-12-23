@@ -28,8 +28,11 @@ from pynumbra.evaluation.dose import (
 )
 from pynumbra.evaluation.external import (
     ExternalValidationReport,
+    SiteClassificationSummary,
+    SiteGeneralizationReport,
     SiteMetricComparison,
     evaluate_external_validation,
+    evaluate_site_classification,
 )
 from pynumbra.evaluation.extraction import (
     ExtractionAuditResult,
@@ -79,6 +82,8 @@ __all__ = [
     "ROIChangeSummary",
     "ROIGridDoseError",
     "SegmentationMetrics",
+    "SiteClassificationSummary",
+    "SiteGeneralizationReport",
     "SiteMetricComparison",
     "SurvivalMetrics",
     "aggregate_cohort_metrics",
@@ -96,6 +101,7 @@ __all__ = [
     "evaluate_external_validation",
     "evaluate_longitudinal_change",
     "evaluate_segmentation",
+    "evaluate_site_classification",
     "evaluate_structured_extraction",
     "evaluate_survival",
 ]

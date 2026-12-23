@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,6 +20,30 @@ from pynumbra.errors import ContractViolationError
 from pynumbra.models.contracts import ModelAdapter, ModelCapability, TargetSpec
 
 __all__ = ["AnalysisPlugin", "AnalysisRequest", "AnalysisResult"]
+
+
+def _to_json_safe(value: Any) -> Any:
+    """Recursively unwrap read-only mappings, arrays (metadata-only), and NumPy scalars."""
+    if value is None or isinstance(value, str | bool | int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, np.generic):
+        return _to_json_safe(value.item())
+    if isinstance(value, np.ndarray):
+        arr = cast(NDArray[Any], value)
+        return {
+            "shape": list(arr.shape),
+            "dtype": str(arr.dtype),
+            "sha256": sha256_array(arr),
+        }
+    if isinstance(value, Mapping):
+        mapping = cast(Mapping[Any, Any], value)
+        return {str(k): _to_json_safe(v) for k, v in mapping.items()}
+    if isinstance(value, list | tuple):
+        seq = cast(Sequence[Any], value)
+        return [_to_json_safe(v) for v in seq]
+    return value
 
 
 def _empty_json_dict() -> dict[str, JSONValue]:
@@ -73,7 +98,7 @@ class AnalysisRequest:
         return {
             "method": self.method,
             "target": self.target.to_dict(),
-            "parameters": dict(self.parameters),
+            "parameters": _to_json_safe(self.parameters),
             "seed": self.seed,
             "case_ref": self.case_ref.to_dict() if self.case_ref is not None else None,
             "baseline_description": self.baseline_description,
@@ -114,11 +139,11 @@ class AnalysisResult:
         """Serialize numeric results, SHA-256 spatial digest, assumptions, and warnings."""
         return {
             "request": self.request.to_dict(),
-            "metrics": dict(self.metrics),
+            "metrics": _to_json_safe(self.metrics),
             "units": self.units,
             "assumptions": list(self.assumptions),
             "warnings": [w.to_dict() for w in self.warnings],
-            "metadata": dict(self.metadata),
+            "metadata": _to_json_safe(self.metadata),
             "spatial_map_shape": (
                 list(self.spatial_map.shape) if self.spatial_map is not None else None
             ),
@@ -126,6 +151,10 @@ class AnalysisResult:
                 sha256_array(self.spatial_map) if self.spatial_map is not None else None
             ),
         }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Alias for :meth:`to_summary_dict` returning a JSON-safe metadata dictionary."""
+        return self.to_summary_dict()
 
 
 class AnalysisPlugin(Protocol):

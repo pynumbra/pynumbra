@@ -59,11 +59,17 @@ from pynumbra.analysis.signal_audit import (
 from pynumbra.analysis.uncertainty import (
     CalibrationResult,
     EnsembleUncertainty,
+    ProbabilityRecalibrator,
+    RecalibrationMethod,
     RiskCoverageResult,
+    SelectiveClassificationPoint,
+    SelectiveClassificationResult,
     calibration_metrics,
     ensemble_uncertainty,
+    fit_probability_recalibrator,
     predictive_entropy,
     risk_coverage_curve,
+    selective_classification_curve,
 )
 
 __all__ = [
@@ -92,8 +98,12 @@ __all__ = [
     "ModalityAblationEntry",
     "ModalityAblationResult",
     "OcclusionInterventionPlugin",
+    "ProbabilityRecalibrator",
+    "RecalibrationMethod",
     "ReferencePCA",
     "RiskCoverageResult",
+    "SelectiveClassificationPoint",
+    "SelectiveClassificationResult",
     "ShortcutTier",
     "SignalAuditResult",
     "adjusted_rand_index",
@@ -107,6 +117,7 @@ __all__ = [
     "ensemble_uncertainty",
     "evaluate_deletion_faithfulness",
     "find_exact_duplicate_features",
+    "fit_probability_recalibrator",
     "fit_reference_pca",
     "integrated_gradients",
     "linear_cka",
@@ -116,4 +127,5 @@ __all__ = [
     "run_channel_ablation",
     "run_modality_ablation",
     "run_occlusion_intervention",
+    "selective_classification_curve",
 ]

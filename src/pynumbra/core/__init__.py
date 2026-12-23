@@ -38,7 +38,15 @@ from pynumbra.core.radiobiology import (
 )
 from pynumbra.core.radiomics import RadiomicsResult, extract_radiomics_features
 from pynumbra.core.resampling import InterpolationMethod, resample_image, warp_image_dvf
-from pynumbra.core.splits import CaseRecord, SplitAssignment, group_split_cases
+from pynumbra.core.splits import (
+    CaseRecord,
+    CrossValidationFold,
+    CrossValidationPlan,
+    SplitAssignment,
+    group_kfold_cases,
+    group_split_cases,
+    leave_site_out_splits,
+)
 from pynumbra.core.tabular import CombatParameters, FeatureTable, MultimodalCase
 from pynumbra.core.text import (
     ClaimValue,
@@ -60,6 +68,8 @@ __all__ = [
     "ConstraintMetric",
     "ConstraintOperator",
     "CoordinateSystem",
+    "CrossValidationFold",
+    "CrossValidationPlan",
     "DVHResult",
     "DoseConstraint",
     "EvidenceSpan",
@@ -91,7 +101,9 @@ __all__ = [
     "evaluate_dose_constraints",
     "evaluate_registration_qc",
     "extract_radiomics_features",
+    "group_kfold_cases",
     "group_split_cases",
+    "leave_site_out_splits",
     "lps_to_ras_points",
     "map_roi_names",
     "resample_image",

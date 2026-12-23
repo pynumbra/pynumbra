@@ -14,9 +14,17 @@ from typing import Any, Literal, cast
 import numpy as np
 
 from pynumbra.core.identity import validate_identifier
-from pynumbra.errors import ContractViolationError
+from pynumbra.errors import ContractViolationError, InputError, MissingMetadataError
 
-__all__ = ["CaseRecord", "SplitAssignment", "group_split_cases"]
+__all__ = [
+    "CaseRecord",
+    "CrossValidationFold",
+    "CrossValidationPlan",
+    "SplitAssignment",
+    "group_kfold_cases",
+    "group_split_cases",
+    "leave_site_out_splits",
+]
 
 SplitName = Literal["train", "val", "test"]
 _SPLIT_NAMES: tuple[SplitName, ...] = ("train", "val", "test")
@@ -72,6 +80,9 @@ class CaseRecord:
         Optional pseudonymous timepoint label.
     lesion_id : str | None, optional
         Optional pseudonymous lesion identifier for multi-lesion cohorts.
+    site_id : str | None, optional
+        Optional pseudonymous site/institution identifier matching the same pattern,
+        required for :func:`leave_site_out_splits`.
     """
 
     case_id: str
@@ -79,6 +90,7 @@ class CaseRecord:
     label: str | int | None = None
     timepoint: str | None = None
     lesion_id: str | None = None
+    site_id: str | None = None
 
     def __post_init__(self) -> None:
         """Validate pseudonymous identifiers and optional label type."""
@@ -88,6 +100,8 @@ class CaseRecord:
             validate_identifier("timepoint", self.timepoint)
         if self.lesion_id is not None:
             validate_identifier("lesion_id", self.lesion_id)
+        if self.site_id is not None:
+            validate_identifier("site_id", self.site_id)
         object.__setattr__(self, "label", _validate_label(self.label))
 
     def to_dict(self) -> dict[str, str | int | None]:
@@ -98,6 +112,7 @@ class CaseRecord:
             "label": self.label,
             "timepoint": self.timepoint,
             "lesion_id": self.lesion_id,
+            "site_id": self.site_id,
         }
 
 
@@ -349,4 +364,338 @@ def group_split_cases(
         test=tuple(split_records["test"]),
         seed=seed,
         stratified=stratify,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CrossValidationFold:
+    """Single deterministic train/test fold with zero patient-level overlap.
+
+    Parameters
+    ----------
+    fold_id : str
+        Non-empty fold identifier (e.g., ``"fold_0"`` or ``"site_A"``).
+    train : tuple[CaseRecord, ...]
+        Training records assigned to this fold (sorted canonically).
+    test : tuple[CaseRecord, ...]
+        Held-out test/validation records assigned to this fold (sorted canonically).
+    held_out_site : str | None, optional
+        Site identifier held out in this fold for leave-site-out cross-validation.
+    """
+
+    fold_id: str
+    train: tuple[CaseRecord, ...]
+    test: tuple[CaseRecord, ...]
+    held_out_site: str | None = None
+
+    def __post_init__(self) -> None:
+        """Normalize fold tuples and enforce zero patient or case overlap."""
+        if type(self.fold_id) is not str or not self.fold_id.strip():
+            raise ContractViolationError("CrossValidationFold.fold_id must be a non-empty string.")
+        if self.held_out_site is not None:
+            validate_identifier("held_out_site", self.held_out_site)
+
+        train_sorted = tuple(sorted(self.train, key=lambda r: (r.patient_id, r.case_id)))
+        test_sorted = tuple(sorted(self.test, key=lambda r: (r.patient_id, r.case_id)))
+        if not train_sorted or not test_sorted:
+            raise ContractViolationError(
+                "CrossValidationFold requires non-empty train and test record tuples."
+            )
+        object.__setattr__(self, "train", train_sorted)
+        object.__setattr__(self, "test", test_sorted)
+
+        seen_cases: set[str] = set()
+        for rec in (*train_sorted, *test_sorted):
+            if rec.case_id in seen_cases:
+                raise ContractViolationError(
+                    f"Duplicate case_id {rec.case_id!r} in CrossValidationFold {self.fold_id!r}."
+                )
+            seen_cases.add(rec.case_id)
+
+        overlap = {r.patient_id for r in train_sorted} & {r.patient_id for r in test_sorted}
+        if overlap:
+            sample = ", ".join(sorted(overlap)[:5])
+            raise ContractViolationError(
+                f"Patient leakage detected in CrossValidationFold {self.fold_id!r}: {sample}."
+            )
+
+    def train_patient_ids(self) -> frozenset[str]:
+        """Return unique patient IDs in the training split."""
+        return frozenset(rec.patient_id for rec in self.train)
+
+    def test_patient_ids(self) -> frozenset[str]:
+        """Return unique patient IDs in the held-out test split."""
+        return frozenset(rec.patient_id for rec in self.test)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize fold identifiers and counts to a JSON-safe dictionary."""
+        return {
+            "fold_id": self.fold_id,
+            "held_out_site": self.held_out_site,
+            "n_train": len(self.train),
+            "n_test": len(self.test),
+            "train_case_ids": [rec.case_id for rec in self.train],
+            "test_case_ids": [rec.case_id for rec in self.test],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CrossValidationPlan:
+    """Deterministic collection of patient-grouped K-fold or leave-site-out folds.
+
+    Parameters
+    ----------
+    strategy : str
+        Split strategy identifier (e.g., ``"group_kfold"`` or ``"leave_site_out"``).
+    folds : tuple[CrossValidationFold, ...]
+        Ordered non-empty tuple of validated folds.
+    seed : int | None, optional
+        Random seed used when constructing randomized folds, or ``None`` for
+        deterministic site-partitioned plans.
+    stratified : bool, optional
+        Whether patient-level label stratification was applied. Defaults to ``False``.
+    """
+
+    strategy: str
+    folds: tuple[CrossValidationFold, ...]
+    seed: int | None = None
+    stratified: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate strategy name, fold tuple, and optional integer seed."""
+        if type(self.strategy) is not str or not self.strategy.strip():
+            raise ContractViolationError("CrossValidationPlan.strategy must be a non-empty string.")
+        folds_tuple = tuple(self.folds)
+        if not folds_tuple:
+            raise ContractViolationError("CrossValidationPlan must contain at least one fold.")
+        if self.seed is not None and (
+            isinstance(self.seed, bool) or not isinstance(cast(Any, self.seed), int)
+        ):
+            raise ContractViolationError("CrossValidationPlan.seed must be an integer or None.")
+        object.__setattr__(self, "folds", folds_tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the cross-validation plan deterministically to JSON."""
+        return {
+            "strategy": self.strategy,
+            "seed": self.seed,
+            "stratified": self.stratified,
+            "folds": [fold.to_dict() for fold in self.folds],
+        }
+
+    def digest(self) -> str:
+        """Compute deterministic SHA-256 hex digest of the canonical plan representation."""
+        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def group_kfold_cases(
+    records: Sequence[CaseRecord],
+    *,
+    n_splits: int = 5,
+    seed: int = 0,
+    stratify: bool = False,
+    patient_stratify_labels: Mapping[str, str | int] | None = None,
+) -> CrossValidationPlan:
+    """Build deterministic patient-grouped K-fold cross-validation splits.
+
+    Guarantees zero patient overlap between ``train`` and ``test`` in every fold
+    and an exact partition of all input cases across the ``test`` folds. Grouping
+    and sorting are canonical so permuting ``records`` does not alter the plan for
+    a fixed ``seed``.
+
+    Parameters
+    ----------
+    records : Sequence[CaseRecord]
+        Non-empty collection of pseudonymous case records with unique ``case_id`` values.
+    n_splits : int, optional
+        Number of folds (``>= 2``). Defaults to ``5``.
+    seed : int, optional
+        Deterministic NumPy random seed. Defaults to ``0``.
+    stratify : bool, optional
+        Whether to stratify patient groups across folds by label. Defaults to ``False``.
+    patient_stratify_labels : Mapping[str, str | int] | None, optional
+        Optional patient-level stratification labels keyed by ``patient_id``.
+        Only valid when ``stratify=True``.
+
+    Returns
+    -------
+    CrossValidationPlan
+        Validated K-fold plan with zero patient leakage.
+    """
+    if not records:
+        raise InputError("Cannot construct K-fold splits from an empty sequence of records.")
+    if isinstance(n_splits, bool) or not isinstance(cast(Any, n_splits), int) or n_splits < 2:
+        raise ContractViolationError(f"n_splits must be an integer >= 2, got {n_splits!r}.")
+    if isinstance(seed, bool) or not isinstance(cast(Any, seed), int):
+        raise ContractViolationError("seed must be an integer.")
+    if patient_stratify_labels is not None and not stratify:
+        raise ContractViolationError(
+            "patient_stratify_labels may only be provided when stratify=True."
+        )
+
+    by_patient: dict[str, list[CaseRecord]] = defaultdict(list)
+    seen_cases: set[str] = set()
+    for rec in records:
+        if rec.case_id in seen_cases:
+            raise ContractViolationError(f"Duplicate case_id {rec.case_id!r} in input records.")
+        seen_cases.add(rec.case_id)
+        by_patient[rec.patient_id].append(rec)
+
+    patients = sorted(by_patient.keys())
+    if len(patients) < n_splits:
+        raise InputError(f"Need at least {n_splits} unique patients; got {len(patients)}.")
+
+    rng = np.random.default_rng(seed)
+    fold_patients: list[list[str]] = [[] for _ in range(n_splits)]
+
+    if stratify:
+        strata: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for pid in patients:
+            if patient_stratify_labels is not None:
+                if pid not in patient_stratify_labels:
+                    raise ContractViolationError(
+                        f"patient_stratify_labels missing label for patient {pid!r}."
+                    )
+                label_val = _validate_label(patient_stratify_labels[pid])
+                if label_val is None:
+                    raise ContractViolationError(
+                        f"patient_stratify_labels[{pid!r}] must not be None."
+                    )
+            else:
+                labels = {rec.label for rec in by_patient[pid]}
+                if None in labels:
+                    raise ContractViolationError(
+                        f"Stratified K-fold requires non-None labels (missing for patient {pid!r})."
+                    )
+                if len(labels) != 1:
+                    raise ContractViolationError(
+                        f"Stratified K-fold requires one consistent label per patient, "
+                        f"but patient {pid!r} has {len(labels)} distinct labels."
+                    )
+                label_val = next(iter(labels))
+            strata[(type(label_val).__name__, str(label_val))].append(pid)
+
+        fold_cursor = 0
+        for stratum_key in sorted(strata.keys()):
+            pids = sorted(strata[stratum_key])
+            if len(pids) < n_splits:
+                raise InputError(
+                    f"Stratum {stratum_key[1]!r} has only {len(pids)} unique patients; "
+                    f"need >= {n_splits}."
+                )
+            perm = rng.permutation(len(pids))
+            for idx in perm:
+                fold_patients[fold_cursor % n_splits].append(pids[int(idx)])
+                fold_cursor += 1
+    else:
+        perm = rng.permutation(len(patients))
+        for k, idx in enumerate(perm):
+            fold_patients[k % n_splits].append(patients[int(idx)])
+
+    folds: list[CrossValidationFold] = []
+    for k in range(n_splits):
+        val_set = set(fold_patients[k])
+        train_recs = tuple(rec for rec in records if rec.patient_id not in val_set)
+        test_recs = tuple(rec for rec in records if rec.patient_id in val_set)
+        folds.append(CrossValidationFold(fold_id=f"fold_{k}", train=train_recs, test=test_recs))
+
+    return CrossValidationPlan(
+        strategy="group_kfold",
+        folds=tuple(folds),
+        seed=seed,
+        stratified=stratify,
+    )
+
+
+def leave_site_out_splits(
+    records: Sequence[CaseRecord],
+    *,
+    min_test_cases: int = 1,
+) -> CrossValidationPlan:
+    """Build strict leave-site-out cross-validation splits with zero patient leakage.
+
+    Requires every record to carry a non-empty ``site_id`` and explicitly rejects
+    any cohort in which the same ``patient_id`` appears under more than one site.
+
+    Parameters
+    ----------
+    records : Sequence[CaseRecord]
+        Non-empty collection of pseudonymous case records with ``site_id`` populated.
+    min_test_cases : int, optional
+        Minimum number of cases required for a site to be emitted as a held-out fold.
+        Defaults to ``1``.
+
+    Returns
+    -------
+    CrossValidationPlan
+        Deterministic leave-site-out plan with zero patient overlap across sites.
+    """
+    if not records:
+        raise InputError("Cannot construct leave-site-out splits from an empty sequence.")
+    if (
+        isinstance(min_test_cases, bool)
+        or not isinstance(cast(Any, min_test_cases), int)
+        or min_test_cases < 1
+    ):
+        raise ContractViolationError(
+            f"min_test_cases must be an integer >= 1, got {min_test_cases!r}."
+        )
+
+    seen_cases: set[str] = set()
+    missing_sites: list[str] = []
+    patient_sites: dict[str, set[str]] = defaultdict(set)
+    for rec in records:
+        if rec.case_id in seen_cases:
+            raise ContractViolationError(f"Duplicate case_id {rec.case_id!r} in input records.")
+        seen_cases.add(rec.case_id)
+        if rec.site_id is None or not rec.site_id.strip():
+            missing_sites.append(rec.case_id)
+        else:
+            patient_sites[rec.patient_id].add(rec.site_id)
+
+    if missing_sites:
+        raise MissingMetadataError(
+            attribute="site_id",
+            n_files=len(missing_sites),
+            message=(
+                f"{len(missing_sites)} case(s) are missing required site_id for leave-site-out CV."
+            ),
+        )
+
+    leaked_patients = sorted(pid for pid, site_set in patient_sites.items() if len(site_set) > 1)
+    if leaked_patients:
+        sample = ", ".join(leaked_patients[:5])
+        raise ContractViolationError(
+            f"Patient(s) appear across multiple sites, violating zero-leakage LSO contract: "
+            f"{sample}."
+        )
+
+    sites = sorted({rec.site_id for rec in records if rec.site_id is not None})
+    if len(sites) < 2:
+        raise InputError(f"Leave-site-out CV requires >= 2 distinct sites; got {len(sites)}.")
+
+    folds: list[CrossValidationFold] = []
+    for site in sites:
+        test_recs = tuple(rec for rec in records if rec.site_id == site)
+        train_recs = tuple(rec for rec in records if rec.site_id != site)
+        if len(test_recs) < min_test_cases or not train_recs:
+            continue
+        folds.append(
+            CrossValidationFold(
+                fold_id=f"site_{site}",
+                train=train_recs,
+                test=test_recs,
+                held_out_site=site,
+            )
+        )
+
+    if not folds:
+        raise InputError(f"No site met min_test_cases={min_test_cases}.")
+
+    return CrossValidationPlan(
+        strategy="leave_site_out",
+        folds=tuple(folds),
+        seed=None,
+        stratified=False,
     )
