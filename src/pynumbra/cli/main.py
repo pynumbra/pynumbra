@@ -2015,8 +2015,9 @@ def _assemble_tabular_studio_session(
             "time_unit": "months",
         }
         cb_feat_tbl = cb_cohort.clinical
+        n_cb_features = len(cb_feat_tbl.feature_names)
         n_audit_rows = min(n_samples, 2000)
-        n_audit_cols = min(len(cb_feat_tbl.feature_names), 40)
+        n_audit_cols = min(n_cb_features, 40)
         audit_data: dict[str, Any] = {
             "patient_ids": list(cb_cohort.patient_ids[:n_audit_rows]),
             # Do not conflate clinical subgroup (e.g. CLINICAL_STAGE) with acquisition site.
@@ -2033,6 +2034,12 @@ def _assemble_tabular_studio_session(
                 ]
                 for r_idx in range(n_audit_rows)
             ],
+            "rows_truncated": n_samples > n_audit_rows,
+            "features_truncated": n_cb_features > n_audit_cols,
+            "n_rows_total": n_samples,
+            "n_rows_audited": n_audit_rows,
+            "n_features_total": n_cb_features,
+            "n_features_audited": n_audit_cols,
         }
     else:
         csv_cohort = load_cohort_csv(
@@ -2148,8 +2155,9 @@ def _assemble_tabular_studio_session(
             "time_unit": resolved_time_unit,
         }
         csv_feat_tbl = csv_cohort.features
+        n_csv_features = len(csv_feat_tbl.feature_names)
         n_audit_rows = min(n_samples, 2000)
-        n_audit_cols = min(len(csv_feat_tbl.feature_names), 40)
+        n_audit_cols = min(n_csv_features, 40)
         audit_data = {
             "patient_ids": list(csv_cohort.patient_ids[:n_audit_rows]),
             # Do not conflate generic clinical subgroup_col with acquisition site_ids.
@@ -2182,6 +2190,12 @@ def _assemble_tabular_studio_session(
                 ]
                 for r_idx in range(n_audit_rows)
             ],
+            "rows_truncated": n_samples > n_audit_rows,
+            "features_truncated": n_csv_features > n_audit_cols,
+            "n_rows_total": n_samples,
+            "n_rows_audited": n_audit_rows,
+            "n_features_total": n_csv_features,
+            "n_features_audited": n_audit_cols,
         }
 
     n_features_total = sum(int(m["n_features"]) for m in modalities)

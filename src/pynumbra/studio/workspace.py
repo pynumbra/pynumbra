@@ -4006,6 +4006,52 @@ class StudioWorkspace:
             gamma_fallback_reason = "3D Gamma unavailable: requires ref + pred dose overlays."
             unavailable_reasons["gamma_qa"] = gamma_fallback_reason
 
+        rel_findings: list[Finding] = []
+        truncation_meta: dict[str, Any] = {
+            "rows_truncated": False,
+            "features_truncated": False,
+            "n_rows_total": None,
+            "n_rows_audited": None,
+            "n_features_total": None,
+            "n_features_audited": None,
+        }
+        if not is_demo and tabular_cohort is not None:
+            raw_ad_meta = tabular_cohort.get("audit_data")
+            if isinstance(raw_ad_meta, Mapping):
+                ad_m = cast(Mapping[str, Any], raw_ad_meta)
+                rows_trunc = bool(ad_m.get("rows_truncated", False))
+                feats_trunc = bool(ad_m.get("features_truncated", False))
+                truncation_meta = {
+                    "rows_truncated": rows_trunc,
+                    "features_truncated": feats_trunc,
+                    "n_rows_total": ad_m.get("n_rows_total"),
+                    "n_rows_audited": ad_m.get("n_rows_audited"),
+                    "n_features_total": ad_m.get("n_features_total"),
+                    "n_features_audited": ad_m.get("n_features_audited"),
+                }
+                if rows_trunc or feats_trunc:
+                    trunc_parts: list[str] = []
+                    if rows_trunc:
+                        trunc_parts.append(
+                            f"rows truncated to {ad_m.get('n_rows_audited')} of "
+                            f"{ad_m.get('n_rows_total')}"
+                        )
+                    if feats_trunc:
+                        trunc_parts.append(
+                            f"features truncated to {ad_m.get('n_features_audited')} of "
+                            f"{ad_m.get('n_features_total')}"
+                        )
+                    trunc_finding = Finding(
+                        code="audit_data_truncated",
+                        severity="warning",
+                        message=(
+                            "Embedded Studio tabular audit_data is a prefix subset "
+                            f"({'; '.join(trunc_parts)}). Run full-cohort "
+                            "'pynumbra audit cohort --csv' for complete TRIPOD-9a verification."
+                        ),
+                    )
+                    rel_findings.append(trunc_finding)
+
         has_fixtures = bool(fixture_backed_panels)
         if has_fixtures and not is_demo:
             disclosure = (
@@ -4024,6 +4070,8 @@ class StudioWorkspace:
                 "Real session mode: only panels backed by loaded session data are computed; "
                 "unlinked audits remain explicitly unavailable (no synthetic fixtures substituted)."
             )
+        if rel_findings:
+            disclosure = f"{disclosure} WARNING: {rel_findings[0].message}"
 
         return {
             "is_synthetic_demo": has_fixtures,
@@ -4032,6 +4080,8 @@ class StudioWorkspace:
             "fixture_backed_panels": fixture_backed_panels,
             "panel_sources": panel_sources,
             "unavailable_reasons": unavailable_reasons,
+            "truncation": truncation_meta,
+            "findings": [f.to_dict() for f in rel_findings],
             "disclosure": disclosure,
             "signal_audit": signal_audit_dict,
             "calibration_tripod": calibration_tripod_dict,
@@ -4200,13 +4250,62 @@ class StudioWorkspace:
             real_has_site = has_ext
             real_has_sig = False
             real_has_pert = False
+            real_meta: dict[str, Any] = {
+                "preset_key": self._preset_key,
+                "has_reference_masks": has_ref_masks,
+            }
+            with self._lock:
+                real_tab_payload = self._session.tabular_payload()
+            rows_truncated = False
+            feats_truncated = False
+            trunc_source: Mapping[str, Any] | None = None
+            if real_tab_payload is not None and isinstance(
+                real_tab_payload.get("audit_data"), Mapping
+            ):
+                trunc_source = cast(Mapping[str, Any], real_tab_payload["audit_data"])
+            elif reliability is not None and isinstance(reliability.get("truncation"), Mapping):
+                trunc_source = cast(Mapping[str, Any], reliability["truncation"])
+            if trunc_source is not None:
+                rows_truncated = bool(trunc_source.get("rows_truncated", False))
+                feats_truncated = bool(trunc_source.get("features_truncated", False))
+                if rows_truncated or feats_truncated:
+                    real_meta["rows_truncated"] = rows_truncated
+                    real_meta["features_truncated"] = feats_truncated
+                    real_meta["n_rows_total"] = trunc_source.get("n_rows_total")
+                    real_meta["n_rows_audited"] = trunc_source.get("n_rows_audited")
+                    real_meta["n_features_total"] = trunc_source.get("n_features_total")
+                    real_meta["n_features_audited"] = trunc_source.get("n_features_audited")
+                    t_parts: list[str] = []
+                    if rows_truncated:
+                        t_parts.append(
+                            f"rows truncated to {trunc_source.get('n_rows_audited')} of "
+                            f"{trunc_source.get('n_rows_total')}"
+                        )
+                    if feats_truncated:
+                        t_parts.append(
+                            f"features truncated to {trunc_source.get('n_features_audited')} of "
+                            f"{trunc_source.get('n_features_total')}"
+                        )
+                    findings.append(
+                        Finding(
+                            code="audit_data_truncated",
+                            severity="warning",
+                            message=(
+                                "Embedded Studio tabular audit_data is a prefix subset "
+                                f"({'; '.join(t_parts)}). Run full-cohort "
+                                "'pynumbra audit cohort --csv' for complete TRIPOD-9a verification."
+                            ),
+                        )
+                    )
             if reliability is not None and not reliability.get("has_synthetic_fixtures", False):
                 sources_map = reliability.get("panel_sources")
                 if isinstance(sources_map, Mapping):
                     smap = cast(Mapping[str, Any], sources_map)
                     ci_rel = reliability.get("cohort_integrity")
-                    if smap.get("cohort_integrity") == "session_data" and isinstance(
-                        ci_rel, Mapping
+                    if (
+                        not rows_truncated
+                        and smap.get("cohort_integrity") == "session_data"
+                        and isinstance(ci_rel, Mapping)
                     ):
                         real_integrity_digest = cast(
                             str | None,
@@ -4243,7 +4342,7 @@ class StudioWorkspace:
                 has_decision_curve=has_dca,
                 is_synthetic_demo=False,
                 has_model_eval_manifest=has_model_eval_manifest,
-                metadata={"preset_key": self._preset_key, "has_reference_masks": has_ref_masks},
+                metadata=real_meta,
             )
 
         return {

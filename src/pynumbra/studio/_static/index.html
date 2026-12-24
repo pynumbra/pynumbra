@@ -5170,6 +5170,9 @@ serve_studio(ws, open_browser=True)</pre>
           const sp = rel.survival_parity;
           const ci = rel.cohort_integrity;
           const parts = [];
+          if (Array.isArray(rel.findings) && rel.findings.length) {
+            parts.push(_renderFindingsBanners(rel.findings));
+          }
 
           // 1. ADR-0022 Signal Audit with paired-bootstrap CIs & BH-FDR
           parts.push(`<h4>ADR-0022 Signal vs. Site-Shortcut Audit (BH-FDR &amp; Bootstrap CIs)${fixturePill("signal_audit")}</h4>`);

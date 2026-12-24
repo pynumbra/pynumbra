@@ -1109,3 +1109,52 @@ def test_ca008_patient_grouped_recalibration_splits_zero_leakage(tmp_path: Path)
     rel = StudioWorkspace(sess).reliability_audit_payload()
     assert rel["calibration_tripod"]["split_mode"] == "patient_grouped_50_50_seed_42"
     assert rel["survival_parity"]["split_mode"] == "patient_grouped_50_50_seed_42"
+
+
+def test_ca009_tabular_audit_data_truncation_disclosed_and_tripod_9a_unverified(
+    tmp_path: Path,
+) -> None:
+    """CA-009: Embedded tabular audit_data truncation (>2000 rows / >40 cols) is disclosed."""
+    csv_p = tmp_path / "large_cohort.csv"
+    n_rows = 2050
+    n_feats = 45
+    header = "patient_mrn," + ",".join(f"f_{j:02d}" for j in range(n_feats))
+    feat_vals = ",".join("1.0" for _ in range(n_feats))
+    lines = [header] + [f"PAT_{i:04d},{feat_vals}" for i in range(n_rows)]
+    csv_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    sess = _assemble_tabular_studio_session(csv_p, fmt="csv", patient_col="patient_mrn")
+    tab_payload = sess.tabular_payload()
+    assert tab_payload is not None
+    ad = tab_payload["audit_data"]
+    assert ad["rows_truncated"] is True
+    assert ad["features_truncated"] is True
+    assert ad["n_rows_total"] == n_rows
+    assert ad["n_rows_audited"] == 2000
+    assert ad["n_features_total"] == n_feats
+    assert ad["n_features_audited"] == 40
+
+    ws = StudioWorkspace(sess)
+    rel = ws.reliability_audit_payload()
+    assert rel["truncation"]["rows_truncated"] is True
+    assert rel["truncation"]["features_truncated"] is True
+    assert rel["cohort_integrity"]["n_records"] == 2000
+    assert any(
+        f["code"] == "audit_data_truncated" and f["severity"] == "warning" for f in rel["findings"]
+    )
+    assert "audit_data_truncated" in rel["disclosure"] or "truncated" in rel["disclosure"]
+
+    # Both with and without reliability=, TRIPOD-9a must stay 'unverified' when rows truncated
+    for rel_arg in (rel, None):
+        rep = ws.audit_report_payload(reliability=rel_arg)["report"]
+        assert rep["data_integrity_digest_sha256"] is None
+        assert rep["metadata"]["rows_truncated"] is True
+        assert rep["metadata"]["features_truncated"] is True
+        assert rep["metadata"]["n_rows_total"] == n_rows
+        assert rep["metadata"]["n_rows_audited"] == 2000
+        assert rep["metadata"]["n_features_total"] == n_feats
+        assert rep["metadata"]["n_features_audited"] == 40
+        assert any(f["code"] == "audit_data_truncated" for f in rep["findings"])
+        by_id = {c["item_id"]: c for c in rep["checklist"]}
+        assert by_id["TRIPOD-9a"]["status"] == "unverified"
+        assert by_id["FUTURE-G1"]["status"] == "unverified"
