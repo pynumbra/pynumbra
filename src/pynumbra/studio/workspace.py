@@ -3080,12 +3080,364 @@ class StudioWorkspace:
                 "diff_slice": _downsample_map_2d(sub_prob[mid_s] - full_prob[mid_s]),
             }
 
-    def reliability_audit_payload(self) -> dict[str, Any]:
+    @staticmethod
+    def _stratified_split_indices(
+        y_arr: NDArray[np.int64], *, seed: int = 42
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64]] | None:
+        """Return deterministic stratified (fit_idx, eval_idx) arrays for binary labels."""
+        pos = np.flatnonzero(y_arr == 1)
+        neg = np.flatnonzero(y_arr == 0)
+        if pos.size < 4 or neg.size < 4:
+            return None
+        rng_s = np.random.default_rng(seed)
+        pos_perm = rng_s.permutation(pos)
+        neg_perm = rng_s.permutation(neg)
+        p_cut = pos_perm.size // 2
+        n_cut = neg_perm.size // 2
+        fit_idx = np.sort(np.concatenate([pos_perm[:p_cut], neg_perm[:n_cut]]))
+        ev_idx = np.sort(np.concatenate([pos_perm[p_cut:], neg_perm[n_cut:]]))
+        return fit_idx, ev_idx
+
+    def _compute_tabular_reliability_panels(
+        self,
+        audit_data: Mapping[str, Any],
+        *,
+        panel_sources: dict[str, str],
+        unavailable_reasons: dict[str, str],
+    ) -> dict[str, Any]:
+        """Compute real audit panels from a pseudonymized tabular cohort payload."""
+        from pynumbra.analysis.signal_audit import audit_feature_signals
+        from pynumbra.analysis.uncertainty import (
+            calibration_metrics,
+            fit_probability_recalibrator,
+            selective_classification_curve,
+        )
+        from pynumbra.evaluation.cohort_integrity import audit_cohort_integrity
+        from pynumbra.evaluation.decision import evaluate_survival_decision_curve
+        from pynumbra.evaluation.survival import (
+            compute_integrated_brier_score,
+            evaluate_site_survival,
+            evaluate_survival_calibration,
+            fit_survival_recalibrator,
+        )
+
+        out: dict[str, Any] = {
+            "signal_audit": None,
+            "calibration_tripod": None,
+            "selective_classification": None,
+            "cohort_integrity": None,
+            "survival_parity": None,
+        }
+
+        raw_pids = audit_data.get("patient_ids")
+        if not isinstance(raw_pids, list) or not raw_pids:
+            unavailable_reasons["cohort_integrity"] = (
+                "Not computed for loaded real session: missing pseudonymized patient_ids."
+            )
+            return out
+        patient_ids = [str(p) for p in cast(list[Any], raw_pids)]
+        n_rows = len(patient_ids)
+
+        raw_sites = audit_data.get("site_ids")
+        has_real_sites = False
+        site_ids: list[str]
+        if isinstance(raw_sites, list) and len(cast(list[Any], raw_sites)) == n_rows:
+            site_ids = [
+                str(s).strip() if s is not None and str(s).strip() else "MISSING"
+                for s in cast(list[Any], raw_sites)
+            ]
+            has_real_sites = len(set(site_ids)) >= 2
+        else:
+            site_ids = ["site_unknown"] * n_rows
+
+        raw_fnames = audit_data.get("feature_names")
+        raw_fvals = audit_data.get("feature_values")
+        feat_names: list[str] = []
+        feat_map: dict[str, list[float | None]] = {}
+        feat_matrix: NDArray[np.float64] | None = None
+        if (
+            isinstance(raw_fnames, list)
+            and isinstance(raw_fvals, list)
+            and len(cast(list[Any], raw_fvals)) == n_rows
+        ):
+            feat_names = [str(fn) for fn in cast(list[Any], raw_fnames)]
+            rows_f: list[list[float]] = []
+            for fn in feat_names:
+                feat_map[fn] = []
+            valid_matrix = bool(feat_names)
+            for row in cast(list[Any], raw_fvals):
+                if not isinstance(row, list) or len(cast(list[Any], row)) != len(feat_names):
+                    valid_matrix = False
+                    break
+                parsed_row: list[float] = []
+                for j, cell in enumerate(cast(list[Any], row)):
+                    if cell is None or isinstance(cell, bool):
+                        feat_map[feat_names[j]].append(None)
+                        parsed_row.append(float("nan"))
+                    elif isinstance(cell, (int, float)) and math.isfinite(float(cell)):
+                        fval = float(cell)
+                        feat_map[feat_names[j]].append(fval)
+                        parsed_row.append(fval)
+                    else:
+                        feat_map[feat_names[j]].append(None)
+                        parsed_row.append(float("nan"))
+                rows_f.append(parsed_row)
+            if valid_matrix and rows_f:
+                feat_matrix = np.asarray(rows_f, dtype=np.float64)
+
+        raw_labels = audit_data.get("labels")
+        labels_list: list[int | None] | None = None
+        y_int_arr: NDArray[np.int64] | None = None
+        has_binary_both = False
+        if isinstance(raw_labels, list) and len(cast(list[Any], raw_labels)) == n_rows:
+            parsed_l: list[int | None] = []
+            all_valid_bin = True
+            for lv in cast(list[Any], raw_labels):
+                if lv is None:
+                    parsed_l.append(None)
+                    all_valid_bin = False
+                elif isinstance(lv, bool) or (
+                    isinstance(lv, (int, float)) and math.isfinite(float(lv)) and lv in (0, 1)
+                ):
+                    parsed_l.append(int(lv))
+                else:
+                    parsed_l.append(None)
+                    all_valid_bin = False
+            labels_list = parsed_l
+            if all_valid_bin:
+                y_int_arr = np.asarray([int(v or 0) for v in parsed_l], dtype=np.int64)
+                has_binary_both = bool(np.unique(y_int_arr).size == 2)
+
+        raw_scores = audit_data.get("scores")
+        scores_arr: NDArray[np.float64] | None = None
+        scores_in_unit = False
+        if isinstance(raw_scores, list) and len(cast(list[Any], raw_scores)) == n_rows:
+            s_vals: list[float] = []
+            ok_s = True
+            for sv in cast(list[Any], raw_scores):
+                if (
+                    isinstance(sv, bool)
+                    or not isinstance(sv, (int, float))
+                    or not math.isfinite(float(sv))
+                ):
+                    ok_s = False
+                    break
+                s_vals.append(float(sv))
+            if ok_s:
+                scores_arr = np.asarray(s_vals, dtype=np.float64)
+                scores_in_unit = bool(np.all((scores_arr >= 0.0) & (scores_arr <= 1.0)))
+
+        # Real cohort integrity audit
+        try:
+            coh_labels: list[int] | None = (
+                [int(v) for v in y_int_arr.tolist()] if y_int_arr is not None else None
+            )
+            coh_rep = audit_cohort_integrity(
+                patient_ids=patient_ids,
+                site_ids=site_ids,
+                features=feat_map if feat_map else None,
+                labels=coh_labels,
+            )
+            out["cohort_integrity"] = coh_rep.to_dict()
+            panel_sources["cohort_integrity"] = "session_data"
+        except PyNumbraError as exc:
+            unavailable_reasons["cohort_integrity"] = f"Could not run cohort integrity: {exc}"
+
+        # Real signal audit (requires binary labels with both classes, >=2 sites, numeric features)
+        if y_int_arr is not None and has_binary_both and has_real_sites and feat_matrix is not None:
+            try:
+                sig_tbl = FeatureTable(
+                    values=feat_matrix,
+                    feature_names=tuple(feat_names),
+                    sample_ids=tuple(f"CASE_{i:04d}" for i in range(n_rows)),
+                    patient_ids=tuple(patient_ids),
+                    modality="tabular_session",
+                )
+                sig_res = audit_feature_signals(
+                    sig_tbl,
+                    y_int_arr,
+                    site_ids,
+                    feature_groups={"all": sig_tbl.feature_names},
+                    min_site_samples=max(2, min(15, n_rows // 4)),
+                    min_stratum_samples=max(2, min(10, n_rows // 8)),
+                    n_bootstrap=400,
+                    seed=42,
+                )
+                out["signal_audit"] = sig_res.to_dict()
+                panel_sources["signal_audit"] = "session_data"
+            except PyNumbraError as exc:
+                unavailable_reasons["signal_audit"] = f"Signal audit unavailable: {exc}"
+        else:
+            missing_sig: list[str] = []
+            if labels_list is None or not has_binary_both:
+                missing_sig.append("binary label_col (both 0 and 1)")
+            if not has_real_sites:
+                missing_sig.append("subgroup/site column with >= 2 values")
+            if feat_matrix is None:
+                missing_sig.append("numeric feature columns")
+            unavailable_reasons["signal_audit"] = (
+                "Not computed for loaded real session: requires " + ", ".join(missing_sig) + "."
+            )
+
+        # Real calibration & selective classification (requires binary labels + scores in [0, 1])
+        if y_int_arr is not None and has_binary_both and scores_arr is not None and scores_in_unit:
+            split = self._stratified_split_indices(y_int_arr, seed=42)
+            if split is not None:
+                fit_idx, ev_idx = split
+                try:
+                    raw_cal = calibration_metrics(
+                        scores_arr[ev_idx],
+                        y_int_arr[ev_idx],
+                        n_bins=min(4, max(2, int(ev_idx.size // 4))),
+                    )
+                    recal = fit_probability_recalibrator(
+                        scores_arr[fit_idx], y_int_arr[fit_idx], method="platt"
+                    )
+                    post_p = recal.transform(scores_arr[ev_idx])
+                    post_cal = calibration_metrics(
+                        post_p, y_int_arr[ev_idx], n_bins=min(4, max(2, int(ev_idx.size // 4)))
+                    )
+                    unc_sel = 1.0 - np.abs(post_p - 0.5) * 2.0
+                    sel_res = selective_classification_curve(
+                        y_int_arr[ev_idx],
+                        post_p,
+                        uncertainties=unc_sel,
+                        coverages=(1.0, 0.75, 0.5),
+                    )
+                    out["calibration_tripod"] = {
+                        "raw": raw_cal.to_dict(),
+                        "recalibrator": recal.to_dict(),
+                        "recalibrated": post_cal.to_dict(),
+                        "split_mode": "stratified_50_50_seed_42",
+                    }
+                    out["selective_classification"] = sel_res.to_dict()
+                    panel_sources["calibration_tripod"] = "session_data"
+                    panel_sources["selective_classification"] = "session_data"
+                except PyNumbraError as exc:
+                    unavailable_reasons["calibration_tripod"] = (
+                        f"Calibration audit unavailable: {exc}"
+                    )
+                    unavailable_reasons["selective_classification"] = (
+                        f"Selective classification unavailable: {exc}"
+                    )
+            else:
+                msg = (
+                    "Not computed for loaded real session: requires >= 4 samples per class "
+                    "for out-of-sample recalibration split."
+                )
+                unavailable_reasons["calibration_tripod"] = msg
+                unavailable_reasons["selective_classification"] = msg
+        else:
+            msg_cal = (
+                "Not computed for loaded real session: requires binary label_col (0/1) "
+                "and probability score_col in [0, 1]."
+            )
+            unavailable_reasons["calibration_tripod"] = msg_cal
+            unavailable_reasons["selective_classification"] = msg_cal
+
+        # Real survival parity (requires event_times, event_observed, and scores in [0, 1])
+        raw_times = audit_data.get("event_times")
+        raw_events = audit_data.get("event_observed")
+        if (
+            isinstance(raw_times, list)
+            and isinstance(raw_events, list)
+            and len(cast(list[Any], raw_times)) == n_rows
+            and len(cast(list[Any], raw_events)) == n_rows
+            and scores_arr is not None
+            and scores_in_unit
+        ):
+            try:
+                t_arr = np.asarray([float(v) for v in cast(list[Any], raw_times)], dtype=np.float64)
+                e_arr = np.asarray([int(v) for v in cast(list[Any], raw_events)], dtype=np.int64)
+                valid_s = np.isfinite(t_arr) & (t_arr >= 0.0) & np.isin(e_arr, [0, 1])
+                if (
+                    int(np.count_nonzero(valid_s)) >= 10
+                    and int(np.count_nonzero(e_arr[valid_s])) >= 2
+                ):
+                    tv = t_arr[valid_s]
+                    ev = e_arr[valid_s]
+                    sv = np.clip(1.0 - scores_arr[valid_s], 0.01, 0.99)
+                    rv = scores_arr[valid_s]
+                    sites_v = [site_ids[int(i)] for i in np.flatnonzero(valid_s)]
+                    horizon = float(np.median(tv))
+                    h_early = float(np.quantile(tv, 0.25))
+                    if horizon <= 0.0:
+                        horizon = float(np.max(tv))
+                    if h_early <= 0.0 or h_early >= horizon:
+                        h_early = horizon * 0.5
+                    s_split = self._stratified_split_indices(ev, seed=42)
+                    if s_split is not None and horizon > 0.0:
+                        sf_idx, se_idx = s_split
+                        s_recal = fit_survival_recalibrator(
+                            tv[sf_idx], ev[sf_idx], sv[sf_idx], horizon, method="slope_intercept"
+                        )
+                        sv_ev_cal = s_recal.transform(sv[se_idx])
+                        surv_raw = evaluate_survival_calibration(
+                            tv[se_idx], ev[se_idx], sv[se_idx], horizon, n_bins=3
+                        )
+                        surv_post = evaluate_survival_calibration(
+                            tv[se_idx], ev[se_idx], sv_ev_cal, horizon, n_bins=3
+                        )
+                        ibs_raw = compute_integrated_brier_score(
+                            tv[se_idx],
+                            ev[se_idx],
+                            {h_early: np.clip(sv[se_idx] + 0.05, 0.01, 0.99), horizon: sv[se_idx]},
+                        )
+                        site_surv = evaluate_site_survival(
+                            tv,
+                            ev,
+                            rv,
+                            sites_v,
+                            survival_probs_by_horizon={horizon: sv},
+                            n_bootstrap=80,
+                            seed=42,
+                        )
+                        surv_dca = evaluate_survival_decision_curve(
+                            tv[se_idx], ev[se_idx], 1.0 - sv_ev_cal, horizon
+                        )
+                        out["survival_parity"] = {
+                            "horizon": horizon,
+                            "calibration_raw": surv_raw.to_dict(),
+                            "recalibrator": s_recal.to_dict(),
+                            "calibration_recalibrated": surv_post.to_dict(),
+                            "ibs_raw": ibs_raw.to_dict(),
+                            "site_survival": site_surv.to_dict(),
+                            "survival_dca": surv_dca.to_dict(),
+                        }
+                        panel_sources["survival_parity"] = "session_data"
+                    else:
+                        unavailable_reasons["survival_parity"] = (
+                            "Not computed for loaded real session: insufficient events/censored "
+                            "cases for out-of-sample survival recalibration split."
+                        )
+                else:
+                    unavailable_reasons["survival_parity"] = (
+                        "Not computed for loaded real session: requires >= 10 valid survival "
+                        "rows with >= 2 events."
+                    )
+            except (PyNumbraError, ValueError, TypeError) as exc:
+                unavailable_reasons["survival_parity"] = f"Survival parity unavailable: {exc}"
+        else:
+            unavailable_reasons["survival_parity"] = (
+                "Not computed for loaded real session: requires survival time/event columns "
+                "and calibrated risk score_col in [0, 1]."
+            )
+
+        return out
+
+    def reliability_audit_payload(
+        self,
+        *,
+        include_demo_examples: bool = False,
+    ) -> dict[str, Any]:
         """Compute live ADR-0021/0022/0023/0024 and UC-004/005/006 audit payloads in Python.
 
         All calculations run strictly in the Python engine (zero frontend math).
-        Synthetic demonstration fixtures are explicitly flagged with
-        ``is_synthetic_demo: true`` so they are never confused with real patient metrics.
+        Real sessions compute only panels backed by actual loaded session data and mark
+        unlinked panels explicitly unavailable instead of substituting synthetic fixtures.
+        Synthetic reference fixtures are emitted only on built-in synthetic demos or when
+        ``include_demo_examples=True`` is explicitly requested, and every fixture-backed
+        panel is disclosed via ``fixture_backed_panels`` and ``is_synthetic_demo``.
         """
         from pynumbra.analysis.attribution import (
             compare_attribution_randomization,
@@ -3120,76 +3472,252 @@ class StudioWorkspace:
             dvh_names = sorted(session.dvh_curves.keys())
             all_bundles = list(session.cases.values())
             first_bundle = all_bundles[0] if all_bundles else None
+            tabular_cohort = session.tabular_payload()
 
-        # 1. ADR-0022 Label-conditioned signal audit (synthetic multi-site demo with BH-FDR)
-        rng = np.random.default_rng(42)
-        n_sig = 80
-        sites_sig = np.array(["site_a"] * 40 + ["site_b"] * 40)
-        y_sig = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
-        bio = y_sig * 1.45 + rng.normal(0.0, 0.75, size=n_sig)
-        shortcut = (sites_sig == "site_b").astype(np.float64) * 2.4 + rng.normal(
-            0.0, 0.55, size=n_sig
-        )
-        null_f = rng.normal(0.0, 1.0, size=n_sig)
-        sig_tbl = FeatureTable(
-            values=np.column_stack([bio, shortcut, null_f]),
-            feature_names=("bio_signal", "scanner_shift", "null_noise"),
-            sample_ids=tuple(f"S_{i:03d}" for i in range(n_sig)),
-            patient_ids=tuple(f"P_{i:03d}" for i in range(n_sig)),
-            modality="synthetic_demo",
-        )
-        sig_res = audit_feature_signals(
-            sig_tbl,
-            y_sig,
-            sites_sig,
-            feature_groups={"all": sig_tbl.feature_names},
-            n_bootstrap=80,
-            seed=42,
-        )
+        use_fixtures = is_demo or include_demo_examples
+        panel_sources: dict[str, str] = {}
+        unavailable_reasons: dict[str, str] = {}
+        fixture_backed_panels: list[str] = []
 
-        # 2. ADR-0023 TRIPOD+AI calibration (O/E, CITL, slope, raw vs recalibrated) + abstention
-        cal_fit_p = np.array(
-            [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
-        )
-        cal_fit_y = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
-        cal_ev_p = np.array(
-            [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
-        )
-        cal_ev_y = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
-        raw_cal = calibration_metrics(cal_ev_p, cal_ev_y, n_bins=4)
-        recal = fit_probability_recalibrator(cal_fit_p, cal_fit_y, method="platt")
-        post_p = recal.transform(cal_ev_p)
-        post_cal = calibration_metrics(post_p, cal_ev_y, n_bins=4)
-        unc_sel = 1.0 - np.abs(post_p - 0.5) * 2.0
-        sel_res = selective_classification_curve(
-            cal_ev_y, post_p, uncertainties=unc_sel, coverages=(1.0, 0.75, 0.5)
-        )
+        signal_audit_dict: dict[str, Any] | None = None
+        calibration_tripod_dict: dict[str, Any] | None = None
+        selective_cls_dict: dict[str, Any] | None = None
+        attr_sanity_dict: dict[str, Any] | None = None
+        faith_baselines_dict: dict[str, Any] | None = None
+        roi_attr_dict: dict[str, Any] | None = None
+        survival_parity_dict: dict[str, Any] | None = None
+        cohort_integrity_dict: dict[str, Any] | None = None
 
-        # 3. ADR-0024 Attribution sanity + deletion/insertion baseline sensitivity + ROI enrichment
-        g_rng = np.random.default_rng(7)
-        x_toy = g_rng.normal(0.0, 1.0, size=(8, 8, 8)).astype(np.float32)
-        w_toy = np.zeros_like(x_toy)
-        w_toy[2:6, 2:6, 2:6] = 1.0
-        attr_trained = (w_toy * x_toy).astype(np.float64)
-        attr_rand = (g_rng.normal(0.0, 0.1, size=x_toy.shape)).astype(np.float64)
-        attr_sanity = compare_attribution_randomization(
-            attr_trained, attr_rand, input_array=x_toy, control_name="cascading_demo"
-        )
-        faith_cmp = compare_faithfulness_baselines(
-            lambda arr: float(np.sum(arr * w_toy)),
-            x_toy,
-            attr_trained,
-            baselines=("zero", "mean", "noise", "blur"),
-            fractions=(0.10, 0.25, 0.50),
-            n_random_trials=4,
-            seed=7,
-        )
-        roi_mask = w_toy > 0.5
-        roi_attr = summarize_attribution_by_roi(
-            attr_trained, {"target_roi": roi_mask, "background": ~roi_mask}
-        )
+        # On real tabular sessions, compute real cohort-backed panels first
+        if not is_demo and tabular_cohort is not None and not include_demo_examples:
+            raw_audit_data = tabular_cohort.get("audit_data")
+            if isinstance(raw_audit_data, Mapping):
+                tab_res = self._compute_tabular_reliability_panels(
+                    cast(Mapping[str, Any], raw_audit_data),
+                    panel_sources=panel_sources,
+                    unavailable_reasons=unavailable_reasons,
+                )
+                signal_audit_dict = tab_res["signal_audit"]
+                calibration_tripod_dict = tab_res["calibration_tripod"]
+                selective_cls_dict = tab_res["selective_classification"]
+                cohort_integrity_dict = tab_res["cohort_integrity"]
+                survival_parity_dict = tab_res["survival_parity"]
+            else:
+                msg_no_audit = (
+                    "Not computed for loaded real session: cohort lacks embedded audit_data."
+                )
+                for p_key in (
+                    "signal_audit",
+                    "calibration_tripod",
+                    "selective_classification",
+                    "cohort_integrity",
+                    "survival_parity",
+                ):
+                    unavailable_reasons[p_key] = msg_no_audit
+            unavailable_reasons["attribution_sanity"] = (
+                "Not computed for loaded real tabular session (requires model attributions)."
+            )
+            unavailable_reasons["faithfulness_baselines"] = (
+                "Not computed for loaded real tabular session (requires model attributions)."
+            )
+            unavailable_reasons["roi_attribution"] = (
+                "Not computed for loaded real tabular session (requires spatial masks)."
+            )
+        elif use_fixtures:
+            # 1. ADR-0022 Label-conditioned signal audit (synthetic multi-site demo with BH-FDR)
+            rng = np.random.default_rng(42)
+            n_sig = 80
+            sites_sig = np.array(["site_a"] * 40 + ["site_b"] * 40)
+            y_sig = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
+            bio = y_sig * 1.45 + rng.normal(0.0, 0.75, size=n_sig)
+            shortcut = (sites_sig == "site_b").astype(np.float64) * 2.4 + rng.normal(
+                0.0, 0.55, size=n_sig
+            )
+            null_f = rng.normal(0.0, 1.0, size=n_sig)
+            sig_tbl = FeatureTable(
+                values=np.column_stack([bio, shortcut, null_f]),
+                feature_names=("bio_signal", "scanner_shift", "null_noise"),
+                sample_ids=tuple(f"S_{i:03d}" for i in range(n_sig)),
+                patient_ids=tuple(f"P_{i:03d}" for i in range(n_sig)),
+                modality="synthetic_demo",
+            )
+            sig_res = audit_feature_signals(
+                sig_tbl,
+                y_sig,
+                sites_sig,
+                feature_groups={"all": sig_tbl.feature_names},
+                n_bootstrap=400,
+                seed=42,
+            )
+            signal_audit_dict = sig_res.to_dict()
+            panel_sources["signal_audit"] = "synthetic_reference_fixture"
+            fixture_backed_panels.append("signal_audit")
 
-        # 4. ADR-0024 Contour perturbation stability in physical mm
+            # 2. ADR-0023 TRIPOD+AI calibration (O/E, CITL, slope, raw vs recal) + abstention
+            cal_fit_p = np.array(
+                [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
+            )
+            cal_fit_y = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+            cal_ev_p = np.array(
+                [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
+            )
+            cal_ev_y = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+            raw_cal = calibration_metrics(cal_ev_p, cal_ev_y, n_bins=4)
+            recal = fit_probability_recalibrator(cal_fit_p, cal_fit_y, method="platt")
+            post_p = recal.transform(cal_ev_p)
+            post_cal = calibration_metrics(post_p, cal_ev_y, n_bins=4)
+            unc_sel = 1.0 - np.abs(post_p - 0.5) * 2.0
+            sel_res = selective_classification_curve(
+                cal_ev_y, post_p, uncertainties=unc_sel, coverages=(1.0, 0.75, 0.5)
+            )
+            calibration_tripod_dict = {
+                "raw": raw_cal.to_dict(),
+                "recalibrator": recal.to_dict(),
+                "recalibrated": post_cal.to_dict(),
+            }
+            selective_cls_dict = sel_res.to_dict()
+            panel_sources["calibration_tripod"] = "synthetic_reference_fixture"
+            panel_sources["selective_classification"] = "synthetic_reference_fixture"
+            fixture_backed_panels.extend(["calibration_tripod", "selective_classification"])
+
+            # 3. ADR-0024 Attribution sanity + deletion/insertion baseline sensitivity + ROI
+            g_rng = np.random.default_rng(7)
+            x_toy = g_rng.normal(0.0, 1.0, size=(8, 8, 8)).astype(np.float32)
+            w_toy = np.zeros_like(x_toy)
+            w_toy[2:6, 2:6, 2:6] = 1.0
+            attr_trained = (w_toy * x_toy).astype(np.float64)
+            attr_rand = (g_rng.normal(0.0, 0.1, size=x_toy.shape)).astype(np.float64)
+            attr_sanity = compare_attribution_randomization(
+                attr_trained, attr_rand, input_array=x_toy, control_name="cascading_demo"
+            )
+            faith_cmp = compare_faithfulness_baselines(
+                lambda arr: float(np.sum(arr * w_toy)),
+                x_toy,
+                attr_trained,
+                baselines=("zero", "mean", "noise", "blur"),
+                fractions=(0.10, 0.25, 0.50),
+                n_random_trials=4,
+                seed=7,
+            )
+            roi_mask = w_toy > 0.5
+            roi_attr = summarize_attribution_by_roi(
+                attr_trained, {"target_roi": roi_mask, "background": ~roi_mask}
+            )
+            attr_sanity_dict = attr_sanity.to_dict()
+            faith_baselines_dict = faith_cmp.to_dict()
+            roi_attr_dict = roi_attr.to_dict()
+            panel_sources["attribution_sanity"] = "synthetic_reference_fixture"
+            panel_sources["faithfulness_baselines"] = "synthetic_reference_fixture"
+            panel_sources["roi_attribution"] = "synthetic_reference_fixture"
+            fixture_backed_panels.extend(
+                ["attribution_sanity", "faithfulness_baselines", "roi_attribution"]
+            )
+
+            # 6. UC-005 Survival external recalibration, IBS, multi-site survival & horizon DCA
+            s_t_fit = np.array(
+                [4.0, 7.0, 10.0, 14.0, 16.0, 20.0, 22.0, 26.0, 28.0, 32.0, 36.0, 40.0]
+            )
+            s_e_fit = np.array([1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0], dtype=np.int64)
+            s_p_fit_24 = np.array(
+                [0.22, 0.30, 0.38, 0.45, 0.50, 0.55, 0.62, 0.70, 0.76, 0.82, 0.88, 0.92]
+            )
+            s_t_ev = np.array(
+                [5.0, 8.0, 11.0, 13.0, 17.0, 19.0, 23.0, 25.0, 29.0, 33.0, 37.0, 41.0]
+            )
+            s_e_ev = np.array([1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0], dtype=np.int64)
+            s_p_ev_12 = np.clip(s_p_fit_24 + 0.14, 0.05, 0.98)
+            s_p_ev_24 = np.clip(s_p_fit_24 + 0.08, 0.05, 0.95)
+            s_sites = ["site_a"] * 6 + ["site_b"] * 6
+            s_recal = fit_survival_recalibrator(
+                s_t_fit, s_e_fit, s_p_fit_24, 24.0, method="slope_intercept"
+            )
+            s_p_ev_24_cal = s_recal.transform(s_p_ev_24)
+            surv_cal_raw = evaluate_survival_calibration(s_t_ev, s_e_ev, s_p_ev_24, 24.0, n_bins=3)
+            surv_cal_post = evaluate_survival_calibration(
+                s_t_ev, s_e_ev, s_p_ev_24_cal, 24.0, n_bins=3
+            )
+            ibs_raw = compute_integrated_brier_score(
+                s_t_ev, s_e_ev, {12.0: s_p_ev_12, 24.0: s_p_ev_24}
+            )
+            site_surv = evaluate_site_survival(
+                s_t_ev,
+                s_e_ev,
+                1.0 - s_p_ev_24,
+                s_sites,
+                survival_probs_by_horizon={12.0: s_p_ev_12, 24.0: s_p_ev_24},
+                n_bootstrap=80,
+                seed=42,
+            )
+            surv_dca = evaluate_survival_decision_curve(s_t_ev, s_e_ev, 1.0 - s_p_ev_24_cal, 24.0)
+            survival_parity_dict = {
+                "horizon": 24.0,
+                "calibration_raw": surv_cal_raw.to_dict(),
+                "recalibrator": s_recal.to_dict(),
+                "calibration_recalibrated": surv_cal_post.to_dict(),
+                "ibs_raw": ibs_raw.to_dict(),
+                "site_survival": site_surv.to_dict(),
+                "survival_dca": surv_dca.to_dict(),
+            }
+            panel_sources["survival_parity"] = "synthetic_reference_fixture"
+            fixture_backed_panels.append("survival_parity")
+
+            # 7. UC-004 Pre-modeling cohort integrity audit (synthetic fixture)
+            coh_int = audit_cohort_integrity(
+                patient_ids=["P01", "P02", "P03", "P04", "P05", "P06"],
+                site_ids=["site_a", "site_a", "site_a", "site_b", "site_b", "site_b"],
+                timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
+                features={
+                    "age_yr": [62.0, 66.0, 64.0, 72.0, 74.0, 70.0],
+                    "biomarker_a": [1.2, 1.5, 1.1, None, None, 2.3],
+                },
+                labels=[0, 0, 1, 1, 1, 1],
+                label_sources={
+                    "registry": [0, 0, 1, 1, 1, 0],
+                    "pathology": [0, 0, 1, 1, 1, 1],
+                },
+            )
+            cohort_integrity_dict = coh_int.to_dict()
+            panel_sources["cohort_integrity"] = "synthetic_reference_fixture"
+            fixture_backed_panels.append("cohort_integrity")
+        else:
+            # Real imaging session without linked tabular CSV / fixtures
+            for p_key, reason in (
+                (
+                    "signal_audit",
+                    "Not computed for loaded real session: requires multi-site tabular features.",
+                ),
+                (
+                    "calibration_tripod",
+                    "Not computed for loaded real session: requires cohort labels & probabilities.",
+                ),
+                (
+                    "selective_classification",
+                    "Not computed for loaded real session: requires cohort labels & probabilities.",
+                ),
+                (
+                    "attribution_sanity",
+                    "Not computed for loaded real session: run model attribution audit externally.",
+                ),
+                (
+                    "faithfulness_baselines",
+                    "Not computed for loaded real session: run faithfulness audit externally.",
+                ),
+                (
+                    "roi_attribution",
+                    "Not computed for loaded real session: run ROI attribution audit externally.",
+                ),
+                (
+                    "cohort_integrity",
+                    "Not computed for loaded real session: link a tabular cohort CSV.",
+                ),
+                (
+                    "survival_parity",
+                    "Not computed for loaded real session: requires survival cohort & risk scores.",
+                ),
+            ):
+                unavailable_reasons[p_key] = reason
+
+        # 4. ADR-0024 Contour perturbation stability in physical mm (always session-derived)
         pert_summary: dict[str, Any] | None = None
         case_with_mask = next((b for b in all_bundles if b.reference_mask is not None), None)
         if case_with_mask is not None and case_with_mask.reference_mask is not None:
@@ -3208,30 +3736,43 @@ class StudioWorkspace:
                     np.asarray(dil_vol_list, dtype=np.float64),
                     perturbation_name="dilate_2mm",
                 )
+                zero_var = bool(float(np.std(np.asarray(base_vol_list, dtype=np.float64))) <= 1e-12)
                 pert_summary = {
                     "case_id": case_with_mask.case_id,
                     "n_cases": len(base_vol_list),
                     "spacing_mm": list(spacing_mm),
                     "perturbation_name": "dilate_2mm",
                     "stability": stab.to_dict(),
+                    "zero_variance": zero_var,
+                    "baseline_voxel_range": [min(base_vol_list), max(base_vol_list)],
                     "is_synthetic_demo": is_demo,
                 }
             else:
                 dil_single = perturb_mask_mm(ref_m, mode="dilate", radius_mm=2.0)
                 ero_single = perturb_mask_mm(ref_m, mode="erode", radius_mm=2.0)
+                b_vox = int(np.count_nonzero(ref_m.array))
+                d_vox = int(np.count_nonzero(dil_single.perturbed_mask.array))
+                e_vox = int(np.count_nonzero(ero_single.perturbed_mask.array))
                 pert_summary = {
                     "case_id": case_with_mask.case_id,
                     "n_cases": 1,
                     "spacing_mm": list(spacing_mm),
                     "perturbation_name": "dilate_2mm/erode_2mm",
-                    "baseline_voxels": int(np.count_nonzero(ref_m.array)),
-                    "dilated_voxels": int(np.count_nonzero(dil_single.perturbed_mask.array)),
-                    "eroded_voxels": int(np.count_nonzero(ero_single.perturbed_mask.array)),
+                    "baseline_voxels": b_vox,
+                    "dilated_voxels": d_vox,
+                    "eroded_voxels": e_vox,
+                    "mean_abs_delta": float(abs(d_vox - b_vox)),
+                    "zero_variance": False,
                     "stability": None,
                     "is_synthetic_demo": is_demo,
                 }
+            panel_sources["perturbation_qa"] = (
+                "synthetic_demo_session" if is_demo else "session_data"
+            )
+        else:
+            unavailable_reasons["perturbation_qa"] = "No ROI mask loaded in session."
 
-        # 5. ADR-0021 RT QA (TG-263 ROI audit, BED/EQD2, Gamma QA)
+        # 5. ADR-0021 RT QA (TG-263 ROI audit, RTPLAN-derived BED/EQD2, Gamma QA fallback)
         tg263_rois = (
             dvh_names
             if dvh_names
@@ -3242,17 +3783,66 @@ class StudioWorkspace:
             )
         )
         tg263_payload = audit_tg263_names(tg263_rois).to_dict() if tg263_rois else None
-        radiobio_payload: dict[str, Any] = {
-            "rx_total_gy": 60.0,
-            "n_fractions": 30,
-            "dose_per_fx_gy": 2.0,
-            "bed_tumor_ab10_gy": float(compute_bed(60.0, n_fractions=30, alpha_beta=10.0)),
-            "eqd2_tumor_ab10_gy": float(compute_eqd2(60.0, n_fractions=30, alpha_beta=10.0)),
-            "bed_oar_ab3_gy": float(compute_bed(60.0, n_fractions=30, alpha_beta=3.0)),
-            "eqd2_oar_ab3_gy": float(compute_eqd2(60.0, n_fractions=30, alpha_beta=3.0)),
-            "is_reference_schedule": True,
-        }
+        if tg263_payload is not None:
+            panel_sources["tg263"] = "synthetic_demo_session" if is_demo else "session_data"
+        else:
+            unavailable_reasons["tg263"] = "No ROI names loaded in session."
+
+        plan_bundle = next(
+            (
+                b
+                for b in all_bundles
+                if b.rtplan_summary is not None
+                and isinstance(b.rtplan_summary.get("prescription_dose_gy"), (int, float))
+                and not isinstance(b.rtplan_summary.get("prescription_dose_gy"), bool)
+                and math.isfinite(float(b.rtplan_summary["prescription_dose_gy"]))
+                and float(b.rtplan_summary["prescription_dose_gy"]) > 0.0
+                and isinstance(b.rtplan_summary.get("n_fractions"), int)
+                and not isinstance(b.rtplan_summary.get("n_fractions"), bool)
+                and int(b.rtplan_summary["n_fractions"]) >= 1
+            ),
+            None,
+        )
+        radiobio_payload: dict[str, Any] | None = None
+        if plan_bundle is not None and plan_bundle.rtplan_summary is not None:
+            rx_gy = float(plan_bundle.rtplan_summary["prescription_dose_gy"])
+            n_fx = int(plan_bundle.rtplan_summary["n_fractions"])
+            radiobio_payload = {
+                "case_id": plan_bundle.case_id,
+                "rx_total_gy": rx_gy,
+                "n_fractions": n_fx,
+                "dose_per_fx_gy": rx_gy / n_fx,
+                "bed_tumor_ab10_gy": float(compute_bed(rx_gy, n_fractions=n_fx, alpha_beta=10.0)),
+                "eqd2_tumor_ab10_gy": float(compute_eqd2(rx_gy, n_fractions=n_fx, alpha_beta=10.0)),
+                "bed_oar_ab3_gy": float(compute_bed(rx_gy, n_fractions=n_fx, alpha_beta=3.0)),
+                "eqd2_oar_ab3_gy": float(compute_eqd2(rx_gy, n_fractions=n_fx, alpha_beta=3.0)),
+                "source": "rtplan",
+                "label": "Derived from RTPLAN (research only)",
+                "is_reference_schedule": False,
+            }
+            panel_sources["radiobiology"] = "session_rtplan"
+        elif use_fixtures:
+            radiobio_payload = {
+                "rx_total_gy": 60.0,
+                "n_fractions": 30,
+                "dose_per_fx_gy": 2.0,
+                "bed_tumor_ab10_gy": float(compute_bed(60.0, n_fractions=30, alpha_beta=10.0)),
+                "eqd2_tumor_ab10_gy": float(compute_eqd2(60.0, n_fractions=30, alpha_beta=10.0)),
+                "bed_oar_ab3_gy": float(compute_bed(60.0, n_fractions=30, alpha_beta=3.0)),
+                "eqd2_oar_ab3_gy": float(compute_eqd2(60.0, n_fractions=30, alpha_beta=3.0)),
+                "source": "static_reference_example",
+                "label": "Static 60 Gy / 30 fx Example",
+                "is_reference_schedule": True,
+            }
+            panel_sources["radiobiology"] = "synthetic_reference_fixture"
+            fixture_backed_panels.append("radiobiology")
+        else:
+            unavailable_reasons["radiobiology"] = (
+                "Not computed for loaded real session: no RTPLAN prescription dose/fraction count."
+            )
+
         gamma_payload: dict[str, Any] | None = None
+        gamma_fallback_reason: str | None = None
         if first_bundle is not None:
             pred_ov = first_bundle.overlays.get("pred_dose")
             ref_ov = first_bundle.overlays.get("ref_dose")
@@ -3272,11 +3862,16 @@ class StudioWorkspace:
                         "mean_gamma": g_res.mean_gamma,
                         "max_gamma": g_res.max_gamma,
                         "n_evaluated": g_res.n_evaluated_voxels,
+                        "fallback_reason": None,
                     }
+                    panel_sources["gamma_qa"] = "session_data"
                 except PyNumbraError:
-                    gamma_payload = None
+                    gamma_fallback_reason = (
+                        "3D Gamma unavailable: failed to compute on ref + pred dose overlays."
+                    )
             elif session.dose_evaluation is not None:
                 de = session.dose_evaluation.to_dict()
+                gamma_fallback_reason = "3D Gamma unavailable: requires ref + pred dose overlays."
                 gamma_payload = {
                     "case_id": first_bundle.case_id,
                     "criterion": "dose_eval_summary",
@@ -3286,85 +3881,57 @@ class StudioWorkspace:
                     "dvh_score_gy": de.get("dvh_score_gy"),
                     "pass_rate": None,
                     "n_evaluated": None,
+                    "fallback_reason": gamma_fallback_reason,
                 }
+                panel_sources["gamma_qa"] = "synthetic_demo_session" if is_demo else "session_data"
+            else:
+                gamma_fallback_reason = "3D Gamma unavailable: requires ref + pred dose overlays."
+                unavailable_reasons["gamma_qa"] = gamma_fallback_reason
+        else:
+            gamma_fallback_reason = "3D Gamma unavailable: requires ref + pred dose overlays."
+            unavailable_reasons["gamma_qa"] = gamma_fallback_reason
 
-        # 6. UC-005 Survival external recalibration, IBS, multi-site survival & horizon DCA
-        s_t_fit = np.array([4.0, 7.0, 10.0, 14.0, 16.0, 20.0, 22.0, 26.0, 28.0, 32.0, 36.0, 40.0])
-        s_e_fit = np.array([1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0], dtype=np.int64)
-        s_p_fit_24 = np.array(
-            [0.22, 0.30, 0.38, 0.45, 0.50, 0.55, 0.62, 0.70, 0.76, 0.82, 0.88, 0.92]
-        )
-        s_t_ev = np.array([5.0, 8.0, 11.0, 13.0, 17.0, 19.0, 23.0, 25.0, 29.0, 33.0, 37.0, 41.0])
-        s_e_ev = np.array([1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0], dtype=np.int64)
-        s_p_ev_12 = np.clip(s_p_fit_24 + 0.14, 0.05, 0.98)
-        s_p_ev_24 = np.clip(s_p_fit_24 + 0.08, 0.05, 0.95)
-        s_sites = ["site_a"] * 6 + ["site_b"] * 6
-        s_recal = fit_survival_recalibrator(
-            s_t_fit, s_e_fit, s_p_fit_24, 24.0, method="slope_intercept"
-        )
-        s_p_ev_24_cal = s_recal.transform(s_p_ev_24)
-        surv_cal_raw = evaluate_survival_calibration(s_t_ev, s_e_ev, s_p_ev_24, 24.0, n_bins=3)
-        surv_cal_post = evaluate_survival_calibration(s_t_ev, s_e_ev, s_p_ev_24_cal, 24.0, n_bins=3)
-        ibs_raw = compute_integrated_brier_score(s_t_ev, s_e_ev, {12.0: s_p_ev_12, 24.0: s_p_ev_24})
-        site_surv = evaluate_site_survival(
-            s_t_ev,
-            s_e_ev,
-            1.0 - s_p_ev_24,
-            s_sites,
-            survival_probs_by_horizon={12.0: s_p_ev_12, 24.0: s_p_ev_24},
-            n_bootstrap=80,
-            seed=42,
-        )
-        surv_dca = evaluate_survival_decision_curve(s_t_ev, s_e_ev, 1.0 - s_p_ev_24_cal, 24.0)
-
-        # 7. UC-004 Pre-modeling cohort integrity audit (synthetic fixture)
-        coh_int = audit_cohort_integrity(
-            patient_ids=["P01", "P02", "P03", "P04", "P05", "P06"],
-            site_ids=["site_a", "site_a", "site_a", "site_b", "site_b", "site_b"],
-            timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
-            features={
-                "age_yr": [62.0, 66.0, 64.0, 72.0, 74.0, 70.0],
-                "biomarker_a": [1.2, 1.5, 1.1, None, None, 2.3],
-            },
-            labels=[0, 0, 1, 1, 1, 1],
-            label_sources={
-                "registry": [0, 0, 1, 1, 1, 0],
-                "pathology": [0, 0, 1, 1, 1, 1],
-            },
-        )
+        has_fixtures = bool(fixture_backed_panels)
+        if has_fixtures and not is_demo:
+            disclosure = (
+                "SYNTHETIC REFERENCE FIXTURE examples enabled alongside real session data. "
+                "Panels marked 'SYNTHETIC REFERENCE FIXTURE' are computed on deterministic "
+                "toy arrays — never real patient metrics."
+            )
+        elif has_fixtures:
+            disclosure = (
+                "SYNTHETIC REFERENCE FIXTURE mode: Signal audit, TRIPOD+AI calibration, "
+                "attribution sanity, survival parity, and cohort integrity cards run live in "
+                "Python on deterministic synthetic reference fixtures."
+            )
+        else:
+            disclosure = (
+                "Real session mode: only panels backed by loaded session data are computed; "
+                "unlinked audits remain explicitly unavailable (no synthetic fixtures substituted)."
+            )
 
         return {
-            "is_synthetic_demo": True,
-            "disclosure": (
-                "Signal audit, TRIPOD+AI calibration/recalibration, attribution sanity, "
-                "survival parity, and cohort integrity cards run live in Python on "
-                "deterministic synthetic reference fixtures unless linked to external CSV data."
-            ),
-            "signal_audit": sig_res.to_dict(),
-            "calibration_tripod": {
-                "raw": raw_cal.to_dict(),
-                "recalibrator": recal.to_dict(),
-                "recalibrated": post_cal.to_dict(),
-            },
-            "selective_classification": sel_res.to_dict(),
-            "attribution_sanity": attr_sanity.to_dict(),
-            "faithfulness_baselines": faith_cmp.to_dict(),
-            "roi_attribution": roi_attr.to_dict(),
+            "is_synthetic_demo": has_fixtures,
+            "has_synthetic_fixtures": has_fixtures,
+            "session_is_synthetic_demo": is_demo,
+            "fixture_backed_panels": fixture_backed_panels,
+            "panel_sources": panel_sources,
+            "unavailable_reasons": unavailable_reasons,
+            "disclosure": disclosure,
+            "signal_audit": signal_audit_dict,
+            "calibration_tripod": calibration_tripod_dict,
+            "selective_classification": selective_cls_dict,
+            "attribution_sanity": attr_sanity_dict,
+            "faithfulness_baselines": faith_baselines_dict,
+            "roi_attribution": roi_attr_dict,
             "perturbation_qa": pert_summary,
-            "cohort_integrity": coh_int.to_dict(),
-            "survival_parity": {
-                "horizon": 24.0,
-                "calibration_raw": surv_cal_raw.to_dict(),
-                "recalibrator": s_recal.to_dict(),
-                "calibration_recalibrated": surv_cal_post.to_dict(),
-                "ibs_raw": ibs_raw.to_dict(),
-                "site_survival": site_surv.to_dict(),
-                "survival_dca": surv_dca.to_dict(),
-            },
+            "cohort_integrity": cohort_integrity_dict,
+            "survival_parity": survival_parity_dict,
             "rt_qa": {
                 "tg263": tg263_payload,
                 "radiobiology": radiobio_payload,
                 "gamma_qa": gamma_payload,
+                "gamma_fallback_reason": gamma_fallback_reason,
             },
         }
 
@@ -3395,6 +3962,14 @@ class StudioWorkspace:
             for m in manifests
             if isinstance(m.get("cache_key"), str) and len(str(m["cache_key"])) == 64
         ]
+        has_model_eval_manifest = any(
+            any(
+                tok in str(m.get("workflow", "")).lower()
+                for tok in ("eval", "model", "predict", "seg")
+            )
+            for m in manifests
+            if isinstance(m.get("cache_key"), str) and len(str(m["cache_key"])) == 64
+        )
         metrics: list[AuditMetricRow] = []
         raw_overall: Any = cohort.get("overall", {}) if cohort is not None else {}
         if isinstance(raw_overall, dict):
@@ -3499,25 +4074,60 @@ class StudioWorkspace:
                 has_perturbation_qa=rel["perturbation_qa"] is not None,
                 has_decision_curve=has_dca,
                 is_synthetic_demo=True,
+                has_model_eval_manifest=has_model_eval_manifest,
                 metadata={"preset_key": self._preset_key},
             )
         else:
             # Real session: strictly report active-session evidence; never spoof demo audits.
+            real_integrity_digest: str | None = None
+            real_has_cal = has_cal
+            real_has_recal = False
+            real_has_site = has_ext
+            real_has_sig = False
+            real_has_pert = False
+            if reliability is not None and not reliability.get("has_synthetic_fixtures", False):
+                sources_map = reliability.get("panel_sources")
+                if isinstance(sources_map, Mapping):
+                    smap = cast(Mapping[str, Any], sources_map)
+                    ci_rel = reliability.get("cohort_integrity")
+                    if smap.get("cohort_integrity") == "session_data" and isinstance(
+                        ci_rel, Mapping
+                    ):
+                        real_integrity_digest = cast(
+                            str | None,
+                            cast(Mapping[str, Any], ci_rel).get("input_digest_sha256"),
+                        )
+                    if smap.get("signal_audit") == "session_data":
+                        real_has_sig = True
+                    if smap.get("calibration_tripod") == "session_data":
+                        real_has_cal = True
+                        real_has_recal = True
+                    if smap.get("survival_parity") == "session_data":
+                        sp_rel = reliability.get("survival_parity")
+                        if isinstance(sp_rel, Mapping):
+                            ss_rel = cast(Mapping[str, Any], sp_rel).get("site_survival")
+                            if isinstance(ss_rel, Mapping) and cast(Mapping[str, Any], ss_rel).get(
+                                "by_site"
+                            ):
+                                real_has_site = True
+                    if smap.get("perturbation_qa") == "session_data":
+                        real_has_pert = True
             report = build_audit_report(
                 report_title=title,
                 run_manifest_digests=run_digests,
                 split_digest_sha256=None,
-                data_integrity_digest_sha256=None,
+                data_integrity_digest_sha256=real_integrity_digest,
                 metrics=metrics,
                 findings=findings,
-                has_calibration=has_cal,
-                has_recalibration=False,
-                has_site_stratified=has_ext,
-                has_signal_audit=False,
+                has_calibration=real_has_cal,
+                has_recalibration=real_has_recal,
+                has_site_stratified=real_has_site,
+                has_signal_audit=real_has_sig,
                 has_attribution_sanity=False,
-                has_perturbation_qa=False,
+                has_perturbation_qa=real_has_pert,
                 has_decision_curve=has_dca,
                 is_synthetic_demo=False,
+                has_model_eval_manifest=has_model_eval_manifest,
                 metadata={"preset_key": self._preset_key, "has_reference_masks": has_ref_masks},
             )
 

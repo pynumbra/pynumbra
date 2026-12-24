@@ -149,14 +149,23 @@ def create_studio_server(
                 return
             if path == "/api/reliability":
                 try:
-                    self._send_json(HTTPStatus.OK, workspace.reliability_audit_payload())
+                    inc_demo = qs.get("include_demo_examples", ["0"])[0] == "1"
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.reliability_audit_payload(include_demo_examples=inc_demo),
+                    )
                 except PyNumbraError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             if path == "/api/audit-report":
                 try:
                     include_rel = qs.get("include_reliability", ["0"])[0] == "1"
-                    rel_payload = workspace.reliability_audit_payload() if include_rel else None
+                    inc_demo = qs.get("include_demo_examples", ["0"])[0] == "1"
+                    rel_payload = (
+                        workspace.reliability_audit_payload(include_demo_examples=inc_demo)
+                        if include_rel
+                        else None
+                    )
                     payload = workspace.audit_report_payload(reliability=rel_payload)
                     if include_rel:
                         payload = {**payload, "reliability": rel_payload}

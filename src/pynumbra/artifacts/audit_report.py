@@ -112,6 +112,7 @@ class AuditReport:
     checklist: tuple[AuditChecklistItem, ...]
     report_digest_sha256: str
     metadata: dict[str, Any]
+    is_synthetic_demo: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the complete audit report to a strict RFC-8259 JSON dictionary."""
@@ -120,6 +121,7 @@ class AuditReport:
             "schema_version": self.schema_version,
             "report_title": self.report_title,
             "report_digest_sha256": self.report_digest_sha256,
+            "is_synthetic_demo": bool(self.is_synthetic_demo),
             "run_manifest_digests": list(self.run_manifest_digests),
             "split_digest_sha256": self.split_digest_sha256,
             "data_integrity_digest_sha256": self.data_integrity_digest_sha256,
@@ -266,6 +268,7 @@ def _auto_checklist(
     has_perturbation_qa: bool,
     has_decision_curve: bool,
     is_synthetic_demo: bool,
+    has_model_eval_manifest: bool | None = None,
 ) -> tuple[AuditChecklistItem, ...]:
     finding_codes = {f.code for f in findings}
     blocking_set = {
@@ -355,7 +358,16 @@ def _auto_checklist(
             criterion="Reproducible RunManifest SHA-256 digests attached",
             status="passed" if len(run_manifest_digests) > 0 else "unverified",
             evidence=(
-                f"{len(run_manifest_digests)} RunManifest digest(s) attached."
+                (
+                    f"{len(run_manifest_digests)} model-evaluation RunManifest digest(s) attached."
+                    if has_model_eval_manifest is True
+                    else (
+                        f"{len(run_manifest_digests)} session/ingestion RunManifest digest(s) "
+                        "attached (no model-evaluation RunManifest)."
+                        if has_model_eval_manifest is False
+                        else f"{len(run_manifest_digests)} RunManifest digest(s) attached."
+                    )
+                )
                 if run_manifest_digests
                 else "No RunManifest digest attached."
             ),
@@ -404,22 +416,35 @@ def _auto_checklist(
                 else "Perturbation stability QA not linked."
             ),
         ),
+    ]
+    n_upstream_total = len(items)
+    n_upstream_unverified = sum(1 for item in items if item.status == "unverified")
+    if error_codes:
+        g1_status: ChecklistStatus = "failed"
+        g1_evidence = f"Error findings present: {error_codes}"
+    elif n_upstream_unverified > 0:
+        g1_status = "unverified"
+        demo_note = " (synthetic demo fixture disclosed)" if is_synthetic_demo else ""
+        g1_evidence = (
+            f"0 errors among checked items; {n_upstream_unverified} of {n_upstream_total} "
+            f"upstream gates unverified{demo_note}."
+        )
+    else:
+        g1_status = "passed"
+        g1_evidence = (
+            "Zero error findings; all upstream gates verified (synthetic demo fixture disclosed)."
+            if is_synthetic_demo
+            else "Zero error findings; all upstream gates verified."
+        )
+    items.append(
         AuditChecklistItem(
             guideline="FUTURE-AI (2025)",
             item_id="FUTURE-G1",
             criterion="No unresolved error-level audit findings; provenance disclosed",
-            status="failed" if error_codes else "passed",
-            evidence=(
-                f"Error findings present: {error_codes}"
-                if error_codes
-                else (
-                    "Zero error findings (synthetic demo fixture disclosed)."
-                    if is_synthetic_demo
-                    else "Zero error findings."
-                )
-            ),
-        ),
-    ]
+            status=g1_status,
+            evidence=g1_evidence,
+        )
+    )
     return tuple(items)
 
 
@@ -439,6 +464,7 @@ def build_audit_report(
     has_perturbation_qa: bool = False,
     has_decision_curve: bool = False,
     is_synthetic_demo: bool = False,
+    has_model_eval_manifest: bool | None = None,
     metadata: Mapping[str, Any] | None = None,
 ) -> AuditReport:
     """Compile a deterministic, identifier-free :class:`AuditReport` with checklists."""
@@ -462,12 +488,14 @@ def build_audit_report(
         has_perturbation_qa=has_perturbation_qa,
         has_decision_curve=has_decision_curve,
         is_synthetic_demo=is_synthetic_demo,
+        has_model_eval_manifest=has_model_eval_manifest,
     )
 
     canonical_payload = {
         "schema": AUDIT_REPORT_SCHEMA,
         "schema_version": AUDIT_REPORT_SCHEMA_VERSION,
         "report_title": report_title.strip(),
+        "is_synthetic_demo": bool(is_synthetic_demo),
         "run_manifest_digests": list(clean_digests),
         "split_digest_sha256": split_digest_sha256,
         "data_integrity_digest_sha256": data_integrity_digest_sha256,
@@ -494,6 +522,7 @@ def build_audit_report(
         checklist=checklist,
         report_digest_sha256=digest,
         metadata=meta_dict,
+        is_synthetic_demo=bool(is_synthetic_demo),
     )
 
 

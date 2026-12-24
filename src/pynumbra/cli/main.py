@@ -11,7 +11,11 @@ Exit codes
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
+import math
+import os
 import re
 import sys
 from collections import Counter
@@ -495,10 +499,40 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run against a deterministic synthetic multi-site fixture.",
     )
     sig_p.add_argument(
+        "--csv",
+        type=Path,
+        default=None,
+        help="Path to pseudonymized cohort CSV file (alternative to --demo).",
+    )
+    sig_p.add_argument(
+        "--site-col",
+        type=str,
+        default=None,
+        help="CSV column containing site identifiers (>= 2 distinct sites required).",
+    )
+    sig_p.add_argument(
+        "--label-col",
+        type=str,
+        default=None,
+        help="CSV column containing binary outcome labels (0/1).",
+    )
+    sig_p.add_argument(
+        "--patient-col",
+        type=str,
+        default=None,
+        help="Optional CSV column for patient clustering (pseudonymized before output).",
+    )
+    sig_p.add_argument(
+        "--feature-cols",
+        type=str,
+        default=None,
+        help="Optional comma-separated numeric feature columns (defaults to remaining numeric).",
+    )
+    sig_p.add_argument(
         "--bootstrap",
         type=int,
-        default=100,
-        help="Paired bootstrap resamples per feature for delta-AUROC CIs/p-values (default: 100).",
+        default=400,
+        help="Paired bootstrap resamples per feature for delta-AUROC CIs/p-values (default: 400).",
     )
     sig_p.add_argument("--seed", type=int, default=42, help="Deterministic seed (default: 42).")
     sig_p.add_argument("--out", type=Path, default=None, help="Optional output JSON path.")
@@ -513,11 +547,42 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run against a deterministic synthetic classification fixture.",
     )
     cal_p.add_argument(
+        "--csv",
+        type=Path,
+        default=None,
+        help="Path to pseudonymized prediction CSV file (alternative to --demo).",
+    )
+    cal_p.add_argument(
+        "--label-col",
+        type=str,
+        default=None,
+        help="CSV column containing binary outcome labels (0/1).",
+    )
+    cal_p.add_argument(
+        "--prob-col",
+        type=str,
+        default=None,
+        help="CSV column containing predicted probabilities in [0, 1].",
+    )
+    cal_p.add_argument(
+        "--fit-mask-col",
+        type=str,
+        default=None,
+        help="Optional CSV column marking recalibration fit (1/fit) vs eval (0/eval) rows.",
+    )
+    cal_p.add_argument(
+        "--n-bins",
+        type=int,
+        default=4,
+        help="Number of reliability bins (default: 4).",
+    )
+    cal_p.add_argument(
         "--method",
         choices=("intercept", "platt", "temperature"),
         default="platt",
         help="Out-of-sample recalibration method (default: platt).",
     )
+    cal_p.add_argument("--seed", type=int, default=42, help="Deterministic seed (default: 42).")
     cal_p.add_argument("--out", type=Path, default=None, help="Optional output JSON path.")
 
     coh_p = audit_sub.add_parser(
@@ -528,6 +593,48 @@ def _build_parser() -> argparse.ArgumentParser:
         "--demo",
         action="store_true",
         help="Run against a deterministic synthetic multi-site cohort fixture.",
+    )
+    coh_p.add_argument(
+        "--csv",
+        type=Path,
+        default=None,
+        help="Path to cohort CSV file (patient IDs are pseudonymized before output).",
+    )
+    coh_p.add_argument(
+        "--patient-col",
+        type=str,
+        default=None,
+        help="CSV column containing patient identifiers (required with --csv).",
+    )
+    coh_p.add_argument(
+        "--site-col",
+        type=str,
+        default=None,
+        help="Optional CSV column containing site identifiers.",
+    )
+    coh_p.add_argument(
+        "--timepoint-col",
+        type=str,
+        default=None,
+        help="Optional CSV column containing visit/timepoint identifiers.",
+    )
+    coh_p.add_argument(
+        "--label-col",
+        type=str,
+        default=None,
+        help="Optional CSV column containing binary outcome labels (0/1).",
+    )
+    coh_p.add_argument(
+        "--feature-cols",
+        type=str,
+        default=None,
+        help="Optional comma-separated feature columns (defaults to remaining non-ID columns).",
+    )
+    coh_p.add_argument(
+        "--label-source-cols",
+        type=str,
+        default=None,
+        help="Optional comma-separated binary label-source columns for discordance auditing.",
     )
     coh_p.add_argument(
         "--format",
@@ -546,6 +653,57 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Build a deterministic synthetic AuditReport demonstrating all checklists.",
     )
+    rep_p.add_argument(
+        "--cohort-csv",
+        type=Path,
+        default=None,
+        help="Optional pseudonymized cohort CSV to audit (alternative to --demo).",
+    )
+    rep_p.add_argument(
+        "--run-manifest",
+        type=Path,
+        action="append",
+        default=[],
+        help="Optional RunManifest JSON file(s) to link via SHA-256 digest (repeatable).",
+    )
+    rep_p.add_argument("--patient-col", type=str, default=None, help="Patient ID CSV column.")
+    rep_p.add_argument("--site-col", type=str, default=None, help="Site ID CSV column.")
+    rep_p.add_argument("--timepoint-col", type=str, default=None, help="Timepoint CSV column.")
+    rep_p.add_argument("--label-col", type=str, default=None, help="Binary label CSV column.")
+    rep_p.add_argument("--prob-col", type=str, default=None, help="Probability [0,1] CSV column.")
+    rep_p.add_argument("--time-col", type=str, default=None, help="Survival time CSV column.")
+    rep_p.add_argument("--event-col", type=str, default=None, help="Survival event CSV column.")
+    rep_p.add_argument(
+        "--feature-cols",
+        type=str,
+        default=None,
+        help="Optional comma-separated feature columns for signal/integrity checks.",
+    )
+    rep_p.add_argument(
+        "--label-source-cols",
+        type=str,
+        default=None,
+        help="Optional comma-separated binary label-source columns for discordance auditing.",
+    )
+    rep_p.add_argument(
+        "--split-digest",
+        type=str,
+        default=None,
+        help="Optional SHA-256 split digest (64 hex characters).",
+    )
+    rep_p.add_argument(
+        "--title",
+        type=str,
+        default=None,
+        help="Optional report title.",
+    )
+    rep_p.add_argument(
+        "--bootstrap",
+        type=int,
+        default=400,
+        help="Bootstrap resamples for signal audit when running on --cohort-csv (default: 400).",
+    )
+    rep_p.add_argument("--seed", type=int, default=42, help="Deterministic seed (default: 42).")
     rep_p.add_argument(
         "--out-dir",
         type=Path,
@@ -642,12 +800,15 @@ def _handle_discover(args: argparse.Namespace) -> int:
         header = f"{'KEY':<14} {'MOD':<8} {'INST':>5} {'SHAPE':>11}  SOP CLASS"
         print(header)
         print("-" * len(header))
+        non_pixel_modalities = {"RTSTRUCT", "RTPLAN", "REG", "SR", "PR", "KO"}
         for item in discovery.series:
             if item.rows is not None and item.columns is not None:
                 if item.n_frames is not None and item.n_frames > 1:
                     dims = f"{item.n_frames}x{item.rows}x{item.columns}"
                 else:
                     dims = f"{item.rows}x{item.columns}"
+            elif item.modality.upper() in non_pixel_modalities:
+                dims = "—"
             else:
                 dims = "inconsistent"
             print(
@@ -1835,6 +1996,27 @@ def _assemble_tabular_studio_session(
             "n_samples": n_samples,
             "time_unit": "months",
         }
+        cb_feat_tbl = cb_cohort.clinical
+        n_audit_rows = min(n_samples, 2000)
+        n_audit_cols = min(len(cb_feat_tbl.feature_names), 40)
+        audit_data: dict[str, Any] = {
+            "patient_ids": list(cb_cohort.patient_ids[:n_audit_rows]),
+            "site_ids": (
+                list(primary_sg_values[:n_audit_rows]) if primary_sg_values is not None else None
+            ),
+            "labels": None,
+            "scores": None,
+            "event_times": [float(v) for v in cb_cohort.event_times_months[:n_audit_rows]],
+            "event_observed": [int(v) for v in cb_cohort.event_observed[:n_audit_rows]],
+            "feature_names": list(cb_feat_tbl.feature_names[:n_audit_cols]),
+            "feature_values": [
+                [
+                    None if not math.isfinite(float(val)) else float(val)
+                    for val in cb_feat_tbl.values[r_idx, :n_audit_cols]
+                ]
+                for r_idx in range(n_audit_rows)
+            ],
+        }
     else:
         csv_cohort = load_cohort_csv(
             target,
@@ -1948,6 +2130,45 @@ def _assemble_tabular_studio_session(
             "subgroup_col": subgroup_col,
             "time_unit": resolved_time_unit,
         }
+        csv_feat_tbl = csv_cohort.features
+        n_audit_rows = min(n_samples, 2000)
+        n_audit_cols = min(len(csv_feat_tbl.feature_names), 40)
+        audit_data = {
+            "patient_ids": list(csv_cohort.patient_ids[:n_audit_rows]),
+            "site_ids": (
+                list(csv_cohort.subgroups[:n_audit_rows])
+                if csv_cohort.subgroups is not None
+                else None
+            ),
+            "labels": (
+                [int(v) for v in csv_cohort.labels[:n_audit_rows]]
+                if csv_cohort.labels is not None
+                else None
+            ),
+            "scores": (
+                [float(v) for v in csv_cohort.scores[:n_audit_rows]]
+                if csv_cohort.scores is not None
+                else None
+            ),
+            "event_times": (
+                [float(v) for v in csv_cohort.event_times[:n_audit_rows]]
+                if csv_cohort.event_times is not None
+                else None
+            ),
+            "event_observed": (
+                [int(v) for v in csv_cohort.event_observed[:n_audit_rows]]
+                if csv_cohort.event_observed is not None
+                else None
+            ),
+            "feature_names": list(csv_feat_tbl.feature_names[:n_audit_cols]),
+            "feature_values": [
+                [
+                    None if not math.isfinite(float(val)) else float(val)
+                    for val in csv_feat_tbl.values[r_idx, :n_audit_cols]
+                ]
+                for r_idx in range(n_audit_rows)
+            ],
+        }
 
     n_features_total = sum(int(m["n_features"]) for m in modalities)
     tabular_payload: dict[str, Any] = {
@@ -1970,6 +2191,7 @@ def _assemble_tabular_studio_session(
         "rows_truncated": n_samples > len(rows_preview),
         "n_rows_shown": len(rows_preview),
         "rows": rows_preview,
+        "audit_data": audit_data,
         "lineage": lineage_list,
         "findings": [f.to_dict() for f in findings],
     }
@@ -2113,6 +2335,215 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 2
 
 
+_AUDIT_MISSING_TOKENS = frozenset({"", "na", "n/a", "nan", "null", "none", "."})
+_AUDIT_COLLAPSE_SENTINELS = frozenset(
+    {"", "na", "n/a", "nan", "null", "none", "unknown", "unk", "missing", "anon", "anonymous"}
+)
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write UTF-8 text atomically via a sibling temporary file and ``os.replace``."""
+    target = path.expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.tmp.{os.getpid()}")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _load_audit_csv(path: Path) -> tuple[list[str], list[dict[str, str]], str]:
+    """Read a UTF-8 CSV table with strict header validation and return SHA-256 digest."""
+    target = path.expanduser()
+    if not target.exists() or not target.is_file():
+        raise InputError(f"Audit CSV file does not exist: {target.name}")
+    digest = sha256_file(target)
+    try:
+        with target.open("r", encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if reader.fieldnames is None:
+                raise InputError(f"Audit CSV file is empty or missing header: {target.name}")
+            headers = [str(h).strip() for h in reader.fieldnames]
+            if any(not h for h in headers):
+                raise InputError("Audit CSV header contains an empty column name.")
+            if len(set(headers)) != len(headers):
+                raise InputError("Audit CSV header contains duplicate column names.")
+            rows: list[dict[str, str]] = []
+            for raw_row in reader:
+                cleaned = {h: str(raw_row.get(h, "") or "").strip() for h in headers}
+                rows.append(cleaned)
+    except UnicodeDecodeError as exc:
+        raise InputError(f"Audit CSV must be valid UTF-8: {exc}") from exc
+    if not rows:
+        raise InputError(f"Audit CSV file contains zero data rows: {target.name}")
+    return headers, rows, digest
+
+
+def _parse_csv_col_list(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    cols = [c.strip() for c in raw.split(",") if c.strip()]
+    if not cols:
+        raise InputError("Comma-separated column list cannot be empty.")
+    if len(set(cols)) != len(cols):
+        raise InputError("Comma-separated column list contains duplicates.")
+    return cols
+
+
+def _require_csv_columns(headers: Sequence[str], required: Sequence[str]) -> None:
+    hset = set(headers)
+    missing = [c for c in required if c not in hset]
+    if missing:
+        raise InputError(f"Missing required CSV column(s): {missing}.")
+
+
+def _pseudonymize_audit_patient_ids(raw_values: Sequence[str]) -> list[str]:
+    """Map raw patient IDs to sequential ``PAT_0000`` tokens while keeping collapse sentinels."""
+    mapping: dict[str, str] = {}
+    out: list[str] = []
+    for raw in raw_values:
+        stripped = raw.strip()
+        if stripped.lower() in _AUDIT_COLLAPSE_SENTINELS:
+            out.append("UNKNOWN" if stripped else "")
+            continue
+        if stripped not in mapping:
+            mapping[stripped] = f"PAT_{len(mapping):04d}"
+        out.append(mapping[stripped])
+    return out
+
+
+def _parse_optional_float_cell(raw: str) -> float | None:
+    if raw.strip().lower() in _AUDIT_MISSING_TOKENS:
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _parse_binary_label_column(rows: Sequence[Mapping[str, str]], col: str) -> NDArray[np.int64]:
+    vals: list[int] = []
+    for idx, row in enumerate(rows):
+        token = row[col].strip()
+        if token in {"0", "0.0"}:
+            vals.append(0)
+        elif token in {"1", "1.0"}:
+            vals.append(1)
+        else:
+            raise InputError(
+                f"Column {col!r} must contain only binary {{0, 1}} values (invalid at row {idx})."
+            )
+    arr = np.asarray(vals, dtype=np.int64)
+    if np.unique(arr).size < 2:
+        raise InputError(f"Column {col!r} must contain both binary classes (0 and 1).")
+    return arr
+
+
+def _parse_unit_prob_column(rows: Sequence[Mapping[str, str]], col: str) -> NDArray[np.float64]:
+    vals: list[float] = []
+    for idx, row in enumerate(rows):
+        fval = _parse_optional_float_cell(row[col])
+        if fval is None or not (0.0 <= fval <= 1.0):
+            raise InputError(
+                f"Column {col!r} must contain finite probabilities in [0, 1] "
+                f"(invalid at row {idx})."
+            )
+        vals.append(fval)
+    return np.asarray(vals, dtype=np.float64)
+
+
+def _stratified_audit_split(
+    y_arr: NDArray[np.int64], *, seed: int = 42
+) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    pos = np.flatnonzero(y_arr == 1)
+    neg = np.flatnonzero(y_arr == 0)
+    if pos.size < 4 or neg.size < 4:
+        raise InputError(
+            "Out-of-sample recalibration split requires >= 4 rows per binary class "
+            "(or provide --fit-mask-col)."
+        )
+    rng = np.random.default_rng(seed)
+    pp = rng.permutation(pos)
+    np_ = rng.permutation(neg)
+    fit_idx = np.sort(np.concatenate([pp[: pp.size // 2], np_[: np_.size // 2]]))
+    ev_idx = np.sort(np.concatenate([pp[pp.size // 2 :], np_[np_.size // 2 :]]))
+    return fit_idx, ev_idx
+
+
+def _extract_numeric_feature_matrix(
+    headers: Sequence[str],
+    rows: Sequence[Mapping[str, str]],
+    *,
+    excluded_cols: set[str],
+    explicit_cols: Sequence[str] | None,
+) -> tuple[list[str], NDArray[np.float64]]:
+    if explicit_cols is not None:
+        _require_csv_columns(headers, explicit_cols)
+        candidate_cols = list(explicit_cols)
+    else:
+        candidate_cols = [h for h in headers if h not in excluded_cols]
+
+    kept_names: list[str] = []
+    kept_columns: list[list[float]] = []
+    for col in candidate_cols:
+        parsed: list[float] = []
+        valid_col = True
+        n_non_missing = 0
+        for row in rows:
+            tok = row[col].strip()
+            if tok.lower() in _AUDIT_MISSING_TOKENS:
+                parsed.append(float("nan"))
+                continue
+            try:
+                fval = float(tok)
+            except ValueError:
+                valid_col = False
+                break
+            if not math.isfinite(fval):
+                valid_col = False
+                break
+            parsed.append(fval)
+            n_non_missing += 1
+        if explicit_cols is not None and not valid_col:
+            raise InputError(f"Requested numeric feature column {col!r} contains non-numeric text.")
+        if valid_col and n_non_missing > 0:
+            kept_names.append(col)
+            kept_columns.append(parsed)
+    if not kept_names:
+        raise InputError("No numeric feature columns available for audit.")
+    return kept_names, np.column_stack([np.asarray(c, dtype=np.float64) for c in kept_columns])
+
+
+def _extract_manifest_digest(manifest_path: Path) -> tuple[str, bool]:
+    """Read a RunManifest JSON file and return ``(sha256_digest, is_model_eval)``."""
+    target = manifest_path.expanduser()
+    if not target.exists() or not target.is_file():
+        raise InputError(f"RunManifest file does not exist: {target.name}")
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InputError(f"Invalid RunManifest JSON ({target.name}): {exc}") from exc
+    if not isinstance(raw, dict):
+        raise InputError(f"RunManifest JSON must be an object: {target.name}")
+    raw_map = cast(dict[str, Any], raw)
+    ck = raw_map.get("cache_key")
+    if isinstance(ck, str) and re.fullmatch(r"[0-9a-f]{64}", ck):
+        digest = ck
+    else:
+        digest = hashlib.sha256(
+            json.dumps(raw_map, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+    wf = str(raw_map.get("workflow", "")).lower()
+    is_model_eval = any(tok in wf for tok in ("eval", "model", "predict", "seg"))
+    return digest, is_model_eval
+
+
 def _handle_audit(args: argparse.Namespace) -> int:
     from pynumbra.analysis.signal_audit import audit_feature_signals
     from pynumbra.analysis.uncertainty import (
@@ -2126,153 +2557,612 @@ def _handle_audit(args: argparse.Namespace) -> int:
         write_audit_report,
     )
     from pynumbra.evaluation.cohort_integrity import audit_cohort_integrity
+    from pynumbra.evaluation.decision import evaluate_survival_decision_curve
+    from pynumbra.evaluation.survival import (
+        compute_integrated_brier_score,
+        evaluate_site_survival,
+        evaluate_survival_calibration,
+        fit_survival_recalibrator,
+    )
 
     cmd = args.audit_command
-    if not getattr(args, "demo", False):
-        raise InputError(
-            f"'pynumbra audit {cmd}' currently requires --demo to run against the built-in "
-            "synthetic fixture (real-data CLI input flags are not yet supported)."
-        )
+    is_demo = bool(getattr(args, "demo", False))
+    csv_path: Path | None = getattr(args, "csv", None)
+    cohort_csv_path: Path | None = getattr(args, "cohort_csv", None)
+    run_manifest_paths: list[Path] = list(getattr(args, "run_manifest", None) or [])
+
     if cmd == "signal":
-        rng = np.random.default_rng(int(args.seed))
-        n = 80
-        sites = np.array(["site_a"] * 40 + ["site_b"] * 40)
-        y = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
-        bio_feat = y * 1.4 + rng.normal(0.0, 0.8, size=n)
-        shortcut_feat = (sites == "site_b").astype(np.float64) * 2.5 + rng.normal(0.0, 0.5, size=n)
-        noise_feat = rng.normal(0.0, 1.0, size=n)
-        tbl = FeatureTable(
-            values=np.column_stack([bio_feat, shortcut_feat, noise_feat]),
-            feature_names=("bio_signal", "scanner_shift", "null_noise"),
-            sample_ids=tuple(f"S_{i:03d}" for i in range(n)),
-            patient_ids=tuple(f"P_{i:03d}" for i in range(n)),
-            modality="synthetic_demo",
-        )
-        res = audit_feature_signals(
-            tbl,
-            y,
-            sites,
-            feature_groups={"all": tbl.feature_names},
-            n_bootstrap=int(args.bootstrap),
-            seed=int(args.seed),
-        )
-        payload = res.to_dict()
-        payload["is_synthetic_demo"] = True
+        if is_demo and csv_path is not None:
+            raise InputError(
+                "Specify either --demo or --csv for 'pynumbra audit signal', not both."
+            )
+        if not is_demo and csv_path is None:
+            raise InputError(
+                "'pynumbra audit signal' requires either --demo or --csv with "
+                "--site-col and --label-col."
+            )
+        if is_demo:
+            rng = np.random.default_rng(int(args.seed))
+            n = 80
+            sites = np.array(["site_a"] * 40 + ["site_b"] * 40)
+            y = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
+            bio_feat = y * 1.4 + rng.normal(0.0, 0.8, size=n)
+            shortcut_feat = (sites == "site_b").astype(np.float64) * 2.5 + rng.normal(
+                0.0, 0.5, size=n
+            )
+            noise_feat = rng.normal(0.0, 1.0, size=n)
+            tbl = FeatureTable(
+                values=np.column_stack([bio_feat, shortcut_feat, noise_feat]),
+                feature_names=("bio_signal", "scanner_shift", "null_noise"),
+                sample_ids=tuple(f"S_{i:03d}" for i in range(n)),
+                patient_ids=tuple(f"P_{i:03d}" for i in range(n)),
+                modality="synthetic_demo",
+            )
+            res = audit_feature_signals(
+                tbl,
+                y,
+                sites,
+                feature_groups={"all": tbl.feature_names},
+                n_bootstrap=int(args.bootstrap),
+                seed=int(args.seed),
+            )
+            payload = res.to_dict()
+            payload["is_synthetic_demo"] = True
+        else:
+            assert csv_path is not None
+            if not args.site_col or not args.label_col:
+                raise InputError(
+                    "'pynumbra audit signal --csv' requires both --site-col and --label-col."
+                )
+            headers, rows, src_sha = _load_audit_csv(csv_path)
+            req = [args.site_col, args.label_col]
+            if args.patient_col:
+                req.append(args.patient_col)
+            _require_csv_columns(headers, req)
+            y = _parse_binary_label_column(rows, args.label_col)
+            site_vals = [r[args.site_col] or "MISSING" for r in rows]
+            if len(set(site_vals)) < 2:
+                raise InputError(
+                    f"Column {args.site_col!r} must contain at least 2 distinct site values."
+                )
+            pids = (
+                _pseudonymize_audit_patient_ids([r[args.patient_col] for r in rows])
+                if args.patient_col
+                else [f"PAT_{i:04d}" for i in range(len(rows))]
+            )
+            excl = {args.site_col, args.label_col}
+            if args.patient_col:
+                excl.add(args.patient_col)
+            explicit_fcols = _parse_csv_col_list(args.feature_cols)
+            fnames, fmat = _extract_numeric_feature_matrix(
+                headers, rows, excluded_cols=excl, explicit_cols=explicit_fcols
+            )
+            tbl = FeatureTable(
+                values=fmat,
+                feature_names=tuple(fnames),
+                sample_ids=tuple(f"CASE_{i:04d}" for i in range(len(rows))),
+                patient_ids=tuple(pids),
+                modality="cohort_csv",
+            )
+            n_r = len(rows)
+            res = audit_feature_signals(
+                tbl,
+                y,
+                site_vals,
+                feature_groups={"all": tbl.feature_names},
+                min_site_samples=max(2, min(15, n_r // 4)),
+                min_stratum_samples=max(2, min(10, n_r // 8)),
+                n_bootstrap=int(args.bootstrap),
+                seed=int(args.seed),
+            )
+            payload = res.to_dict()
+            payload["is_synthetic_demo"] = False
+            payload["source_file_sha256"] = src_sha
         text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.out is not None:
-            Path(args.out).write_text(text, encoding="utf-8")
+            _write_text_atomic(Path(args.out), text)
         else:
             print(text, end="")
         return 0
 
     if cmd == "calibration":
-        probs_fit = np.array(
-            [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
-        )
-        y_fit = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
-        probs_ev = np.array(
-            [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
-        )
-        y_ev = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
-        raw_cal = calibration_metrics(probs_ev, y_ev, n_bins=4)
+        if is_demo and csv_path is not None:
+            raise InputError(
+                "Specify either --demo or --csv for 'pynumbra audit calibration', not both."
+            )
+        if not is_demo and csv_path is None:
+            raise InputError(
+                "'pynumbra audit calibration' requires either --demo or --csv with "
+                "--label-col and --prob-col."
+            )
+        if is_demo:
+            probs_fit = np.array(
+                [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
+            )
+            y_fit = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+            probs_ev = np.array(
+                [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
+            )
+            y_ev = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+            n_bins = int(args.n_bins)
+            split_mode = "synthetic_fixed_fit_eval"
+            src_sha_opt: str | None = None
+        else:
+            assert csv_path is not None
+            if not args.label_col or not args.prob_col:
+                raise InputError(
+                    "'pynumbra audit calibration --csv' requires both --label-col and --prob-col."
+                )
+            headers, rows, src_sha_opt = _load_audit_csv(csv_path)
+            req = [args.label_col, args.prob_col]
+            if args.fit_mask_col:
+                req.append(args.fit_mask_col)
+            _require_csv_columns(headers, req)
+            y_all = _parse_binary_label_column(rows, args.label_col)
+            p_all = _parse_unit_prob_column(rows, args.prob_col)
+            if args.fit_mask_col:
+                fit_mask_list: list[bool] = []
+                for idx, row in enumerate(rows):
+                    tok = row[args.fit_mask_col].strip().lower()
+                    if tok in {"1", "true", "fit", "train"}:
+                        fit_mask_list.append(True)
+                    elif tok in {"0", "false", "eval", "val", "test"}:
+                        fit_mask_list.append(False)
+                    else:
+                        raise InputError(
+                            f"Invalid value in --fit-mask-col {args.fit_mask_col!r} at row {idx}."
+                        )
+                fmask = np.asarray(fit_mask_list, dtype=bool)
+                fit_idx = np.flatnonzero(fmask)
+                ev_idx = np.flatnonzero(~fmask)
+                if fit_idx.size < 2 or ev_idx.size < 2:
+                    raise InputError("Both fit and eval splits must contain >= 2 rows.")
+                split_mode = f"column:{args.fit_mask_col}"
+            else:
+                fit_idx, ev_idx = _stratified_audit_split(y_all, seed=int(args.seed))
+                split_mode = f"stratified_50_50_seed_{int(args.seed)}"
+            probs_fit, y_fit = p_all[fit_idx], y_all[fit_idx]
+            probs_ev, y_ev = p_all[ev_idx], y_all[ev_idx]
+            n_bins = min(int(args.n_bins), max(2, int(ev_idx.size // 2)))
+
+        raw_cal = calibration_metrics(probs_ev, y_ev, n_bins=n_bins)
         recal = fit_probability_recalibrator(probs_fit, y_fit, method=args.method)
         recal_probs = recal.transform(probs_ev)
-        post_cal = calibration_metrics(recal_probs, y_ev, n_bins=4)
+        post_cal = calibration_metrics(recal_probs, y_ev, n_bins=n_bins)
         unc = 1.0 - np.abs(recal_probs - 0.5) * 2.0
         sel = selective_classification_curve(
             y_ev, recal_probs, uncertainties=unc, coverages=(1.0, 0.75, 0.5)
         )
         payload = {
-            "is_synthetic_demo": True,
+            "is_synthetic_demo": is_demo,
             "method": args.method,
+            "split_mode": split_mode,
             "raw_calibration": raw_cal.to_dict(),
             "recalibrator": recal.to_dict(),
             "recalibrated_calibration": post_cal.to_dict(),
             "selective_classification": sel.to_dict(),
         }
+        if src_sha_opt is not None:
+            payload["source_file_sha256"] = src_sha_opt
         text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.out is not None:
-            Path(args.out).write_text(text, encoding="utf-8")
+            _write_text_atomic(Path(args.out), text)
         else:
             print(text, end="")
         return 0
 
     if cmd == "cohort":
-        report = audit_cohort_integrity(
-            patient_ids=["P01", "P02", "P03", "P04", "UNKNOWN", "UNKNOWN"],
-            site_ids=["site_a", "site_a", "site_b", "site_b", "site_b", "site_b"],
-            timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
-            features={
-                "biomarker_a": [1.0, 1.2, None, None, None, 2.8],
-                "age_yr": [62.0, 65.0, 71.0, 74.0, 70.0, 73.0],
-            },
-            labels=[0, 0, 1, 1, 1, 1],
-            label_sources={
-                "registry": [0, 0, 1, 1, 1, 0],
-                "pathology": [0, 0, 1, 1, 1, 1],
-            },
-        )
+        if is_demo and csv_path is not None:
+            raise InputError(
+                "Specify either --demo or --csv for 'pynumbra audit cohort', not both."
+            )
+        if not is_demo and csv_path is None:
+            raise InputError(
+                "'pynumbra audit cohort' requires either --demo or --csv with --patient-col."
+            )
+        if is_demo:
+            report = audit_cohort_integrity(
+                patient_ids=["P01", "P02", "P03", "P04", "UNKNOWN", "UNKNOWN"],
+                site_ids=["site_a", "site_a", "site_b", "site_b", "site_b", "site_b"],
+                timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
+                features={
+                    "biomarker_a": [1.0, 1.2, None, None, None, 2.8],
+                    "age_yr": [62.0, 65.0, 71.0, 74.0, 70.0, 73.0],
+                },
+                labels=[0, 0, 1, 1, 1, 1],
+                label_sources={
+                    "registry": [0, 0, 1, 1, 1, 0],
+                    "pathology": [0, 0, 1, 1, 1, 1],
+                },
+            )
+            src_sha_coh: str | None = None
+        else:
+            assert csv_path is not None
+            if not args.patient_col:
+                raise InputError("'pynumbra audit cohort --csv' requires --patient-col.")
+            headers, rows, src_sha_coh = _load_audit_csv(csv_path)
+            req = [args.patient_col]
+            for opt_col in (args.site_col, args.timepoint_col, args.label_col):
+                if opt_col:
+                    req.append(opt_col)
+            src_cols = _parse_csv_col_list(args.label_source_cols)
+            if src_cols:
+                req.extend(src_cols)
+            explicit_fcols = _parse_csv_col_list(args.feature_cols)
+            if explicit_fcols:
+                req.extend(explicit_fcols)
+            _require_csv_columns(headers, req)
+
+            pids = _pseudonymize_audit_patient_ids([r[args.patient_col] for r in rows])
+            site_list = [r[args.site_col] or "MISSING" for r in rows] if args.site_col else None
+            tp_list = [r[args.timepoint_col] or "tp0" for r in rows] if args.timepoint_col else None
+            label_list: list[int] | None = None
+            if args.label_col:
+                label_list = [int(v) for v in _parse_binary_label_column(rows, args.label_col)]
+            label_sources_map: dict[str, list[int]] | None = None
+            if src_cols:
+                label_sources_map = {}
+                for sc in src_cols:
+                    parsed_sc: list[int] = []
+                    for r in rows:
+                        tok = r[sc].strip()
+                        if tok in {"0", "0.0"}:
+                            parsed_sc.append(0)
+                        elif tok in {"1", "1.0"}:
+                            parsed_sc.append(1)
+                        else:
+                            raise InputError(
+                                f"Label-source column {sc!r} must contain only binary {{0, 1}}."
+                            )
+                    label_sources_map[sc] = parsed_sc
+            excl = set(req)
+            feat_cols = (
+                explicit_fcols
+                if explicit_fcols is not None
+                else [h for h in headers if h not in excl]
+            )
+            features_map: dict[str, list[float | None]] = {}
+            for fc in feat_cols:
+                features_map[fc] = [_parse_optional_float_cell(r[fc]) for r in rows]
+
+            report = audit_cohort_integrity(
+                patient_ids=pids,
+                site_ids=site_list,
+                timepoints=tp_list,
+                features=features_map if features_map else None,
+                labels=label_list,
+                label_sources=label_sources_map,
+            )
         if args.format == "markdown":
             text = report.to_markdown()
         else:
             coh_payload = report.to_dict()
-            coh_payload["is_synthetic_demo"] = True
+            coh_payload["is_synthetic_demo"] = is_demo
+            if src_sha_coh is not None:
+                coh_payload["source_file_sha256"] = src_sha_coh
             text = json.dumps(coh_payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.out is not None:
-            Path(args.out).write_text(text, encoding="utf-8")
+            _write_text_atomic(Path(args.out), text)
         else:
             print(text, end="")
         return 0
 
     if cmd == "report":
-        rm = build_run_manifest(
-            run_id="audit-demo-0001",
-            workflow="audit_demo",
-            status="completed",
-            model={"name": "pynumbra_demo_audit", "framework": "numpy"},
-            parameters={"seed": 42},
-        )
-        rep = build_audit_report(
-            report_title="PyNumbra Synthetic Multi-Site Audit Report",
-            run_manifest_digests=[rm.cache_key()],
-            split_digest_sha256="0" * 64,
-            data_integrity_digest_sha256="1" * 64,
-            metrics=[
-                AuditMetricRow(
-                    scope="pooled",
-                    metric_name="auroc",
-                    value=0.84,
-                    ci_low=0.76,
-                    ci_high=0.91,
-                    n_samples=80,
-                    notes="Synthetic demo cohort",
-                ),
-                AuditMetricRow(
-                    scope="site_a",
-                    metric_name="auroc",
-                    value=0.86,
-                    ci_low=0.74,
-                    ci_high=0.95,
-                    n_samples=40,
-                ),
-                AuditMetricRow(
-                    scope="site_b",
-                    metric_name="auroc",
-                    value=0.81,
-                    ci_low=0.69,
-                    ci_high=0.91,
-                    n_samples=40,
-                ),
-            ],
-            has_calibration=True,
-            has_recalibration=True,
-            has_site_stratified=True,
-            has_signal_audit=True,
-            has_attribution_sanity=True,
-            has_perturbation_qa=True,
-            has_decision_curve=True,
-            is_synthetic_demo=True,
-        )
+        if is_demo and (cohort_csv_path is not None or run_manifest_paths):
+            raise InputError(
+                "Specify either --demo or real inputs (--cohort-csv / --run-manifest), not both."
+            )
+        if not is_demo and cohort_csv_path is None and not run_manifest_paths:
+            raise InputError(
+                "'pynumbra audit report' requires --demo or at least one of "
+                "--cohort-csv / --run-manifest."
+            )
+        if is_demo:
+            rm = build_run_manifest(
+                run_id="audit-demo-0001",
+                workflow="audit_demo",
+                status="completed",
+                model={"name": "pynumbra_demo_audit", "framework": "numpy"},
+                parameters={"seed": 42},
+            )
+            rep = build_audit_report(
+                report_title=args.title or "PyNumbra Synthetic Multi-Site Audit Report",
+                run_manifest_digests=[rm.cache_key()],
+                split_digest_sha256="0" * 64,
+                data_integrity_digest_sha256="1" * 64,
+                metrics=[
+                    AuditMetricRow(
+                        scope="pooled",
+                        metric_name="auroc",
+                        value=0.84,
+                        ci_low=0.76,
+                        ci_high=0.91,
+                        n_samples=80,
+                        notes="Synthetic demo cohort",
+                    ),
+                    AuditMetricRow(
+                        scope="site_a",
+                        metric_name="auroc",
+                        value=0.86,
+                        ci_low=0.74,
+                        ci_high=0.95,
+                        n_samples=40,
+                    ),
+                    AuditMetricRow(
+                        scope="site_b",
+                        metric_name="auroc",
+                        value=0.81,
+                        ci_low=0.69,
+                        ci_high=0.91,
+                        n_samples=40,
+                    ),
+                ],
+                has_calibration=True,
+                has_recalibration=True,
+                has_site_stratified=True,
+                has_signal_audit=True,
+                has_attribution_sanity=True,
+                has_perturbation_qa=True,
+                has_decision_curve=True,
+                is_synthetic_demo=True,
+                has_model_eval_manifest=True,
+            )
+        else:
+            manifest_digests: list[str] = []
+            any_model_eval = False
+            for mp in run_manifest_paths:
+                dg, is_ev = _extract_manifest_digest(mp)
+                manifest_digests.append(dg)
+                if is_ev:
+                    any_model_eval = True
+            has_model_eval_flag: bool | None = any_model_eval if manifest_digests else None
+            split_digest: str | None = None
+            if args.split_digest is not None:
+                sd = str(args.split_digest).strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{64}", sd):
+                    raise InputError("--split-digest must be a 64-character lowercase SHA-256 hex.")
+                split_digest = sd
+
+            rep_metrics: list[AuditMetricRow] = []
+            rep_findings: list[Finding] = []
+            integrity_digest: str | None = None
+            has_cal = False
+            has_recal = False
+            has_site_strat = False
+            has_sig = False
+            has_dca = False
+            meta_rep: dict[str, Any] = {}
+
+            if cohort_csv_path is not None:
+                headers, rows, src_sha_rep = _load_audit_csv(cohort_csv_path)
+                meta_rep["source_file_sha256"] = src_sha_rep
+                n_r = len(rows)
+                explicit_fcols = _parse_csv_col_list(args.feature_cols)
+                src_cols = _parse_csv_col_list(args.label_source_cols)
+                req_rep: list[str] = []
+                for c in (
+                    args.patient_col,
+                    args.site_col,
+                    args.timepoint_col,
+                    args.label_col,
+                    args.prob_col,
+                    args.time_col,
+                    args.event_col,
+                ):
+                    if c:
+                        req_rep.append(c)
+                if src_cols:
+                    req_rep.extend(src_cols)
+                if explicit_fcols:
+                    req_rep.extend(explicit_fcols)
+                if req_rep:
+                    _require_csv_columns(headers, req_rep)
+
+                pids = (
+                    _pseudonymize_audit_patient_ids([r[args.patient_col] for r in rows])
+                    if args.patient_col
+                    else [f"PAT_{i:04d}" for i in range(n_r)]
+                )
+                sites_rep = [r[args.site_col] or "MISSING" for r in rows] if args.site_col else None
+                tp_rep = (
+                    [r[args.timepoint_col] or "tp0" for r in rows] if args.timepoint_col else None
+                )
+                y_rep: NDArray[np.int64] | None = (
+                    _parse_binary_label_column(rows, args.label_col) if args.label_col else None
+                )
+                p_rep: NDArray[np.float64] | None = (
+                    _parse_unit_prob_column(rows, args.prob_col) if args.prob_col else None
+                )
+
+                # 1. Cohort integrity when patient_col is given
+                if args.patient_col:
+                    excl_ci = set(req_rep)
+                    fcols_ci = (
+                        explicit_fcols
+                        if explicit_fcols is not None
+                        else [h for h in headers if h not in excl_ci]
+                    )
+                    fmap_ci = {
+                        fc: [_parse_optional_float_cell(r[fc]) for r in rows] for fc in fcols_ci
+                    }
+                    ls_map: dict[str, list[int]] | None = None
+                    if src_cols:
+                        ls_map = {}
+                        for sc in src_cols:
+                            ls_map[sc] = [int(v) for v in _parse_binary_label_column(rows, sc)]
+                    ci_res = audit_cohort_integrity(
+                        patient_ids=pids,
+                        site_ids=sites_rep,
+                        timepoints=tp_rep,
+                        features=fmap_ci if fmap_ci else None,
+                        labels=[int(v) for v in y_rep.tolist()] if y_rep is not None else None,
+                        label_sources=ls_map,
+                    )
+                    integrity_digest = ci_res.input_digest_sha256
+                    rep_findings.extend(ci_res.findings)
+
+                # 2. Signal audit when site_col + label_col + numeric features exist
+                if sites_rep is not None and len(set(sites_rep)) >= 2 and y_rep is not None:
+                    excl_sig = set(req_rep)
+                    fnames_s, fmat_s = _extract_numeric_feature_matrix(
+                        headers, rows, excluded_cols=excl_sig, explicit_cols=explicit_fcols
+                    )
+                    stbl = FeatureTable(
+                        values=fmat_s,
+                        feature_names=tuple(fnames_s),
+                        sample_ids=tuple(f"CASE_{i:04d}" for i in range(n_r)),
+                        patient_ids=tuple(pids),
+                        modality="cohort_csv",
+                    )
+                    sig_r = audit_feature_signals(
+                        stbl,
+                        y_rep,
+                        sites_rep,
+                        feature_groups={"all": stbl.feature_names},
+                        min_site_samples=max(2, min(15, n_r // 4)),
+                        min_stratum_samples=max(2, min(10, n_r // 8)),
+                        n_bootstrap=int(args.bootstrap),
+                        seed=int(args.seed),
+                    )
+                    has_sig = True
+                    rep_findings.extend(sig_r.findings)
+                    for fr in sig_r.feature_reports[:5]:
+                        rep_metrics.append(
+                            AuditMetricRow(
+                                scope="signal_audit",
+                                metric_name=f"within_site_auroc:{fr.feature_name}",
+                                value=fr.within_site_auroc,
+                                n_samples=n_r,
+                                notes=fr.shortcut_tier,
+                            )
+                        )
+
+                # 3. Calibration + out-of-sample recalibration when label_col + prob_col exist
+                if y_rep is not None and p_rep is not None:
+                    fit_i, ev_i = _stratified_audit_split(y_rep, seed=int(args.seed))
+                    nb = min(4, max(2, int(ev_i.size // 2)))
+                    raw_c = calibration_metrics(p_rep[ev_i], y_rep[ev_i], n_bins=nb)
+                    rec_c = fit_probability_recalibrator(p_rep[fit_i], y_rep[fit_i], method="platt")
+                    post_c = calibration_metrics(
+                        rec_c.transform(p_rep[ev_i]), y_rep[ev_i], n_bins=nb
+                    )
+                    has_cal = True
+                    has_recal = True
+                    rep_metrics.append(
+                        AuditMetricRow(
+                            scope="calibration_raw",
+                            metric_name="oe_ratio",
+                            value=raw_c.oe_ratio,
+                            n_samples=raw_c.n_samples,
+                        )
+                    )
+                    rep_metrics.append(
+                        AuditMetricRow(
+                            scope="calibration_recalibrated",
+                            metric_name="oe_ratio",
+                            value=post_c.oe_ratio,
+                            n_samples=post_c.n_samples,
+                            notes="Out-of-sample Platt",
+                        )
+                    )
+                    rep_metrics.append(
+                        AuditMetricRow(
+                            scope="calibration_raw",
+                            metric_name="brier_score",
+                            value=raw_c.brier_score,
+                            n_samples=raw_c.n_samples,
+                        )
+                    )
+
+                # 4. Survival parity + site-stratified + horizon DCA
+                if args.time_col and args.event_col and p_rep is not None:
+                    t_vals = np.asarray([float(r[args.time_col]) for r in rows], dtype=np.float64)
+                    e_vals = _parse_binary_label_column(rows, args.event_col)
+                    horizon = float(np.median(t_vals))
+                    h_early = float(np.quantile(t_vals, 0.25))
+                    if h_early <= 0.0 or h_early >= horizon:
+                        h_early = horizon * 0.5
+                    s_probs = np.clip(1.0 - p_rep, 0.01, 0.99)
+                    sf_i, se_i = _stratified_audit_split(e_vals, seed=int(args.seed))
+                    s_rec = fit_survival_recalibrator(
+                        t_vals[sf_i], e_vals[sf_i], s_probs[sf_i], horizon, method="slope_intercept"
+                    )
+                    s_cal_ev = s_rec.transform(s_probs[se_i])
+                    ibs_r = compute_integrated_brier_score(
+                        t_vals[se_i],
+                        e_vals[se_i],
+                        {
+                            h_early: np.clip(s_probs[se_i] + 0.05, 0.01, 0.99),
+                            horizon: s_probs[se_i],
+                        },
+                    )
+                    rep_metrics.append(
+                        AuditMetricRow(
+                            scope="survival_eval",
+                            metric_name="ibs_raw",
+                            value=ibs_r.ibs,
+                            n_samples=int(se_i.size),
+                        )
+                    )
+                    surv_cal_r = evaluate_survival_calibration(
+                        t_vals[se_i], e_vals[se_i], s_cal_ev, horizon, n_bins=3
+                    )
+                    rep_metrics.append(
+                        AuditMetricRow(
+                            scope="survival_recalibrated",
+                            metric_name=f"oe_ratio@{horizon:.1f}",
+                            value=surv_cal_r.oe_ratio,
+                            n_samples=int(se_i.size),
+                        )
+                    )
+                    has_cal = True
+                    has_recal = True
+                    _ = evaluate_survival_decision_curve(
+                        t_vals[se_i], e_vals[se_i], 1.0 - s_cal_ev, horizon
+                    )
+                    has_dca = True
+                    if sites_rep is not None and len(set(sites_rep)) >= 2:
+                        ss_r = evaluate_site_survival(
+                            t_vals,
+                            e_vals,
+                            p_rep,
+                            sites_rep,
+                            survival_probs_by_horizon={horizon: s_probs},
+                            n_bootstrap=80,
+                            seed=int(args.seed),
+                        )
+                        has_site_strat = bool(ss_r.by_site)
+                        for s_row in ss_r.by_site:
+                            rep_metrics.append(
+                                AuditMetricRow(
+                                    scope=f"site:{s_row.site_id}",
+                                    metric_name="c_index",
+                                    value=s_row.c_index,
+                                    ci_low=s_row.c_index_ci_low,
+                                    ci_high=s_row.c_index_ci_high,
+                                    n_samples=s_row.n_samples,
+                                )
+                            )
+
+            rep = build_audit_report(
+                report_title=args.title or "PyNumbra Cohort Audit Report",
+                run_manifest_digests=manifest_digests,
+                split_digest_sha256=split_digest,
+                data_integrity_digest_sha256=integrity_digest,
+                metrics=rep_metrics,
+                findings=rep_findings,
+                has_calibration=has_cal,
+                has_recalibration=has_recal,
+                has_site_stratified=has_site_strat,
+                has_signal_audit=has_sig,
+                has_attribution_sanity=False,
+                has_perturbation_qa=False,
+                has_decision_curve=has_dca,
+                is_synthetic_demo=False,
+                has_model_eval_manifest=has_model_eval_flag,
+                metadata=meta_rep,
+            )
+
         if args.out_dir is not None:
             written = write_audit_report(rep, args.out_dir)
             print(

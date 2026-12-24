@@ -188,7 +188,7 @@
     .panel { display: none; }
     .panel.active { display: block; }
     .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
     .grid-2 > *, .grid-3 > *, .grid-4 > * { min-width: 0; }
     .card {
@@ -253,7 +253,8 @@
       border: 1px solid var(--border);
       overflow: hidden;
     }
-    .plane-hdr { display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; font-size:14px; font-weight:700; }
+    .plane-hdr { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px; margin-bottom:4px; font-size:13.5px; font-weight:700; }
+    .plane-meta { font-size:12.5px; font-weight:500; }
     .plane-dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
     canvas {
       max-width: 100%;
@@ -335,7 +336,20 @@
     .pill-bad { color: var(--bad-fg); background: var(--bad-bg); border: 1px solid var(--bad-bd); }
     .pill-warn-sm { color: var(--warn-fg); background: var(--warn-bg); border: 1px solid var(--warn-bd); }
     .pill-off { color: var(--muted); background: rgba(148, 163, 184, 0.12); border: 1px solid var(--border); }
-    .table-scroll { overflow-x: auto; max-width: 100%; }
+    .table-scroll { overflow-x: auto; max-width: 100%; position: relative; }
+    .table-scroll-shell { position: relative; max-width: 100%; }
+    .table-scroll-shell.has-overflow::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 28px;
+      pointer-events: none;
+      background: linear-gradient(90deg, rgba(0, 0, 0, 0), var(--card));
+    }
+    .matrix-table th, .matrix-table td { padding: 5px 6px; font-size: 11.5px; white-space: nowrap; }
+    .matrix-table .pill { padding: 2px 6px; font-size: 10.5px; }
     .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; vertical-align: middle; border: 1px solid rgba(255,255,255,0.28); margin-right: 3px; }
     .swatch-hatch { background: repeating-linear-gradient(45deg, #64748b, #64748b 2px, #334155 2px, #334155 4px); }
     .colorbar-wrap { margin-top: 4px; }
@@ -374,13 +388,33 @@
       font-size: 12px;
       color: var(--muted);
     }
-    #cmp-controls select { width: 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #cmp-controls select {
+      width: 100%;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      appearance: none;
+      -webkit-appearance: none;
+      padding-right: 28px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+      background-size: 12px 12px;
+    }
     #btn-compare-models { white-space: nowrap; flex-shrink: 0; justify-content: center; height: 31px; }
+    @media (max-width: 1360px) {
+      #cmp-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      #btn-compare-models { grid-column: 1 / -1; justify-self: end; }
+    }
     .row-actions { display: flex; gap: 4px; flex-wrap: nowrap; }
     .row-actions .btn { flex: 1 1 0; min-width: 58px; text-align: center; white-space: nowrap; }
     .metric-tags { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; line-height: 1.25; }
     .spacing-cell { white-space: nowrap; }
     svg.chart { width: 100%; height: auto; display: block; }
+    @media (max-width: 1120px) {
+      .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
     @media (max-width: 1100px) {
       .exp-workbench-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .grid-2 { grid-template-columns: minmax(0, 1fr); }
@@ -671,7 +705,7 @@ serve_studio(ws, open_browser=True)</pre>
             <div class="plane-hdr">
               <span><span class="plane-dot" style="background:var(--rose);"></span>Axial (S)</span>
               <span style="display:flex;align-items:center;gap:4px;">
-                <span id="lbl-axial" class="muted mono"></span>
+                <span id="lbl-axial" class="muted mono plane-meta"></span>
                 <button class="btn btn-sm mpr-zoom-out" data-plane="axial" type="button" title="Zoom out">−</button>
                 <button class="btn btn-sm mpr-zoom-reset mono" id="zoom-lbl-axial" data-plane="axial" type="button" title="Reset zoom &amp; pan">1.0x</button>
                 <button class="btn btn-sm mpr-zoom-in" data-plane="axial" type="button" title="Zoom in">+</button>
@@ -684,7 +718,7 @@ serve_studio(ws, open_browser=True)</pre>
             <div class="plane-hdr">
               <span><span class="plane-dot" style="background:var(--green);"></span>Coronal (R)</span>
               <span style="display:flex;align-items:center;gap:4px;">
-                <span id="lbl-coronal" class="muted mono"></span>
+                <span id="lbl-coronal" class="muted mono plane-meta"></span>
                 <button class="btn btn-sm mpr-zoom-out" data-plane="coronal" type="button" title="Zoom out">−</button>
                 <button class="btn btn-sm mpr-zoom-reset mono" id="zoom-lbl-coronal" data-plane="coronal" type="button" title="Reset zoom &amp; pan">1.0x</button>
                 <button class="btn btn-sm mpr-zoom-in" data-plane="coronal" type="button" title="Zoom in">+</button>
@@ -697,7 +731,7 @@ serve_studio(ws, open_browser=True)</pre>
             <div class="plane-hdr">
               <span><span class="plane-dot" style="background:var(--amber);"></span>Sagittal (C)</span>
               <span style="display:flex;align-items:center;gap:4px;">
-                <span id="lbl-sagittal" class="muted mono"></span>
+                <span id="lbl-sagittal" class="muted mono plane-meta"></span>
                 <button class="btn btn-sm mpr-zoom-out" data-plane="sagittal" type="button" title="Zoom out">−</button>
                 <button class="btn btn-sm mpr-zoom-reset mono" id="zoom-lbl-sagittal" data-plane="sagittal" type="button" title="Reset zoom &amp; pan">1.0x</button>
                 <button class="btn btn-sm mpr-zoom-in" data-plane="sagittal" type="button" title="Zoom in">+</button>
@@ -953,7 +987,10 @@ serve_studio(ws, open_browser=True)</pre>
         <div id="cls-surv-ext-body" style="margin-top:12px;"></div>
       </div>
       <div class="card" id="reliability-audit-card">
-        <h3>ADR-0021 / 0022 / 0023 / 0024 Reliability, RT QA &amp; Multi-Site Audit <span class="tab5-demo-badge"></span> <span class="pill pill-warn-sm">LIVE PYTHON ENGINE</span></h3>
+        <div class="controls" style="justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;">ADR-0021 / 0022 / 0023 / 0024 Reliability, RT QA &amp; Multi-Site Audit <span id="rel-card-badges"></span></h3>
+          <button id="btn-toggle-rel-fixtures" class="btn btn-sm" type="button" style="display:none;">Show Reference Demo Examples</button>
+        </div>
         <p class="muted" id="rel-disclosure" style="margin-top:0;">Computed live via Python core engines (zero frontend math).</p>
         <div id="reliability-audit-body">Loading reliability &amp; audit telemetry...</div>
       </div>
@@ -968,11 +1005,14 @@ serve_studio(ws, open_browser=True)</pre>
           <div id="pca-svg" class="svg-wrap"></div>
         </div>
         <div class="card">
-          <h3>Cases &times; Modalities Availability Matrix</h3>
-          <div id="modality-matrix-body" class="table-scroll"></div>
-          <div id="discovery-clusters-body" class="table-scroll" style="margin-top:12px;"></div>
-          <div id="modality-abl-wrap" style="margin-top:12px;"></div>
+          <div id="modality-abl-wrap"></div>
+          <h4 style="margin-top:12px;">Failure Clusters</h4>
+          <div id="discovery-clusters-body" class="table-scroll"></div>
         </div>
+      </div>
+      <div class="card">
+        <h3>Cases &times; Modalities Availability Matrix</h3>
+        <div id="modality-matrix-body" class="table-scroll"></div>
       </div>
       <div class="card">
         <h3>Clinical NLP Evidence-Span Provenance Audit</h3>
@@ -1232,7 +1272,20 @@ serve_studio(ws, open_browser=True)</pre>
       });
       document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + tabName));
       if (tabName === "explorer") {
-        requestAnimationFrame(() => updateSvgOverflowCue());
+        requestAnimationFrame(() => {
+          const shell = document.getElementById("exp-arch-shell");
+          const wrap = document.getElementById("exp-arch-svg");
+          if (state.explorer && shell && wrap && shell.clientWidth > 0) {
+            const nextBucket = _expArchBucket(shell.clientWidth);
+            if (wrap.dataset.layoutBucket !== nextBucket) {
+              renderExplorerArchSvg(state.explorer);
+            }
+          }
+          updateSvgOverflowCue();
+        });
+      }
+      if (tabName === "discovery" || tabName === "analytics" || tabName === "comparison" || tabName === "cohort") {
+        requestAnimationFrame(() => updateAllTableScrollCues());
       }
     }
     const _tabBtns = [...document.querySelectorAll("nav button")];
@@ -1494,7 +1547,9 @@ serve_studio(ws, open_browser=True)</pre>
       const flipV = Boolean(payload.flip_vertical);
 
       const physRatio = (h * (payload.pixel_aspect || 1.0)) / Math.max(1, w);
-      let dispW = 360, dispH = Math.round(dispW * physRatio);
+      const stageW = cvs.parentElement?.clientWidth || 360;
+      let dispW = Math.max(180, Math.min(360, stageW));
+      let dispH = Math.round(dispW * physRatio);
       if (dispH > 318) { dispH = 318; dispW = Math.max(60, Math.round(dispH / Math.max(1e-4, physRatio))); }
       if (dispH < 48) dispH = 48;
       cvs.width = dispW; cvs.height = dispH;
@@ -2118,6 +2173,34 @@ serve_studio(ws, open_browser=True)</pre>
       }
     }
 
+    function _expArchBucket(availW) {
+      if (availW < 720) return "narrow";
+      if (availW < 1240) return "medium";
+      return "wide";
+    }
+
+    function updateTableScrollCue(el) {
+      if (!el) return;
+      let shell = el.parentElement;
+      if (!shell || !shell.classList.contains("table-scroll-shell")) {
+        shell = document.createElement("div");
+        shell.className = "table-scroll-shell";
+        el.parentNode.insertBefore(shell, el);
+        shell.appendChild(el);
+        el.addEventListener("scroll", () => {
+          const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
+          shell.classList.toggle("has-overflow", el.scrollWidth > el.clientWidth + 2 && !atEnd);
+        }, { passive: true });
+      }
+      const overflowing = el.scrollWidth > el.clientWidth + 2;
+      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
+      shell.classList.toggle("has-overflow", overflowing && !atEnd);
+    }
+
+    function updateAllTableScrollCues() {
+      document.querySelectorAll(".table-scroll").forEach(el => updateTableScrollCue(el));
+    }
+
     function updateSvgOverflowCue(shellId = "exp-arch-shell", wrapId = "exp-arch-svg") {
       const shell = document.getElementById(shellId);
       const wrap = document.getElementById(wrapId);
@@ -2127,10 +2210,29 @@ serve_studio(ws, open_browser=True)</pre>
       shell.classList.toggle("has-overflow", overflowing);
       if (hint) hint.style.display = overflowing ? "block" : "none";
     }
-    window.addEventListener("resize", () => updateSvgOverflowCue());
+    window.addEventListener("resize", () => {
+      const shell = document.getElementById("exp-arch-shell");
+      const wrap = document.getElementById("exp-arch-svg");
+      if (document.getElementById("tab-explorer")?.classList.contains("active") && state.explorer && shell && wrap && shell.clientWidth > 0) {
+        const nextBucket = _expArchBucket(shell.clientWidth);
+        if (wrap.dataset.layoutBucket !== nextBucket) {
+          renderExplorerArchSvg(state.explorer);
+        }
+      }
+      updateSvgOverflowCue();
+      updateAllTableScrollCues();
+    });
     if (typeof ResizeObserver === "function") {
       const _expShellObs = new ResizeObserver(() => {
         if (document.getElementById("tab-explorer")?.classList.contains("active")) {
+          const shell = document.getElementById("exp-arch-shell");
+          const wrap = document.getElementById("exp-arch-svg");
+          if (state.explorer && shell && wrap && shell.clientWidth > 0) {
+            const nextBucket = _expArchBucket(shell.clientWidth);
+            if (wrap.dataset.layoutBucket !== nextBucket) {
+              renderExplorerArchSvg(state.explorer);
+            }
+          }
           updateSvgOverflowCue();
         }
       });
@@ -2192,21 +2294,27 @@ serve_studio(ws, open_browser=True)</pre>
 
       const nodes = graph.nodes || [];
       const reused = new Set(graph.reused_modules || []);
-      const availW = document.getElementById("exp-arch-shell")?.clientWidth || window.innerWidth || 1200;
+      const shellEl = document.getElementById("exp-arch-shell");
+      const wrapEl = document.getElementById("exp-arch-svg");
+      const availW = (shellEl && shellEl.clientWidth > 0) ? shellEl.clientWidth : (window.innerWidth || 1200);
+      const bucket = _expArchBucket(availW);
+      if (wrapEl) wrapEl.dataset.layoutBucket = bucket;
       const isNarrow = availW < 720;
       const cols = isNarrow
         ? Math.min(2, Math.max(1, nodes.length))
-        : (nodes.length > 5 ? 4 : Math.max(1, nodes.length));
+        : (nodes.length <= 5 ? Math.max(1, nodes.length) : (bucket === "wide" ? Math.min(nodes.length, 8) : 4));
       const rows = Math.ceil(nodes.length / cols);
-      const boxW = isNarrow ? 156 : (nodes.length > 5 ? 168 : 148);
-      const hBox = 72;
-      const gapX = isNarrow ? 20 : 28;
-      const gapY = 34;
       const startX = 14;
       const startY = 18;
+      const gapX = isNarrow ? 18 : (cols >= 7 ? 16 : 24);
+      const gapY = 30;
+      const targetW = Math.max(320, availW - 8);
+      const idealBoxW = Math.floor((targetW - startX * 2 - Math.max(0, cols - 1) * gapX) / cols);
+      const boxW = isNarrow ? 156 : Math.max(128, Math.min(216, idealBoxW));
+      const hBox = 72;
       const totalW = startX * 2 + cols * boxW + Math.max(0, cols - 1) * gapX;
       const H = startY * 2 + rows * hBox + Math.max(0, rows - 1) * gapY;
-      let svg = `<svg class="chart" role="img" aria-label="Executed model architecture graph with ${nodes.length} layer nodes" style="max-width:${totalW}px;width:100%;" viewBox="0 0 ${totalW} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+      let svg = `<svg class="chart" role="img" aria-label="Executed model architecture graph with ${nodes.length} layer nodes" style="width:100%;max-width:${Math.max(totalW, targetW)}px;" viewBox="0 0 ${totalW} ${H}" xmlns="http://www.w3.org/2000/svg">`;
       svg += `<defs><marker id="arr-h" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L6,3 z" fill="var(--muted)"/></marker></defs>`;
 
       const posOf = i => {
@@ -3011,16 +3119,22 @@ serve_studio(ws, open_browser=True)</pre>
     function renderDivergingBars(containerId, items) {
       if (!items.length) { document.getElementById(containerId).innerHTML = ""; return; }
       const maxAbs = Math.max(1e-6, ...items.map(it => Math.max(Math.abs(it.val), Math.abs(it.ctrl || 0))));
-      const rowH = 28, W = 500, H = items.length * rowH + 34, mid = 260, halfW = 175;
+      const maxLen = Math.max(8, ...items.map(it => String(it.label || "").length));
+      const labelGutter = Math.max(122, Math.round(maxLen * 6.9 + 18));
+      const valueGutter = 76;
+      const halfW = 166;
+      const mid = labelGutter + halfW;
+      const W = labelGutter + halfW * 2 + valueGutter;
+      const rowH = 28, H = items.length * rowH + 34;
       let svg = `<svg class="chart" role="img" aria-label="Modality ablation diverging bar chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><line x1="${mid}" y1="4" x2="${mid}" y2="${H - 22}" stroke="var(--chart-ref)" stroke-width="1"/>`;
       items.forEach((it, i) => {
         const y = 8 + i * rowH;
         const bw = (Math.abs(it.val) / maxAbs) * halfW;
         const bx = it.val >= 0 ? mid : mid - bw;
         const col = it.missing ? "var(--chart-ref)" : (it.val < 0 ? "var(--chart-red)" : "var(--chart-green)");
-        svg += `<text x="6" y="${y + 15}" fill="var(--text)" font-size="11">${esc(it.label)}</text>`;
+        svg += `<text x="${mid - halfW - 12}" y="${y + 15}" fill="var(--text)" font-size="11" text-anchor="end">${esc(it.label)}</text>`;
         svg += `<rect x="${bx}" y="${y + 3}" width="${Math.max(2, bw)}" height="13" rx="3" fill="${col}"/>`;
-        svg += `<text x="${mid + halfW + 8}" y="${y + 15}" fill="var(--muted)" font-size="10.5">${it.missing ? "MISSING" : (it.val >= 0 ? "+" : "") + fmt(it.val, 4)}</text>`;
+        svg += `<text x="${mid + halfW + 12}" y="${y + 15}" fill="var(--muted)" font-size="10.5" text-anchor="start">${it.missing ? "MISSING" : (it.val >= 0 ? "+" : "") + fmt(it.val, 4)}</text>`;
       });
       const axisY = H - 18;
       svg += `<line x1="${mid - halfW}" y1="${axisY}" x2="${mid + halfW}" y2="${axisY}" stroke="var(--border)" stroke-width="1"/>`;
@@ -4102,11 +4216,12 @@ serve_studio(ws, open_browser=True)</pre>
       }
       const cols = disc.modality_columns || [];
       if (cols.length) {
-        let mh = `<table><thead><tr><th scope="col">Case</th>${cols.map(c => `<th scope="col">${esc(c)}</th>`).join("")}</tr></thead><tbody>`;
+        let mh = `<table class="matrix-table"><thead><tr><th scope="col">Case</th>${cols.map(c => `<th scope="col">${esc(c)}</th>`).join("")}</tr></thead><tbody>`;
         (disc.modality_matrix || []).forEach(r => {
           mh += `<tr><td><strong>${esc(r.case_id)}</strong></td>${cols.map(c => `<td><span class="pill ${r.modalities[c] ? "pill-ok" : "pill-warn-sm"}">${r.modalities[c] ? "PRESENT" : "MISSING"}</span></td>`).join("")}</tr>`;
         });
         document.getElementById("modality-matrix-body").innerHTML = mh + "</tbody></table>";
+        updateTableScrollCue(document.getElementById("modality-matrix-body"));
       } else if (state.tabular && (state.tabular.modalities || []).length) {
         let th = `<p class="muted" style="margin-top:0;">Tabular-only session — showing modality-level availability summary (see Tab 4 for per-feature/patient missingness):</p>`;
         th += `<table><thead><tr><th scope="col">Modality</th><th scope="col">Features</th><th scope="col">Observed %</th><th scope="col">Missing %</th></tr></thead><tbody>`;
@@ -4890,6 +5005,7 @@ serve_studio(ws, open_browser=True)</pre>
       const manifests = await fetchJson("/api/manifests");
       state.manifestsText = JSON.stringify(manifests, null, 2);
       document.getElementById("manifest-body").textContent = state.manifestsText;
+      state.showRelFixtures = false;
       loadReliabilityAndAuditReport().catch(() => {});
       const latestEval = [...manifests].reverse().find(m => m.workflow === "studio.evaluate_cohort");
       if (latestEval?.outputs?.evaluation_scope) {
@@ -4946,7 +5062,32 @@ serve_studio(ws, open_browser=True)</pre>
       let cHtml = `${mismatchNotice}<p><strong>${esc(cmp.model_a_name)}</strong> vs <strong>${esc(cmp.model_b_name)}</strong> (${esc(cmp.output_name)})${cmp.case_id ? ` · case <code>${esc(cmp.case_id)}</code>` : ""}${sourceBadge}</p>`;
       cHtml += `<div class="cmp-kpi-grid"><div class="card-muted" title="Maximum absolute voxel-wise prediction difference between Model A and Model B; lower is closer."><div class="muted">Max |diff|</div><div class="kpi-val">${fmt(cmp.prediction_max_abs_diff, 4)}</div></div><div class="card-muted" title="Mean absolute voxel-wise prediction difference; lower is closer."><div class="muted">Mean |diff|</div><div class="kpi-val">${fmt(cmp.prediction_mean_abs_diff, 4)}</div></div><div class="card-muted" title="${esc(metricGlossaryTitle("dice"))}"><div class="muted">Agreement Dice</div><div class="kpi-val">${fmt(cmp.prediction_dice, 4)}</div></div><div class="card-muted" title="target_scalar_b minus target_scalar_a on the compared output."><div class="muted">Target Delta</div><div class="kpi-val">${fmt(cmp.target_delta, 4)}</div></div></div>`;
       if (Array.isArray(cmp.findings) && cmp.findings.length) {
-        cHtml += _renderFindingsBanners(cmp.findings);
+        const expanded = [];
+        const groupedInfo = new Map();
+        cmp.findings.forEach(f => {
+          if (f.severity === "warning" || f.severity === "error") {
+            expanded.push(f);
+          } else {
+            const key = String(f.code || "info");
+            if (!groupedInfo.has(key)) groupedInfo.set(key, []);
+            groupedInfo.get(key).push(f);
+          }
+        });
+        if (expanded.length) {
+          cHtml += _renderFindingsBanners(expanded);
+        }
+        groupedInfo.forEach((list, code) => {
+          if (list.length === 1) {
+            cHtml += _renderFindingsBanners(list);
+          } else {
+            const summaryTxt = code === "cka_spatial_subsampled"
+              ? `Subsampling note: ${list.length} layers subsampled for bounded O(N^2) debiased CKA — view layer list`
+              : `${code}: ${list.length} info notices — view details`;
+            cHtml += `<details class="card-muted" style="margin-bottom:8px;padding:6px 10px;"><summary style="cursor:pointer;font-size:12px;"><code>${esc(code)}</code> · ${esc(summaryTxt)}</summary><ul style="margin:6px 0 2px;padding-left:18px;font-size:12px;">` +
+              list.map(it => `<li>${esc(it.message)}</li>`).join("") +
+              `</ul></details>`;
+          }
+        });
       }
       const ckas = Object.entries(cmp.layer_cka || {});
       if (ckas.length) {
@@ -4960,6 +5101,11 @@ serve_studio(ws, open_browser=True)</pre>
       const selA = document.getElementById("cmp-model-a");
       const selB = document.getElementById("cmp-model-b");
       const msg = document.getElementById("cmp-status-msg");
+      [selA, selB].forEach(sel => {
+        if (!sel) return;
+        const opt = sel.options[sel.selectedIndex];
+        sel.title = opt ? opt.textContent : "";
+      });
       if (!btn || !selA || !selB) return;
       const isSelf = Boolean(selA.value && selB.value && selA.value === selB.value);
       btn.disabled = isSelf;
@@ -4971,14 +5117,18 @@ serve_studio(ws, open_browser=True)</pre>
       }
     }
 
-    async function loadReliabilityAndAuditReport() {
+    async function loadReliabilityAndAuditReport(opts = {}) {
+      const includeDemoExamples = Boolean(opts.includeDemoExamples ?? state.showRelFixtures);
       const relBody = document.getElementById("reliability-audit-body");
       const repBody = document.getElementById("audit-report-body");
       const discEl = document.getElementById("rel-disclosure");
+      const badgesEl = document.getElementById("rel-card-badges");
+      const toggleBtn = document.getElementById("btn-toggle-rel-fixtures");
       let _combinedPayload = null;
       if (relBody || repBody) {
         try {
-          _combinedPayload = await fetchJson("/api/audit-report?include_reliability=1");
+          const qs = includeDemoExamples ? "?include_reliability=1&include_demo_examples=1" : "?include_reliability=1";
+          _combinedPayload = await fetchJson("/api/audit-report" + qs);
         } catch (err) {
           if (relBody) relBody.innerHTML = `<p class="muted">Reliability audit unavailable: ${esc(err.message)}</p>`;
           if (repBody) repBody.innerHTML = `<p class="muted">AuditReport unavailable: ${esc(err.message)}</p>`;
@@ -4987,70 +5137,142 @@ serve_studio(ws, open_browser=True)</pre>
       if (relBody && _combinedPayload && _combinedPayload.reliability) {
         try {
           const rel = _combinedPayload.reliability;
+          const isSynthFixture = Boolean(rel.is_synthetic_demo || rel.has_synthetic_fixtures);
+          const sessionIsDemo = Boolean(rel.session_is_synthetic_demo ?? state.overview?.is_synthetic_demo);
+          const fixtureSet = new Set(rel.fixture_backed_panels || []);
+          const unavail = rel.unavailable_reasons || {};
+          const sources = rel.panel_sources || {};
+          if (badgesEl) {
+            if (isSynthFixture) {
+              badgesEl.innerHTML = `<span class="pill pill-warn-sm">SYNTHETIC REFERENCE FIXTURE</span> <span class="pill pill-off">LIVE PYTHON ENGINE</span>`;
+            } else {
+              badgesEl.innerHTML = `<span class="pill pill-ok">REAL SESSION DATA</span> <span class="pill pill-off">LIVE PYTHON ENGINE</span>`;
+            }
+          }
+          if (toggleBtn) {
+            if (!sessionIsDemo) {
+              toggleBtn.style.display = "inline-flex";
+              toggleBtn.textContent = includeDemoExamples ? "Hide Reference Demo Examples" : "Show Reference Demo Examples (Synthetic)";
+            } else {
+              toggleBtn.style.display = "none";
+            }
+          }
           if (discEl && rel.disclosure) discEl.textContent = rel.disclosure;
-          const sig = rel.signal_audit || {};
-          const cal = rel.calibration_tripod || {};
-          const sel = rel.selective_classification || {};
-          const asan = rel.attribution_sanity || {};
-          const faith = rel.faithfulness_baselines || {};
-          const roiA = rel.roi_attribution || {};
-          const pert = rel.perturbation_qa || null;
+          const fixturePill = key => fixtureSet.has(key) ? ` <span class="pill pill-warn-sm">SYNTHETIC REFERENCE FIXTURE</span>` : (sources[key] === "session_data" || sources[key] === "session_rtplan" ? ` <span class="pill pill-ok">SESSION DATA</span>` : "");
+          const sig = rel.signal_audit;
+          const cal = rel.calibration_tripod;
+          const sel = rel.selective_classification;
+          const asan = rel.attribution_sanity;
+          const faith = rel.faithfulness_baselines;
+          const roiA = rel.roi_attribution;
+          const pert = rel.perturbation_qa;
           const rtq = rel.rt_qa || {};
-          const sp = rel.survival_parity || {};
-          const ci = rel.cohort_integrity || {};
-          const rawC = cal.raw || {};
-          const postC = cal.recalibrated || {};
+          const sp = rel.survival_parity;
+          const ci = rel.cohort_integrity;
           const parts = [];
 
           // 1. ADR-0022 Signal Audit with paired-bootstrap CIs & BH-FDR
-          parts.push(`<h4>ADR-0022 Signal vs. Site-Shortcut Audit (BH-FDR &amp; Bootstrap CIs)</h4>`);
-          parts.push(`<div class="table-scroll"><table><thead><tr><th scope="col">Feature</th><th scope="col">Within-Site AUROC</th><th scope="col">Delta CI (95%)</th><th scope="col">FDR q</th><th scope="col">Cond. Site AUROC</th><th scope="col">Tier</th></tr></thead><tbody>` +
-            (sig.feature_reports || []).map(fr => {
-              const ciTxt = (fr.delta_auroc_ci_low != null && fr.delta_auroc_ci_high != null)
-                ? `[${fmt(fr.delta_auroc_ci_low, 3)}, ${fmt(fr.delta_auroc_ci_high, 3)}]` : "—";
-              const tierCls = fr.shortcut_tier === "clean_biological" ? "pill-ok" : (fr.shortcut_tier === "scanner_shortcut_risk" ? "pill-bad" : "pill-warn-sm");
-              return `<tr><td class="mono"><strong>${esc(fr.feature_name)}</strong></td><td class="mono">${fmt(fr.within_site_auroc, 3)}</td><td class="mono">${ciTxt}</td><td class="mono">${fmt(fr.fdr_q_value, 4)}</td><td class="mono">${fmt(fr.conditional_site_separability_auroc, 3)}</td><td><span class="pill ${tierCls}">${esc(fr.shortcut_tier)}</span></td></tr>`;
-            }).join("") + `</tbody></table></div>`);
+          parts.push(`<h4>ADR-0022 Signal vs. Site-Shortcut Audit (BH-FDR &amp; Bootstrap CIs)${fixturePill("signal_audit")}</h4>`);
+          if (sig && (sig.feature_reports || []).length) {
+            parts.push(`<div class="table-scroll"><table><thead><tr><th scope="col">Feature</th><th scope="col">Within-Site AUROC</th><th scope="col">Delta CI (95%)</th><th scope="col">FDR q</th><th scope="col">Cond. Site AUROC</th><th scope="col">Tier</th></tr></thead><tbody>` +
+              sig.feature_reports.map(fr => {
+                const ciTxt = (fr.delta_auroc_ci_low != null && fr.delta_auroc_ci_high != null)
+                  ? `[${fmt(fr.delta_auroc_ci_low, 3)}, ${fmt(fr.delta_auroc_ci_high, 3)}]` : "—";
+                const tierCls = fr.shortcut_tier === "clean_biological"
+                  ? "pill-ok"
+                  : (fr.shortcut_tier === "scanner_shortcut_risk"
+                    ? "pill-bad"
+                    : (fr.shortcut_tier === "moderate_site_shift" ? "pill-warn-sm" : "pill-off"));
+                return `<tr><td class="mono"><strong>${esc(fr.feature_name)}</strong></td><td class="mono">${fmt(fr.within_site_auroc, 3)}</td><td class="mono">${ciTxt}</td><td class="mono">${fmt(fr.fdr_q_value, 4)}</td><td class="mono">${fmt(fr.conditional_site_separability_auroc, 3)}</td><td><span class="pill ${tierCls}">${esc(fr.shortcut_tier)}</span></td></tr>`;
+              }).join("") + `</tbody></table></div>`);
+          } else {
+            parts.push(`<p class="muted card-muted">${esc(unavail.signal_audit || "Not computed for loaded real session.")}</p>`);
+          }
 
-          // 2. ADR-0023 TRIPOD+AI Calibration & Clinical Selective Abstention
-          parts.push(`<h4 style="margin-top:12px;">ADR-0023 TRIPOD+AI Calibration (Raw vs Out-of-Sample Recalibrated) &amp; Selective Abstention</h4>`);
+          // 2. ADR-0023 TRIPOD+AI Calibration, Survival Parity & Cohort Integrity
+          parts.push(`<h4 style="margin-top:12px;">ADR-0023 TRIPOD+AI Calibration (Raw vs Out-of-Sample Recalibrated), Survival Parity &amp; Cohort Integrity${fixturePill("calibration_tripod")}</h4>`);
+          const rawC = cal?.raw || null;
+          const postC = cal?.recalibrated || null;
+          const ciFindings = ci?.findings || [];
+          const ciCardHtml = ci
+            ? `<div class="card-muted"><div class="muted">Cohort Integrity${fixturePill("cohort_integrity")}</div><div class="kpi-val">${ciFindings.length} findings</div><div class="muted mono">n=${ci.n_records}, sites=${ci.n_sites}, disc=${(ci.label_discordances?.[0]?.discordance_rate != null ? fmt(ci.label_discordances[0].discordance_rate, 3) : "0")}</div>` +
+              (ciFindings.length ? `<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:11.5px;">View ${ciFindings.length} finding(s)</summary><ul style="margin:4px 0 0;padding-left:16px;font-size:11.5px;">${ciFindings.map(f => `<li><span class="pill ${f.severity === "warning" || f.severity === "error" ? "pill-warn-sm" : "pill-off"}">${esc(f.severity)}</span> <code>${esc(f.code)}</code>: ${esc(f.message)}</li>`).join("")}</ul></details>` : "") +
+              `</div>`
+            : `<div class="card-muted"><div class="muted">Cohort Integrity</div><div class="muted" style="font-size:12px;margin-top:4px;">${esc(unavail.cohort_integrity || "Not computed for loaded real session.")}</div></div>`;
           parts.push(`<div class="grid-4">` +
-            `<div class="card-muted"><div class="muted">Raw O/E | CITL | Slope</div><div class="kpi-val" style="font-size:15px;">${fmt(rawC.oe_ratio, 3)} | ${fmt(rawC.calibration_intercept, 3)} | ${fmt(rawC.calibration_slope, 3)}</div><div class="muted mono">Brier=${fmt(rawC.brier_score, 4)}</div></div>` +
-            `<div class="card-muted"><div class="muted">Recal O/E | CITL | Slope</div><div class="kpi-val" style="font-size:15px;">${fmt(postC.oe_ratio, 3)} | ${fmt(postC.calibration_intercept, 3)} | ${fmt(postC.calibration_slope, 3)}</div><div class="muted mono">Brier=${fmt(postC.brier_score, 4)} (Platt)</div></div>` +
-            `<div class="card-muted"><div class="muted">Survival IBS (raw)</div><div class="kpi-val">${fmt(sp.ibs_raw?.ibs, 4)}</div><div class="muted mono">O/E@24: ${fmt(sp.calibration_raw?.oe_ratio, 3)} → ${fmt(sp.calibration_recalibrated?.oe_ratio, 3)}</div></div>` +
-            `<div class="card-muted"><div class="muted">Cohort Integrity</div><div class="kpi-val">${(ci.findings || []).length} findings</div><div class="muted mono">n=${ci.n_records}, sites=${ci.n_sites}, disc=${(ci.label_discordances?.[0]?.discordance_rate != null ? fmt(ci.label_discordances[0].discordance_rate, 3) : "0")}</div></div>` +
+            (rawC ? `<div class="card-muted"><div class="muted">Raw O/E | CITL | Slope</div><div class="kpi-val" style="font-size:15px;">${fmt(rawC.oe_ratio, 3)} | ${fmt(rawC.calibration_intercept, 3)} | ${fmt(rawC.calibration_slope, 3)}</div><div class="muted mono">Brier=${fmt(rawC.brier_score, 4)}</div></div>` : `<div class="card-muted"><div class="muted">Raw Calibration</div><div class="muted" style="font-size:12px;margin-top:4px;">${esc(unavail.calibration_tripod || "Not computed for loaded real session.")}</div></div>`) +
+            (postC ? `<div class="card-muted"><div class="muted">Recal O/E | CITL | Slope</div><div class="kpi-val" style="font-size:15px;">${fmt(postC.oe_ratio, 3)} | ${fmt(postC.calibration_intercept, 3)} | ${fmt(postC.calibration_slope, 3)}</div><div class="muted mono">Brier=${fmt(postC.brier_score, 4)} (Platt)</div></div>` : `<div class="card-muted"><div class="muted">Recalibrated</div><div class="muted" style="font-size:12px;margin-top:4px;">${esc(unavail.calibration_tripod || "Not computed for loaded real session.")}</div></div>`) +
+            (sp ? `<div class="card-muted"><div class="muted">Survival IBS (raw)${fixturePill("survival_parity")}</div><div class="kpi-val">${fmt(sp.ibs_raw?.ibs, 4)}</div><div class="muted mono">O/E@${fmt(sp.horizon, 0)}: ${fmt(sp.calibration_raw?.oe_ratio, 3)} → ${fmt(sp.calibration_recalibrated?.oe_ratio, 3)}</div></div>` : `<div class="card-muted"><div class="muted">Survival Parity</div><div class="muted" style="font-size:12px;margin-top:4px;">${esc(unavail.survival_parity || "Not computed for loaded real session.")}</div></div>`) +
+            ciCardHtml +
             `</div>`);
-          if ((sel.points || []).length) {
+          if (sel && (sel.points || []).length) {
             parts.push(`<div class="table-scroll"><table><thead><tr><th scope="col">Coverage</th><th scope="col">Retained NPV</th><th scope="col">Retained PPV</th><th scope="col">Sensitivity</th><th scope="col">Deferred Positives</th></tr></thead><tbody>` +
               sel.points.map(pt => `<tr><td class="mono">${fmt(pt.coverage * 100, 0)}%</td><td class="mono">${fmt(pt.npv, 3)}</td><td class="mono">${fmt(pt.ppv, 3)}</td><td class="mono">${fmt(pt.sensitivity, 3)}</td><td class="mono">${pt.n_deferred_positives ?? 0}</td></tr>`).join("") +
               `</tbody></table></div>`);
           }
+          if (sp && sp.site_survival && (sp.site_survival.by_site || []).length) {
+            const hKey = String(Number(sp.horizon).toFixed(1));
+            const pickOe = sRow => {
+              const map = sRow.oe_ratio_by_horizon || {};
+              if (map[hKey] != null) return map[hKey];
+              const vals = Object.values(map);
+              return vals.length ? vals[vals.length - 1] : null;
+            };
+            const dcaPts = sp.survival_dca?.points || [];
+            const dcaPeak = dcaPts.reduce((best, p) => (p.net_benefit_model != null && (best == null || p.net_benefit_model > best.net_benefit_model)) ? p : best, null);
+            const dcaTxt = dcaPeak ? ` · Horizon DCA@${fmt(sp.horizon, 0)} peak NB=${fmt(dcaPeak.net_benefit_model, 3)} at p_t=${fmt(dcaPeak.threshold, 2)}` : "";
+            parts.push(`<div class="card-muted" style="margin-top:8px;"><strong>Per-Site Survival Generalization${fixturePill("survival_parity")}</strong><span class="muted" style="font-size:11.5px;">${dcaTxt}</span><div class="table-scroll" style="margin-top:4px;"><table><thead><tr><th scope="col">Site</th><th scope="col">N (Events)</th><th scope="col">C-index</th><th scope="col">IBS</th><th scope="col">O/E@${fmt(sp.horizon, 0)}</th></tr></thead><tbody>` +
+              sp.site_survival.by_site.map(sr => `<tr><td class="mono"><strong>${esc(sr.site_id)}</strong></td><td class="mono">${sr.n_samples} (${sr.n_events})</td><td class="mono">${fmt(sr.c_index, 3)}</td><td class="mono">${fmt(sr.ibs, 4)}</td><td class="mono">${fmt(pickOe(sr), 3)}</td></tr>`).join("") +
+              `</tbody></table></div></div>`);
+          }
 
           // 3. ADR-0024 Attribution Sanity, Multi-Baseline Faithfulness, ROI Enrichment, Perturbation QA
-          parts.push(`<h4 style="margin-top:12px;">ADR-0024 Attribution Sanity, Multi-Baseline Faithfulness &amp; Contour Perturbation QA</h4>`);
-          const fRows = (faith.summaries || []).map(s =>
-            `<tr><td class="mono">${esc(s.baseline_name)}</td><td class="mono">${fmt(s.deletion_auc_ratio, 3)}</td><td class="mono">${fmt(s.insertion_auc_ratio, 3)}</td></tr>`
-          ).join("");
+          parts.push(`<h4 style="margin-top:12px;">ADR-0024 Attribution Sanity, Multi-Baseline Faithfulness &amp; Contour Perturbation QA${fixturePill("faithfulness_baselines")}</h4>`);
           const pertTxt = pert && pert.stability
-            ? `${esc(pert.perturbation_name)} (n=${pert.n_cases}): Spearman=${fmt(pert.stability.spearman_rho, 3)}, ICC=${fmt(pert.stability.icc_agreement, 3)}`
-            : (pert ? `${esc(pert.perturbation_name)} (${pert.baseline_voxels} → ${pert.dilated_voxels}/${pert.eroded_voxels} vox)` : "No ROI mask in session");
-          parts.push(`<div class="grid-2">` +
-            `<div class="card-muted"><strong>Randomization Sanity</strong><div class="mono" style="margin-top:4px;">Signed ρ=${fmt(asan.signed_spearman_rho, 3)} (${asan.passed_signed_check ? "PASS" : "FAIL"}) | Unsigned |attr| ρ=${fmt(asan.unsigned_spearman_rho, 3)}${asan.unsigned_input_artifact_detected ? " [ARTIFACT]" : ""}</div><div class="muted" style="margin-top:4px;">ROI enrichment: ${(roiA.roi_summaries || []).map(r => `${esc(r.roi_name)}=${fmt(r.enrichment_ratio, 2)}x`).join(" | ") || "—"}</div><div class="muted" style="margin-top:4px;">Perturbation QA: ${pertTxt}</div></div>` +
-            `<div class="table-scroll"><table><thead><tr><th scope="col">Baseline</th><th scope="col">Del AUC Ratio</th><th scope="col">Ins AUC Ratio</th></tr></thead><tbody>${fRows}</tbody></table></div>` +
-            `</div>`);
+            ? `${esc(pert.perturbation_name)} (n=${pert.n_cases}): Spearman=${fmt(pert.stability.spearman_rho, 3)}, ICC=${fmt(pert.stability.icc_agreement, 3)}, mean|Δ|=${fmt(pert.stability.mean_abs_delta, 1)} vox` +
+              (pert.zero_variance ? ` <span class="pill pill-off" title="All baseline masks in this cohort have identical voxel counts, so correlation/ICC is degenerate.">zero inter-case variance across identical baseline masks</span>` : "")
+            : (pert ? `${esc(pert.perturbation_name)} (${pert.baseline_voxels} → ${pert.dilated_voxels}/${pert.eroded_voxels} vox, Δ=+${fmt(pert.mean_abs_delta, 0)} vox)` : esc(unavail.perturbation_qa || "No ROI mask in session"));
+          const asanHtml = asan
+            ? `<div class="card-muted"><strong>Randomization Sanity${fixturePill("attribution_sanity")}</strong><div class="mono" style="margin-top:4px;">Signed ρ=${fmt(asan.signed_spearman_rho, 3)} (${asan.passed_signed_check ? "PASS" : "FAIL"}) | Unsigned |attr| ρ=${fmt(asan.unsigned_spearman_rho, 3)}${asan.unsigned_input_artifact_detected ? " [ARTIFACT]" : ""}</div><div class="muted" style="margin-top:4px;">ROI enrichment: ${(roiA?.roi_summaries || []).map(r => `${esc(r.roi_name)}=${fmt(r.enrichment_ratio, 2)}x`).join(" | ") || "—"}</div><div class="muted" style="margin-top:4px;">Perturbation QA: ${pertTxt}</div></div>`
+            : `<div class="card-muted"><strong>Randomization Sanity &amp; Perturbation QA</strong><div class="muted" style="margin-top:4px;">${esc(unavail.attribution_sanity || "Not computed for loaded real session.")}</div><div class="muted" style="margin-top:6px;">Perturbation QA: ${pertTxt}</div></div>`;
+          let faithHtml = `<div class="card-muted"><div class="muted">${esc(unavail.faithfulness_baselines || "Faithfulness baseline comparison not computed for loaded real session.")}</div></div>`;
+          if (faith && (faith.summaries || []).length) {
+            const fRows = faith.summaries.map(s => {
+              const delWarn = s.deletion_auc_ratio != null && s.deletion_auc_ratio < 1.0 ? ` <span class="pill pill-warn-sm">below random</span>` : "";
+              const insWarn = s.insertion_auc_ratio != null && s.insertion_auc_ratio < 1.0 ? ` <span class="pill pill-warn-sm">below random</span>` : "";
+              return `<tr><td class="mono">${esc(s.baseline_name)}</td><td class="mono">${fmt(s.deletion_auc_ratio, 3)}${delWarn}</td><td class="mono">${fmt(s.insertion_auc_ratio, 3)}${insWarn}</td></tr>`;
+            }).join("");
+            const fFindings = faith.findings || [];
+            const fFindHtml = fFindings.length
+              ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;">${fFindings.map(ff => `<span class="pill ${ff.severity === "warning" || ff.severity === "error" ? "pill-warn-sm" : "pill-off"}" title="${esc(ff.message)}">${esc(ff.code)}</span>`).join("")}</div>`
+              : "";
+            faithHtml = `<div><div class="table-scroll"><table><thead><tr><th scope="col">Baseline</th><th scope="col">Del AUC Ratio</th><th scope="col">Ins AUC Ratio</th></tr></thead><tbody>${fRows}</tbody></table></div><div class="muted" style="font-size:11px;margin-top:4px;"><strong>Interpretation:</strong> &gt;1.0 exceeds random; &lt;1.0 below random baseline.</div>${fFindHtml}</div>`;
+          }
+          parts.push(`<div class="grid-2">${asanHtml}${faithHtml}</div>`);
 
-          // 4. ADR-0021 RT QA (TG-263, BED/EQD2, Dose/Gamma summary)
-          const rb = rtq.radiobiology || {};
+          // 4. ADR-0021 RT QA (TG-263, RTPLAN-derived BED/EQD2, Dose/Gamma summary)
+          const rb = rtq.radiobiology;
           const tg = rtq.tg263;
           const gm = rtq.gamma_qa;
+          const rbTitle = rb ? (rb.is_reference_schedule ? "BED / EQD2 (Static 60 Gy / 30 fx Example)" : `BED / EQD2 — ${esc(rb.label || "Derived from RTPLAN (research only)")}`) : "BED / EQD2";
+          const rbBody = rb
+            ? `<div class="kpi-val" style="font-size:14px;">α/β=10: ${fmt(rb.bed_tumor_ab10_gy, 1)} / ${fmt(rb.eqd2_tumor_ab10_gy, 1)} Gy</div><div class="muted mono">α/β=3: ${fmt(rb.bed_oar_ab3_gy, 1)} / ${fmt(rb.eqd2_oar_ab3_gy, 1)} Gy (${fmt(rb.rx_total_gy, 2)} Gy / ${rb.n_fractions} fx)</div>`
+            : `<div class="muted" style="font-size:12px;margin-top:4px;">${esc(unavail.radiobiology || "No RTPLAN loaded.")}</div>`;
+          const gmTitle = gm && gm.pass_rate != null ? "3D Gamma QA" : "Dose MAE Summary";
+          const gmNote = gm && gm.pass_rate != null
+            ? `case=${esc(gm.case_id)}`
+            : (gm && gm.rmse_gy != null
+              ? `RMSE=${fmt(gm.rmse_gy, 2)} Gy | DVH=${fmt(gm.dvh_score_gy, 2)} Gy · ${esc(gm.fallback_reason || rtq.gamma_fallback_reason || "3D Gamma unavailable: requires ref + pred dose overlays.")}`
+              : esc(rtq.gamma_fallback_reason || "3D Gamma unavailable: requires ref + pred dose overlays."));
           parts.push(`<h4 style="margin-top:12px;">ADR-0021 Radiotherapy QA (TG-263 Nomenclature, BED/EQD2 &amp; Dose QA)</h4>`);
           parts.push(`<div class="grid-3">` +
-            `<div class="card-muted"><div class="muted">TG-263 ROI Audit</div><div class="kpi-val" style="font-size:15px;">${tg ? `${tg.n_compliant}/${tg.n_total} compliant` : "No ROIs"}</div><div class="muted mono">${tg ? `non_compliant=${tg.n_non_compliant}` : "—"}</div></div>` +
-            `<div class="card-muted"><div class="muted">BED / EQD2 (60 Gy / 30 fx ref)</div><div class="kpi-val" style="font-size:14px;">α/β=10: ${fmt(rb.bed_tumor_ab10_gy, 1)} / ${fmt(rb.eqd2_tumor_ab10_gy, 1)} Gy</div><div class="muted mono">α/β=3: ${fmt(rb.bed_oar_ab3_gy, 1)} / ${fmt(rb.eqd2_oar_ab3_gy, 1)} Gy</div></div>` +
-            `<div class="card-muted"><div class="muted">Dose / Gamma QA</div><div class="kpi-val" style="font-size:15px;">${gm && gm.pass_rate != null ? `${fmt(gm.pass_rate * 100, 1)}% (${esc(gm.criterion)})` : (gm && gm.mae_gy != null ? `MAE=${fmt(gm.mae_gy, 2)} Gy` : "Not available")}</div><div class="muted mono">${gm && gm.rmse_gy != null ? `RMSE=${fmt(gm.rmse_gy, 2)} Gy | DVH=${fmt(gm.dvh_score_gy, 2)} Gy` : (gm ? `case=${esc(gm.case_id)}` : "Requires ref + pred dose")}</div></div>` +
+            `<div class="card-muted"><div class="muted">TG-263 ROI Audit${fixturePill("tg263")}</div><div class="kpi-val" style="font-size:15px;">${tg ? `${tg.n_compliant}/${tg.n_total} compliant` : "No ROIs"}</div><div class="muted mono">${tg ? `non_compliant=${tg.n_non_compliant}` : "—"}</div></div>` +
+            `<div class="card-muted"><div class="muted">${rbTitle}${fixturePill("radiobiology")}</div>${rbBody}</div>` +
+            `<div class="card-muted"><div class="muted">${gmTitle}</div><div class="kpi-val" style="font-size:15px;">${gm && gm.pass_rate != null ? `${fmt(gm.pass_rate * 100, 1)}% (${esc(gm.criterion)})` : (gm && gm.mae_gy != null ? `MAE=${fmt(gm.mae_gy, 2)} Gy` : "Not available")}</div><div class="muted" style="font-size:11.5px;">${gmNote}</div></div>` +
             `</div>`);
 
           relBody.innerHTML = parts.join("");
+          updateAllTableScrollCues();
         } catch (err) {
           relBody.innerHTML = `<p class="muted">Reliability audit unavailable: ${esc(err.message)}</p>`;
         }
@@ -5094,6 +5316,10 @@ serve_studio(ws, open_browser=True)</pre>
             renderComparisonBody(state.lastComparison.cmp, { isLive: state.lastComparison.isLive });
           }
         });
+      });
+      document.getElementById("btn-toggle-rel-fixtures")?.addEventListener("click", () => {
+        state.showRelFixtures = !state.showRelFixtures;
+        loadReliabilityAndAuditReport({ includeDemoExamples: state.showRelFixtures });
       });
       setTimeout(syncCompareButtonState, 0);
       document.getElementById("btn-copy-manifests").addEventListener("click", () => {

@@ -33,7 +33,12 @@ __all__ = [
     "paired_bootstrap_delta_auroc",
 ]
 
-ShortcutTier = Literal["clean_biological", "moderate_site_shift", "scanner_shortcut_risk"]
+ShortcutTier = Literal[
+    "clean_biological",
+    "low_shift_non_significant",
+    "moderate_site_shift",
+    "scanner_shortcut_risk",
+]
 FitPredictFn = Callable[
     [NDArray[np.float64], NDArray[np.int64], NDArray[np.float64]],
     NDArray[np.float64],
@@ -90,8 +95,13 @@ class FeatureSignalRecord:
         Weighted label-conditioned one-vs-rest site separability AUROC in ``[0.5, 1.0]``.
     raw_site_separability_auroc : float
         Unconditioned one-vs-rest site separability AUROC in ``[0.5, 1.0]``.
-    shortcut_tier : Literal["clean_biological", "moderate_site_shift", "scanner_shortcut_risk"]
-        Risk tier assigned from ``conditional_site_separability_auroc``.
+    shortcut_tier : ShortcutTier
+        Risk and signal tier decoupling ``conditional_site_separability_auroc`` from
+        within-site biological signal evidence. ``"clean_biological"`` requires low
+        site shift **and** significant within-site signal (``fdr_q_value < 0.05`` with
+        ``delta_auroc_ci_low > 0`` when bootstrap CIs are computed, or
+        ``within_site_auroc >= 0.60`` when ``n_bootstrap == 0``); null features with
+        low site shift are labeled ``"low_shift_non_significant"``.
     perturbation_stability : float | None, optional
         Optional caller-supplied feature stability score (unitless).
     duplicate_of : str | None, optional
@@ -583,8 +593,11 @@ def audit_feature_signals(
             tier: ShortcutTier = "scanner_shortcut_risk"
         elif cond_sep >= mod_thr:
             tier = "moderate_site_shift"
+        elif n_boot > 0:
+            # Deferred until BH-FDR q-values are computed across unique features.
+            tier = "low_shift_non_significant"
         else:
-            tier = "clean_biological"
+            tier = "clean_biological" if bio_auc >= 0.60 else "low_shift_non_significant"
 
         stab = (
             float(perturbation_stability[fname])
@@ -677,6 +690,16 @@ def audit_feature_signals(
                 key = rec.duplicate_of if rec.duplicate_of is not None else rec.feature_name
                 q_val = q_by_name.get(key)
                 if q_val is not None:
+                    resolved_tier = rec.shortcut_tier
+                    if rec.conditional_site_separability_auroc < mod_thr:
+                        has_sig_signal = (
+                            q_val < 0.05
+                            and rec.delta_auroc_ci_low is not None
+                            and rec.delta_auroc_ci_low > 0.0
+                        )
+                        resolved_tier = (
+                            "clean_biological" if has_sig_signal else "low_shift_non_significant"
+                        )
                     updated.append(
                         FeatureSignalRecord(
                             feature_name=rec.feature_name,
@@ -688,7 +711,7 @@ def audit_feature_signals(
                                 rec.conditional_site_separability_auroc
                             ),
                             raw_site_separability_auroc=rec.raw_site_separability_auroc,
-                            shortcut_tier=rec.shortcut_tier,
+                            shortcut_tier=resolved_tier,
                             perturbation_stability=rec.perturbation_stability,
                             duplicate_of=rec.duplicate_of,
                             delta_auroc=rec.delta_auroc,
