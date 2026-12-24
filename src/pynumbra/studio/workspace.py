@@ -3082,9 +3082,58 @@ class StudioWorkspace:
 
     @staticmethod
     def _stratified_split_indices(
-        y_arr: NDArray[np.int64], *, seed: int = 42
+        y_arr: NDArray[np.int64],
+        *,
+        patient_ids: Sequence[str] | None = None,
+        seed: int = 42,
     ) -> tuple[NDArray[np.int64], NDArray[np.int64]] | None:
-        """Return deterministic stratified (fit_idx, eval_idx) arrays for binary labels."""
+        """Return deterministic patient-grouped (fit_idx, eval_idx) arrays for binary labels."""
+        if patient_ids is not None:
+            from pynumbra.core.splits import CaseRecord, group_split_cases
+
+            if len(patient_ids) != int(y_arr.size):
+                return None
+            if (
+                len({str(p) for p in patient_ids}) < 4
+                or int(np.count_nonzero(y_arr == 1)) < 4
+                or int(np.count_nonzero(y_arr == 0)) < 4
+            ):
+                return None
+            by_pat: dict[str, list[int]] = {}
+            for i, pid in enumerate(patient_ids):
+                by_pat.setdefault(str(pid), []).append(int(y_arr[i]))
+            p_labels: dict[str, int] = {
+                pid: (1 if sum(ys) * 2 >= len(ys) else 0) for pid, ys in by_pat.items()
+            }
+            can_stratify = len(set(p_labels.values())) >= 2
+            records = [
+                CaseRecord(
+                    case_id=f"R_{i:04d}", patient_id=str(patient_ids[i]), label=int(y_arr[i])
+                )
+                for i in range(int(y_arr.size))
+            ]
+            sa = group_split_cases(
+                records,
+                train_fraction=0.5,
+                val_fraction=0.0,
+                test_fraction=0.5,
+                seed=seed,
+                stratify=can_stratify,
+                patient_stratify_labels=(p_labels if can_stratify else None),
+            )
+            fit_idx = np.sort(np.asarray([int(r.case_id[2:]) for r in sa.train], dtype=np.int64))
+            ev_idx = np.sort(np.asarray([int(r.case_id[2:]) for r in sa.test], dtype=np.int64))
+            fit_pats = {str(patient_ids[int(i)]) for i in fit_idx}
+            ev_pats = {str(patient_ids[int(i)]) for i in ev_idx}
+            if (
+                len(fit_pats) < 2
+                or len(ev_pats) < 2
+                or np.unique(y_arr[fit_idx]).size < 2
+                or np.unique(y_arr[ev_idx]).size < 2
+            ):
+                return None
+            return fit_idx, ev_idx
+
         pos = np.flatnonzero(y_arr == 1)
         neg = np.flatnonzero(y_arr == 0)
         if pos.size < 4 or neg.size < 4:
@@ -3285,7 +3334,7 @@ class StudioWorkspace:
 
         # Real calibration & selective classification (requires binary labels + scores in [0, 1])
         if y_int_arr is not None and has_binary_both and scores_arr is not None and scores_in_unit:
-            split = self._stratified_split_indices(y_int_arr, seed=42)
+            split = self._stratified_split_indices(y_int_arr, patient_ids=patient_ids, seed=42)
             if split is not None:
                 fit_idx, ev_idx = split
                 try:
@@ -3312,7 +3361,7 @@ class StudioWorkspace:
                         "raw": raw_cal.to_dict(),
                         "recalibrator": recal.to_dict(),
                         "recalibrated": post_cal.to_dict(),
-                        "split_mode": "stratified_50_50_seed_42",
+                        "split_mode": "patient_grouped_50_50_seed_42",
                     }
                     out["selective_classification"] = sel_res.to_dict()
                     panel_sources["calibration_tripod"] = "session_data"
@@ -3326,8 +3375,8 @@ class StudioWorkspace:
                     )
             else:
                 msg = (
-                    "Not computed for loaded real session: requires >= 4 samples per class "
-                    "for out-of-sample recalibration split."
+                    "Not computed for loaded real session: insufficient unique patients or "
+                    "binary classes for patient-grouped out-of-sample recalibration split."
                 )
                 unavailable_reasons["calibration_tripod"] = msg
                 unavailable_reasons["selective_classification"] = msg
@@ -3389,7 +3438,7 @@ class StudioWorkspace:
                         if scores_arr is not None
                         else np.clip(1.0 - sv_primary, 0.0, 1.0)
                     )
-                    s_split = self._stratified_split_indices(ev, seed=42)
+                    s_split = self._stratified_split_indices(ev, patient_ids=pids_v, seed=42)
                     if s_split is not None:
                         sf_idx, se_idx = s_split
                         s_recal = fit_survival_recalibrator(
@@ -3433,6 +3482,7 @@ class StudioWorkspace:
                         )
                         out["survival_parity"] = {
                             "horizon": horizon,
+                            "split_mode": "patient_grouped_50_50_seed_42",
                             "calibration_raw": surv_raw.to_dict(),
                             "recalibrator": s_recal.to_dict(),
                             "calibration_recalibrated": surv_post.to_dict(),
@@ -3443,8 +3493,9 @@ class StudioWorkspace:
                         panel_sources["survival_parity"] = "session_data"
                     else:
                         unavailable_reasons["survival_parity"] = (
-                            "Not computed for loaded real session: insufficient events/censored "
-                            "cases for out-of-sample survival recalibration split."
+                            "Not computed for loaded real session: insufficient unique patients "
+                            "or events/censored cases for patient-grouped survival recalibration "
+                            "split."
                         )
                 else:
                     unavailable_reasons["survival_parity"] = (

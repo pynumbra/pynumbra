@@ -565,6 +565,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="CSV column containing predicted probabilities in [0, 1].",
     )
     cal_p.add_argument(
+        "--patient-col",
+        type=str,
+        default=None,
+        help=(
+            "Optional CSV column for patient-grouped recalibration splitting "
+            "(prevents patient leakage across fit/eval; pseudonymized before output)."
+        ),
+    )
+    cal_p.add_argument(
         "--fit-mask-col",
         type=str,
         default=None,
@@ -2522,8 +2531,64 @@ def _parse_unit_prob_column(rows: Sequence[Mapping[str, str]], col: str) -> NDAr
 
 
 def _stratified_audit_split(
-    y_arr: NDArray[np.int64], *, seed: int = 42
+    y_arr: NDArray[np.int64],
+    *,
+    patient_ids: Sequence[str] | None = None,
+    seed: int = 42,
 ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    if patient_ids is not None:
+        from pynumbra.core.splits import CaseRecord, group_split_cases
+
+        if len(patient_ids) != int(y_arr.size):
+            raise InputError(
+                f"patient_ids length ({len(patient_ids)}) must match row count ({int(y_arr.size)})."
+            )
+        unique_pats = sorted({str(p) for p in patient_ids})
+        if (
+            len(unique_pats) < 4
+            or int(np.count_nonzero(y_arr == 1)) < 4
+            or int(np.count_nonzero(y_arr == 0)) < 4
+        ):
+            raise InputError(
+                "Patient-grouped recalibration split requires >= 4 unique patients and "
+                ">= 4 rows per binary class (or provide --fit-mask-col)."
+            )
+        by_pat: dict[str, list[int]] = {}
+        for i, pid in enumerate(patient_ids):
+            by_pat.setdefault(str(pid), []).append(int(y_arr[i]))
+        p_labels: dict[str, int] = {
+            pid: (1 if sum(ys) * 2 >= len(ys) else 0) for pid, ys in by_pat.items()
+        }
+        can_stratify = len(set(p_labels.values())) >= 2
+        records = [
+            CaseRecord(case_id=f"R_{i:04d}", patient_id=str(patient_ids[i]), label=int(y_arr[i]))
+            for i in range(int(y_arr.size))
+        ]
+        sa = group_split_cases(
+            records,
+            train_fraction=0.5,
+            val_fraction=0.0,
+            test_fraction=0.5,
+            seed=seed,
+            stratify=can_stratify,
+            patient_stratify_labels=(p_labels if can_stratify else None),
+        )
+        fit_idx = np.sort(np.asarray([int(r.case_id[2:]) for r in sa.train], dtype=np.int64))
+        ev_idx = np.sort(np.asarray([int(r.case_id[2:]) for r in sa.test], dtype=np.int64))
+        fit_pats = {str(patient_ids[int(i)]) for i in fit_idx}
+        ev_pats = {str(patient_ids[int(i)]) for i in ev_idx}
+        if (
+            len(fit_pats) < 2
+            or len(ev_pats) < 2
+            or np.unique(y_arr[fit_idx]).size < 2
+            or np.unique(y_arr[ev_idx]).size < 2
+        ):
+            raise InputError(
+                "Patient-grouped recalibration split could not place both binary classes and "
+                ">= 2 unique patients in both fit and eval splits (provide --fit-mask-col)."
+            )
+        return fit_idx, ev_idx
+
     pos = np.flatnonzero(y_arr == 1)
     neg = np.flatnonzero(y_arr == 0)
     if pos.size < 4 or neg.size < 4:
@@ -2762,9 +2827,16 @@ def _handle_audit(args: argparse.Namespace) -> int:
             req = [args.label_col, args.prob_col]
             if args.fit_mask_col:
                 req.append(args.fit_mask_col)
+            if args.patient_col:
+                req.append(args.patient_col)
             _require_csv_columns(headers, req)
             y_all = _parse_binary_label_column(rows, args.label_col)
             p_all = _parse_unit_prob_column(rows, args.prob_col)
+            cal_pids = (
+                _pseudonymize_audit_patient_ids([r[args.patient_col] for r in rows])
+                if args.patient_col
+                else None
+            )
             if args.fit_mask_col:
                 fit_mask_list: list[bool] = []
                 for idx, row in enumerate(rows):
@@ -2782,7 +2854,20 @@ def _handle_audit(args: argparse.Namespace) -> int:
                 ev_idx = np.flatnonzero(~fmask)
                 if fit_idx.size < 2 or ev_idx.size < 2:
                     raise InputError("Both fit and eval splits must contain >= 2 rows.")
+                if cal_pids is not None:
+                    fit_pats = {cal_pids[int(i)] for i in fit_idx}
+                    ev_pats = {cal_pids[int(i)] for i in ev_idx}
+                    if fit_pats & ev_pats:
+                        raise InputError(
+                            "Provided --fit-mask-col leaks patient ID(s) across fit and eval "
+                            f"splits ({len(fit_pats & ev_pats)} overlapping patient(s))."
+                        )
                 split_mode = f"column:{args.fit_mask_col}"
+            elif cal_pids is not None:
+                fit_idx, ev_idx = _stratified_audit_split(
+                    y_all, patient_ids=cal_pids, seed=int(args.seed)
+                )
+                split_mode = f"patient_grouped_50_50_seed_{int(args.seed)}"
             else:
                 fit_idx, ev_idx = _stratified_audit_split(y_all, seed=int(args.seed))
                 split_mode = f"stratified_50_50_seed_{int(args.seed)}"
@@ -3110,7 +3195,15 @@ def _handle_audit(args: argparse.Namespace) -> int:
 
                 # 3. Calibration + out-of-sample recalibration when label_col + prob_col exist
                 if y_rep is not None and p_rep is not None:
-                    fit_i, ev_i = _stratified_audit_split(y_rep, seed=int(args.seed))
+                    fit_i, ev_i = _stratified_audit_split(
+                        y_rep,
+                        patient_ids=pids if args.patient_col else None,
+                        seed=int(args.seed),
+                    )
+                    if args.patient_col:
+                        meta_rep["recalibration_split_mode"] = (
+                            f"patient_grouped_50_50_seed_{int(args.seed)}"
+                        )
                     nb = min(4, max(2, int(ev_i.size // 2)))
                     raw_c = calibration_metrics(p_rep[ev_i], y_rep[ev_i], n_bins=nb)
                     rec_c = fit_probability_recalibrator(p_rep[fit_i], y_rep[fit_i], method="platt")
@@ -3158,7 +3251,15 @@ def _handle_audit(args: argparse.Namespace) -> int:
                     sorted_h = [h_val for h_val, _ in surv_prob_specs]
                     horizon = sorted_h[len(sorted_h) // 2]
                     s_probs = horizons_map[horizon]
-                    sf_i, se_i = _stratified_audit_split(e_vals, seed=int(args.seed))
+                    sf_i, se_i = _stratified_audit_split(
+                        e_vals,
+                        patient_ids=pids if args.patient_col else None,
+                        seed=int(args.seed),
+                    )
+                    if args.patient_col:
+                        meta_rep["recalibration_split_mode"] = (
+                            f"patient_grouped_50_50_seed_{int(args.seed)}"
+                        )
                     s_rec = fit_survival_recalibrator(
                         t_vals[sf_i], e_vals[sf_i], s_probs[sf_i], horizon, method="slope_intercept"
                     )

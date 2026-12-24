@@ -934,3 +934,178 @@ def test_ca005_ca006_ca007_cbioportal_stage_not_site_and_preserves_real_panels()
     assert "**Synthetic demo fixture:** `true`" in rep_demo.to_markdown()
     rep_real = build_audit_report(report_title="Real", is_synthetic_demo=False)
     assert "**Synthetic demo fixture:** `false`" in rep_real.to_markdown()
+
+
+def test_ca008_patient_grouped_recalibration_splits_zero_leakage(tmp_path: Path) -> None:
+    """CA-008: Fit/eval recalibration splits preserve zero patient overlap on multi-row cohorts."""
+    from pynumbra.cli.main import _stratified_audit_split
+    from pynumbra.errors import InputError
+    from pynumbra.studio.session import StudioSession
+
+    # Exact test_ca001 cohort structure: 18 patients x 2 rows = 36 rows
+    pids = [f"PATX_{i // 2:03d}" for i in range(36)]
+    ev = np.asarray([0 if (i % 18) < 9 else 1 for i in range(36)], dtype=np.int64)
+
+    fit_cli, ev_cli = _stratified_audit_split(ev, patient_ids=pids, seed=42)
+    fit_p_cli = {pids[int(i)] for i in fit_cli}
+    ev_p_cli = {pids[int(i)] for i in ev_cli}
+    assert fit_p_cli.isdisjoint(ev_p_cli)
+    assert np.unique(ev[fit_cli]).size == 2
+    assert np.unique(ev[ev_cli]).size == 2
+
+    ws_split = StudioWorkspace._stratified_split_indices(ev, patient_ids=pids, seed=42)
+    assert ws_split is not None
+    fit_ws, ev_ws = ws_split
+    assert {pids[int(i)] for i in fit_ws}.isdisjoint({pids[int(i)] for i in ev_ws})
+    assert np.unique(ev[fit_ws]).size == 2
+    assert np.unique(ev[ev_ws]).size == 2
+
+    # < 4 unique patients must fail loudly in CLI and return None in Studio (no row-level fallback)
+    tiny_pids = [f"P_{i % 3}" for i in range(12)]
+    tiny_y = np.asarray([i % 2 for i in range(12)], dtype=np.int64)
+    with pytest.raises(InputError, match=">= 4 unique patients"):
+        _stratified_audit_split(tiny_y, patient_ids=tiny_pids, seed=42)
+    with pytest.raises(InputError, match="must match row count"):
+        _stratified_audit_split(tiny_y, patient_ids=tiny_pids[:2], seed=42)
+    assert StudioWorkspace._stratified_split_indices(tiny_y, patient_ids=tiny_pids, seed=42) is None
+    assert (
+        StudioWorkspace._stratified_split_indices(tiny_y, patient_ids=tiny_pids[:2], seed=42)
+        is None
+    )
+    # Row-level fallback when patient_ids is explicitly omitted
+    row_ws = StudioWorkspace._stratified_split_indices(ev, seed=42)
+    assert row_ws is not None
+    assert len(row_ws[0]) + len(row_ws[1]) == len(ev)
+    assert StudioWorkspace._stratified_split_indices(np.array([0, 0, 1, 1]), seed=42) is None
+
+    # Build multi-row CSV with raw MRNs (18 patients x 2 rows)
+    rng = np.random.default_rng(42)
+    csv_p = tmp_path / "multirow.csv"
+    lines = ["patient_mrn,site,label,prob,time_m,event,surv_12,surv_24,bio_feat,bad_fit_mask"]
+    t_list, s12_list, s24_list, prob_list, raw_pids, sites = [], [], [], [], [], []
+    for i in range(36):
+        raw_p = f"RAW_MRN_{i // 2:03d}"
+        st = "site_a" if i < 18 else "site_b"
+        y = int(ev[i])
+        tv = float(np.clip(32.0 - 14.0 * y + rng.uniform(0.0, 8.0), 3.0, 48.0))
+        s12 = float(np.clip(0.86 - 0.34 * y + rng.normal(0.0, 0.05), 0.05, 0.98))
+        s24 = float(np.clip(0.74 - 0.40 * y + rng.normal(0.0, 0.05), 0.02, 0.95))
+        pr = float(np.clip(0.2 + 0.6 * y + rng.normal(0.0, 0.08), 0.02, 0.98))
+        bf = float(y * 1.8 + rng.normal(0.0, 0.6))
+        # Deliberately alternate fit/eval within the same patient to test overlap guard
+        bfm = "fit" if (i % 2 == 0) else "eval"
+        lines.append(f"{raw_p},{st},{y},{pr:.4f},{tv:.2f},{y},{s12:.4f},{s24:.4f},{bf:.4f},{bfm}")
+        raw_pids.append(f"PAT_{i // 2:03d}")
+        sites.append(st)
+        t_list.append(tv)
+        s12_list.append(s12)
+        s24_list.append(s24)
+        prob_list.append(pr)
+    csv_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # CLI audit calibration with --patient-col reports patient_grouped_50_50_seed_42
+    cal_out = tmp_path / "cal_grouped.json"
+    assert (
+        cli_main(
+            [
+                "audit",
+                "calibration",
+                "--csv",
+                str(csv_p),
+                "--label-col",
+                "label",
+                "--prob-col",
+                "prob",
+                "--patient-col",
+                "patient_mrn",
+                "--out",
+                str(cal_out),
+            ]
+        )
+        == 0
+    )
+    cal_txt = cal_out.read_text(encoding="utf-8")
+    assert "RAW_MRN_" not in cal_txt
+    cal_json = json.loads(cal_txt)
+    assert cal_json["split_mode"] == "patient_grouped_50_50_seed_42"
+
+    # Overlapping --fit-mask-col + --patient-col is rejected loudly with rc=3
+    assert (
+        cli_main(
+            [
+                "audit",
+                "calibration",
+                "--csv",
+                str(csv_p),
+                "--label-col",
+                "label",
+                "--prob-col",
+                "prob",
+                "--patient-col",
+                "patient_mrn",
+                "--fit-mask-col",
+                "bad_fit_mask",
+            ]
+        )
+        == 3
+    )
+
+    # CLI audit report records patient_grouped_50_50_seed_42 when --patient-col is given
+    rep_dir = tmp_path / "rep_grouped"
+    assert (
+        cli_main(
+            [
+                "audit",
+                "report",
+                "--cohort-csv",
+                str(csv_p),
+                "--patient-col",
+                "patient_mrn",
+                "--site-col",
+                "site",
+                "--label-col",
+                "label",
+                "--prob-col",
+                "prob",
+                "--time-col",
+                "time_m",
+                "--event-col",
+                "event",
+                "--survival-prob-cols",
+                "12:surv_12,24:surv_24",
+                "--feature-cols",
+                "bio_feat",
+                "--out-dir",
+                str(rep_dir),
+            ]
+        )
+        == 0
+    )
+    rep_json = json.loads((rep_dir / "audit_report.json").read_text(encoding="utf-8"))
+    assert rep_json["metadata"]["recalibration_split_mode"] == "patient_grouped_50_50_seed_42"
+    assert "RAW_MRN_" not in json.dumps(rep_json)
+
+    # Studio reliability_audit_payload reports patient_grouped_50_50_seed_42 for both panels
+    sess = StudioSession(
+        title="Multi-Row Grouped Split Test",
+        cases={},
+        tabular_cohort={
+            "format": "csv",
+            "cohort_name": "multirow",
+            "n_samples": 36,
+            "modalities": [],
+            "audit_data": {
+                "patient_ids": raw_pids,
+                "site_ids": sites,
+                "labels": [int(v) for v in ev.tolist()],
+                "scores": prob_list,
+                "event_times": t_list,
+                "event_observed": [int(v) for v in ev.tolist()],
+                "survival_probs_by_horizon": {"12": s12_list, "24": s24_list},
+            },
+        },
+        is_synthetic_demo=False,
+    )
+    rel = StudioWorkspace(sess).reliability_audit_payload()
+    assert rel["calibration_tripod"]["split_mode"] == "patient_grouped_50_50_seed_42"
+    assert rel["survival_parity"]["split_mode"] == "patient_grouped_50_50_seed_42"
