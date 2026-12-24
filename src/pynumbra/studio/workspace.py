@@ -3140,15 +3140,13 @@ class StudioWorkspace:
 
         raw_sites = audit_data.get("site_ids")
         has_real_sites = False
-        site_ids: list[str]
+        site_ids: list[str] | None = None
         if isinstance(raw_sites, list) and len(cast(list[Any], raw_sites)) == n_rows:
             site_ids = [
                 str(s).strip() if s is not None and str(s).strip() else "MISSING"
                 for s in cast(list[Any], raw_sites)
             ]
             has_real_sites = len(set(site_ids)) >= 2
-        else:
-            site_ids = ["site_unknown"] * n_rows
 
         raw_fnames = audit_data.get("feature_names")
         raw_fvals = audit_data.get("feature_values")
@@ -3244,7 +3242,13 @@ class StudioWorkspace:
             unavailable_reasons["cohort_integrity"] = f"Could not run cohort integrity: {exc}"
 
         # Real signal audit (requires binary labels with both classes, >=2 sites, numeric features)
-        if y_int_arr is not None and has_binary_both and has_real_sites and feat_matrix is not None:
+        if (
+            y_int_arr is not None
+            and has_binary_both
+            and has_real_sites
+            and site_ids is not None
+            and feat_matrix is not None
+        ):
             try:
                 sig_tbl = FeatureTable(
                     values=feat_matrix,
@@ -3335,63 +3339,95 @@ class StudioWorkspace:
             unavailable_reasons["calibration_tripod"] = msg_cal
             unavailable_reasons["selective_classification"] = msg_cal
 
-        # Real survival parity (requires event_times, event_observed, and scores in [0, 1])
+        # Real survival parity (requires event_times, event_observed, and explicit
+        # horizon-labeled survival probabilities; never fabricates horizons or converts
+        # unlabeled binary scores into survival probabilities).
         raw_times = audit_data.get("event_times")
         raw_events = audit_data.get("event_observed")
+        raw_surv_map = audit_data.get("survival_probs_by_horizon")
         if (
             isinstance(raw_times, list)
             and isinstance(raw_events, list)
             and len(cast(list[Any], raw_times)) == n_rows
             and len(cast(list[Any], raw_events)) == n_rows
-            and scores_arr is not None
-            and scores_in_unit
+            and isinstance(raw_surv_map, Mapping)
+            and len(cast(Mapping[Any, Any], raw_surv_map)) >= 1
         ):
             try:
                 t_arr = np.asarray([float(v) for v in cast(list[Any], raw_times)], dtype=np.float64)
                 e_arr = np.asarray([int(v) for v in cast(list[Any], raw_events)], dtype=np.int64)
+                parsed_horizons: dict[float, NDArray[np.float64]] = {}
+                for h_raw, p_raw in cast(Mapping[Any, Any], raw_surv_map).items():
+                    h_val = float(h_raw)
+                    if not math.isfinite(h_val) or h_val <= 0.0:
+                        raise InputError(f"Invalid survival horizon {h_raw!r}; must be finite > 0.")
+                    if not isinstance(p_raw, list) or len(cast(list[Any], p_raw)) != n_rows:
+                        raise InputError(
+                            f"Survival probabilities for horizon {h_raw!r} must align with n_rows."
+                        )
+                    p_arr = np.asarray([float(v) for v in cast(list[Any], p_raw)], dtype=np.float64)
+                    if not bool(np.all(np.isfinite(p_arr) & (p_arr >= 0.0) & (p_arr <= 1.0))):
+                        raise InputError(
+                            f"Survival probabilities for horizon {h_raw!r} must lie in [0, 1]."
+                        )
+                    parsed_horizons[h_val] = p_arr
+                sorted_h = sorted(parsed_horizons.keys())
                 valid_s = np.isfinite(t_arr) & (t_arr >= 0.0) & np.isin(e_arr, [0, 1])
                 if (
                     int(np.count_nonzero(valid_s)) >= 10
                     and int(np.count_nonzero(e_arr[valid_s])) >= 2
                 ):
-                    tv = t_arr[valid_s]
-                    ev = e_arr[valid_s]
-                    sv = np.clip(1.0 - scores_arr[valid_s], 0.01, 0.99)
-                    rv = scores_arr[valid_s]
-                    sites_v = [site_ids[int(i)] for i in np.flatnonzero(valid_s)]
-                    horizon = float(np.median(tv))
-                    h_early = float(np.quantile(tv, 0.25))
-                    if horizon <= 0.0:
-                        horizon = float(np.max(tv))
-                    if h_early <= 0.0 or h_early >= horizon:
-                        h_early = horizon * 0.5
+                    idx_v = np.flatnonzero(valid_s)
+                    tv = t_arr[idx_v]
+                    ev = e_arr[idx_v]
+                    pids_v = [patient_ids[int(i)] for i in idx_v]
+                    horizon = sorted_h[len(sorted_h) // 2]
+                    sv_primary = parsed_horizons[horizon][idx_v]
+                    horizons_v = {h: parsed_horizons[h][idx_v] for h in sorted_h}
+                    rv = (
+                        scores_arr[idx_v]
+                        if scores_arr is not None
+                        else np.clip(1.0 - sv_primary, 0.0, 1.0)
+                    )
                     s_split = self._stratified_split_indices(ev, seed=42)
-                    if s_split is not None and horizon > 0.0:
+                    if s_split is not None:
                         sf_idx, se_idx = s_split
                         s_recal = fit_survival_recalibrator(
-                            tv[sf_idx], ev[sf_idx], sv[sf_idx], horizon, method="slope_intercept"
+                            tv[sf_idx],
+                            ev[sf_idx],
+                            sv_primary[sf_idx],
+                            horizon,
+                            method="slope_intercept",
                         )
-                        sv_ev_cal = s_recal.transform(sv[se_idx])
+                        sv_ev_cal = s_recal.transform(sv_primary[se_idx])
                         surv_raw = evaluate_survival_calibration(
-                            tv[se_idx], ev[se_idx], sv[se_idx], horizon, n_bins=3
+                            tv[se_idx], ev[se_idx], sv_primary[se_idx], horizon, n_bins=3
                         )
                         surv_post = evaluate_survival_calibration(
                             tv[se_idx], ev[se_idx], sv_ev_cal, horizon, n_bins=3
                         )
-                        ibs_raw = compute_integrated_brier_score(
-                            tv[se_idx],
-                            ev[se_idx],
-                            {h_early: np.clip(sv[se_idx] + 0.05, 0.01, 0.99), horizon: sv[se_idx]},
-                        )
-                        site_surv = evaluate_site_survival(
-                            tv,
-                            ev,
-                            rv,
-                            sites_v,
-                            survival_probs_by_horizon={horizon: sv},
-                            n_bootstrap=80,
-                            seed=42,
-                        )
+                        ibs_payload: dict[str, Any] | None = None
+                        if len(sorted_h) >= 2:
+                            ibs_raw = compute_integrated_brier_score(
+                                tv[se_idx],
+                                ev[se_idx],
+                                {h: horizons_v[h][se_idx] for h in sorted_h},
+                            )
+                            ibs_payload = ibs_raw.to_dict()
+                        site_surv_payload: dict[str, Any] | None = None
+                        if has_real_sites and site_ids is not None:
+                            sites_v = [site_ids[int(i)] for i in idx_v]
+                            site_surv = evaluate_site_survival(
+                                tv,
+                                ev,
+                                rv,
+                                sites_v,
+                                patient_ids=pids_v,
+                                survival_probs_by_horizon=horizons_v,
+                                n_bootstrap=80,
+                                seed=42,
+                            )
+                            site_surv_payload = site_surv.to_dict()
                         surv_dca = evaluate_survival_decision_curve(
                             tv[se_idx], ev[se_idx], 1.0 - sv_ev_cal, horizon
                         )
@@ -3400,8 +3436,8 @@ class StudioWorkspace:
                             "calibration_raw": surv_raw.to_dict(),
                             "recalibrator": s_recal.to_dict(),
                             "calibration_recalibrated": surv_post.to_dict(),
-                            "ibs_raw": ibs_raw.to_dict(),
-                            "site_survival": site_surv.to_dict(),
+                            "ibs_raw": ibs_payload,
+                            "site_survival": site_surv_payload,
                             "survival_dca": surv_dca.to_dict(),
                         }
                         panel_sources["survival_parity"] = "session_data"
@@ -3419,8 +3455,9 @@ class StudioWorkspace:
                 unavailable_reasons["survival_parity"] = f"Survival parity unavailable: {exc}"
         else:
             unavailable_reasons["survival_parity"] = (
-                "Not computed for loaded real session: requires survival time/event columns "
-                "and calibrated risk score_col in [0, 1]."
+                "Not computed for loaded real session: requires explicit horizon-labeled "
+                "survival probabilities (no binary score -> survival conversion or synthetic "
+                "horizon fabrication)."
             )
 
         return out
@@ -3488,8 +3525,9 @@ class StudioWorkspace:
         survival_parity_dict: dict[str, Any] | None = None
         cohort_integrity_dict: dict[str, Any] | None = None
 
-        # On real tabular sessions, compute real cohort-backed panels first
-        if not is_demo and tabular_cohort is not None and not include_demo_examples:
+        # On real tabular sessions, always compute real cohort-backed panels first
+        # (even when include_demo_examples=True, only unavailable panels are filled with fixtures).
+        if not is_demo and tabular_cohort is not None:
             raw_audit_data = tabular_cohort.get("audit_data")
             if isinstance(raw_audit_data, Mapping):
                 tab_res = self._compute_tabular_reliability_panels(
@@ -3523,163 +3561,187 @@ class StudioWorkspace:
             unavailable_reasons["roi_attribution"] = (
                 "Not computed for loaded real tabular session (requires spatial masks)."
             )
-        elif use_fixtures:
+
+        if use_fixtures:
             # 1. ADR-0022 Label-conditioned signal audit (synthetic multi-site demo with BH-FDR)
-            rng = np.random.default_rng(42)
-            n_sig = 80
-            sites_sig = np.array(["site_a"] * 40 + ["site_b"] * 40)
-            y_sig = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
-            bio = y_sig * 1.45 + rng.normal(0.0, 0.75, size=n_sig)
-            shortcut = (sites_sig == "site_b").astype(np.float64) * 2.4 + rng.normal(
-                0.0, 0.55, size=n_sig
-            )
-            null_f = rng.normal(0.0, 1.0, size=n_sig)
-            sig_tbl = FeatureTable(
-                values=np.column_stack([bio, shortcut, null_f]),
-                feature_names=("bio_signal", "scanner_shift", "null_noise"),
-                sample_ids=tuple(f"S_{i:03d}" for i in range(n_sig)),
-                patient_ids=tuple(f"P_{i:03d}" for i in range(n_sig)),
-                modality="synthetic_demo",
-            )
-            sig_res = audit_feature_signals(
-                sig_tbl,
-                y_sig,
-                sites_sig,
-                feature_groups={"all": sig_tbl.feature_names},
-                n_bootstrap=400,
-                seed=42,
-            )
-            signal_audit_dict = sig_res.to_dict()
-            panel_sources["signal_audit"] = "synthetic_reference_fixture"
-            fixture_backed_panels.append("signal_audit")
+            if signal_audit_dict is None:
+                rng = np.random.default_rng(42)
+                n_sig = 80
+                sites_sig = np.array(["site_a"] * 40 + ["site_b"] * 40)
+                y_sig = np.array([0] * 20 + [1] * 20 + [0] * 20 + [1] * 20, dtype=np.int64)
+                bio = y_sig * 1.45 + rng.normal(0.0, 0.75, size=n_sig)
+                shortcut = (sites_sig == "site_b").astype(np.float64) * 2.4 + rng.normal(
+                    0.0, 0.55, size=n_sig
+                )
+                null_f = rng.normal(0.0, 1.0, size=n_sig)
+                sig_tbl = FeatureTable(
+                    values=np.column_stack([bio, shortcut, null_f]),
+                    feature_names=("bio_signal", "scanner_shift", "null_noise"),
+                    sample_ids=tuple(f"S_{i:03d}" for i in range(n_sig)),
+                    patient_ids=tuple(f"P_{i:03d}" for i in range(n_sig)),
+                    modality="synthetic_demo",
+                )
+                sig_res = audit_feature_signals(
+                    sig_tbl,
+                    y_sig,
+                    sites_sig,
+                    feature_groups={"all": sig_tbl.feature_names},
+                    n_bootstrap=400,
+                    seed=42,
+                )
+                signal_audit_dict = sig_res.to_dict()
+                panel_sources["signal_audit"] = "synthetic_reference_fixture"
+                fixture_backed_panels.append("signal_audit")
+                unavailable_reasons.pop("signal_audit", None)
 
             # 2. ADR-0023 TRIPOD+AI calibration (O/E, CITL, slope, raw vs recal) + abstention
-            cal_fit_p = np.array(
-                [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
-            )
-            cal_fit_y = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
-            cal_ev_p = np.array(
-                [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
-            )
-            cal_ev_y = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
-            raw_cal = calibration_metrics(cal_ev_p, cal_ev_y, n_bins=4)
-            recal = fit_probability_recalibrator(cal_fit_p, cal_fit_y, method="platt")
-            post_p = recal.transform(cal_ev_p)
-            post_cal = calibration_metrics(post_p, cal_ev_y, n_bins=4)
-            unc_sel = 1.0 - np.abs(post_p - 0.5) * 2.0
-            sel_res = selective_classification_curve(
-                cal_ev_y, post_p, uncertainties=unc_sel, coverages=(1.0, 0.75, 0.5)
-            )
-            calibration_tripod_dict = {
-                "raw": raw_cal.to_dict(),
-                "recalibrator": recal.to_dict(),
-                "recalibrated": post_cal.to_dict(),
-            }
-            selective_cls_dict = sel_res.to_dict()
-            panel_sources["calibration_tripod"] = "synthetic_reference_fixture"
-            panel_sources["selective_classification"] = "synthetic_reference_fixture"
-            fixture_backed_panels.extend(["calibration_tripod", "selective_classification"])
+            if calibration_tripod_dict is None or selective_cls_dict is None:
+                cal_fit_p = np.array(
+                    [0.12, 0.19, 0.28, 0.41, 0.56, 0.68, 0.77, 0.88, 0.22, 0.64, 0.82, 0.91]
+                )
+                cal_fit_y = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+                cal_ev_p = np.array(
+                    [0.15, 0.27, 0.39, 0.52, 0.63, 0.74, 0.85, 0.93, 0.33, 0.48, 0.71, 0.89]
+                )
+                cal_ev_y = np.array([0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
+                raw_cal = calibration_metrics(cal_ev_p, cal_ev_y, n_bins=4)
+                recal = fit_probability_recalibrator(cal_fit_p, cal_fit_y, method="platt")
+                post_p = recal.transform(cal_ev_p)
+                post_cal = calibration_metrics(post_p, cal_ev_y, n_bins=4)
+                unc_sel = 1.0 - np.abs(post_p - 0.5) * 2.0
+                sel_res = selective_classification_curve(
+                    cal_ev_y, post_p, uncertainties=unc_sel, coverages=(1.0, 0.75, 0.5)
+                )
+                if calibration_tripod_dict is None:
+                    calibration_tripod_dict = {
+                        "raw": raw_cal.to_dict(),
+                        "recalibrator": recal.to_dict(),
+                        "recalibrated": post_cal.to_dict(),
+                    }
+                    panel_sources["calibration_tripod"] = "synthetic_reference_fixture"
+                    fixture_backed_panels.append("calibration_tripod")
+                    unavailable_reasons.pop("calibration_tripod", None)
+                if selective_cls_dict is None:
+                    selective_cls_dict = sel_res.to_dict()
+                    panel_sources["selective_classification"] = "synthetic_reference_fixture"
+                    fixture_backed_panels.append("selective_classification")
+                    unavailable_reasons.pop("selective_classification", None)
 
             # 3. ADR-0024 Attribution sanity + deletion/insertion baseline sensitivity + ROI
-            g_rng = np.random.default_rng(7)
-            x_toy = g_rng.normal(0.0, 1.0, size=(8, 8, 8)).astype(np.float32)
-            w_toy = np.zeros_like(x_toy)
-            w_toy[2:6, 2:6, 2:6] = 1.0
-            attr_trained = (w_toy * x_toy).astype(np.float64)
-            attr_rand = (g_rng.normal(0.0, 0.1, size=x_toy.shape)).astype(np.float64)
-            attr_sanity = compare_attribution_randomization(
-                attr_trained, attr_rand, input_array=x_toy, control_name="cascading_demo"
-            )
-            faith_cmp = compare_faithfulness_baselines(
-                lambda arr: float(np.sum(arr * w_toy)),
-                x_toy,
-                attr_trained,
-                baselines=("zero", "mean", "noise", "blur"),
-                fractions=(0.10, 0.25, 0.50),
-                n_random_trials=4,
-                seed=7,
-            )
-            roi_mask = w_toy > 0.5
-            roi_attr = summarize_attribution_by_roi(
-                attr_trained, {"target_roi": roi_mask, "background": ~roi_mask}
-            )
-            attr_sanity_dict = attr_sanity.to_dict()
-            faith_baselines_dict = faith_cmp.to_dict()
-            roi_attr_dict = roi_attr.to_dict()
-            panel_sources["attribution_sanity"] = "synthetic_reference_fixture"
-            panel_sources["faithfulness_baselines"] = "synthetic_reference_fixture"
-            panel_sources["roi_attribution"] = "synthetic_reference_fixture"
-            fixture_backed_panels.extend(
-                ["attribution_sanity", "faithfulness_baselines", "roi_attribution"]
-            )
+            if attr_sanity_dict is None or faith_baselines_dict is None or roi_attr_dict is None:
+                g_rng = np.random.default_rng(7)
+                x_toy = g_rng.normal(0.0, 1.0, size=(8, 8, 8)).astype(np.float32)
+                w_toy = np.zeros_like(x_toy)
+                w_toy[2:6, 2:6, 2:6] = 1.0
+                attr_trained = (w_toy * x_toy).astype(np.float64)
+                attr_rand = (g_rng.normal(0.0, 0.1, size=x_toy.shape)).astype(np.float64)
+                attr_sanity = compare_attribution_randomization(
+                    attr_trained, attr_rand, input_array=x_toy, control_name="cascading_demo"
+                )
+                faith_cmp = compare_faithfulness_baselines(
+                    lambda arr: float(np.sum(arr * w_toy)),
+                    x_toy,
+                    attr_trained,
+                    baselines=("zero", "mean", "noise", "blur"),
+                    fractions=(0.10, 0.25, 0.50),
+                    n_random_trials=4,
+                    seed=7,
+                )
+                roi_mask = w_toy > 0.5
+                roi_attr = summarize_attribution_by_roi(
+                    attr_trained, {"target_roi": roi_mask, "background": ~roi_mask}
+                )
+                if attr_sanity_dict is None:
+                    attr_sanity_dict = attr_sanity.to_dict()
+                    panel_sources["attribution_sanity"] = "synthetic_reference_fixture"
+                    fixture_backed_panels.append("attribution_sanity")
+                    unavailable_reasons.pop("attribution_sanity", None)
+                if faith_baselines_dict is None:
+                    faith_baselines_dict = faith_cmp.to_dict()
+                    panel_sources["faithfulness_baselines"] = "synthetic_reference_fixture"
+                    fixture_backed_panels.append("faithfulness_baselines")
+                    unavailable_reasons.pop("faithfulness_baselines", None)
+                if roi_attr_dict is None:
+                    roi_attr_dict = roi_attr.to_dict()
+                    panel_sources["roi_attribution"] = "synthetic_reference_fixture"
+                    fixture_backed_panels.append("roi_attribution")
+                    unavailable_reasons.pop("roi_attribution", None)
 
             # 6. UC-005 Survival external recalibration, IBS, multi-site survival & horizon DCA
-            s_t_fit = np.array(
-                [4.0, 7.0, 10.0, 14.0, 16.0, 20.0, 22.0, 26.0, 28.0, 32.0, 36.0, 40.0]
-            )
-            s_e_fit = np.array([1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0], dtype=np.int64)
-            s_p_fit_24 = np.array(
-                [0.22, 0.30, 0.38, 0.45, 0.50, 0.55, 0.62, 0.70, 0.76, 0.82, 0.88, 0.92]
-            )
-            s_t_ev = np.array(
-                [5.0, 8.0, 11.0, 13.0, 17.0, 19.0, 23.0, 25.0, 29.0, 33.0, 37.0, 41.0]
-            )
-            s_e_ev = np.array([1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0], dtype=np.int64)
-            s_p_ev_12 = np.clip(s_p_fit_24 + 0.14, 0.05, 0.98)
-            s_p_ev_24 = np.clip(s_p_fit_24 + 0.08, 0.05, 0.95)
-            s_sites = ["site_a"] * 6 + ["site_b"] * 6
-            s_recal = fit_survival_recalibrator(
-                s_t_fit, s_e_fit, s_p_fit_24, 24.0, method="slope_intercept"
-            )
-            s_p_ev_24_cal = s_recal.transform(s_p_ev_24)
-            surv_cal_raw = evaluate_survival_calibration(s_t_ev, s_e_ev, s_p_ev_24, 24.0, n_bins=3)
-            surv_cal_post = evaluate_survival_calibration(
-                s_t_ev, s_e_ev, s_p_ev_24_cal, 24.0, n_bins=3
-            )
-            ibs_raw = compute_integrated_brier_score(
-                s_t_ev, s_e_ev, {12.0: s_p_ev_12, 24.0: s_p_ev_24}
-            )
-            site_surv = evaluate_site_survival(
-                s_t_ev,
-                s_e_ev,
-                1.0 - s_p_ev_24,
-                s_sites,
-                survival_probs_by_horizon={12.0: s_p_ev_12, 24.0: s_p_ev_24},
-                n_bootstrap=80,
-                seed=42,
-            )
-            surv_dca = evaluate_survival_decision_curve(s_t_ev, s_e_ev, 1.0 - s_p_ev_24_cal, 24.0)
-            survival_parity_dict = {
-                "horizon": 24.0,
-                "calibration_raw": surv_cal_raw.to_dict(),
-                "recalibrator": s_recal.to_dict(),
-                "calibration_recalibrated": surv_cal_post.to_dict(),
-                "ibs_raw": ibs_raw.to_dict(),
-                "site_survival": site_surv.to_dict(),
-                "survival_dca": surv_dca.to_dict(),
-            }
-            panel_sources["survival_parity"] = "synthetic_reference_fixture"
-            fixture_backed_panels.append("survival_parity")
+            if survival_parity_dict is None:
+                s_t_fit = np.array(
+                    [4.0, 7.0, 10.0, 14.0, 16.0, 20.0, 22.0, 26.0, 28.0, 32.0, 36.0, 40.0]
+                )
+                s_e_fit = np.array([1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0], dtype=np.int64)
+                s_p_fit_24 = np.array(
+                    [0.22, 0.30, 0.38, 0.45, 0.50, 0.55, 0.62, 0.70, 0.76, 0.82, 0.88, 0.92]
+                )
+                s_t_ev = np.array(
+                    [5.0, 8.0, 11.0, 13.0, 17.0, 19.0, 23.0, 25.0, 29.0, 33.0, 37.0, 41.0]
+                )
+                s_e_ev = np.array([1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0], dtype=np.int64)
+                s_p_ev_12 = np.clip(s_p_fit_24 + 0.14, 0.05, 0.98)
+                s_p_ev_24 = np.clip(s_p_fit_24 + 0.08, 0.05, 0.95)
+                s_sites = ["site_a"] * 6 + ["site_b"] * 6
+                s_recal = fit_survival_recalibrator(
+                    s_t_fit, s_e_fit, s_p_fit_24, 24.0, method="slope_intercept"
+                )
+                s_p_ev_24_cal = s_recal.transform(s_p_ev_24)
+                surv_cal_raw = evaluate_survival_calibration(
+                    s_t_ev, s_e_ev, s_p_ev_24, 24.0, n_bins=3
+                )
+                surv_cal_post = evaluate_survival_calibration(
+                    s_t_ev, s_e_ev, s_p_ev_24_cal, 24.0, n_bins=3
+                )
+                ibs_raw = compute_integrated_brier_score(
+                    s_t_ev, s_e_ev, {12.0: s_p_ev_12, 24.0: s_p_ev_24}
+                )
+                site_surv = evaluate_site_survival(
+                    s_t_ev,
+                    s_e_ev,
+                    1.0 - s_p_ev_24,
+                    s_sites,
+                    survival_probs_by_horizon={12.0: s_p_ev_12, 24.0: s_p_ev_24},
+                    n_bootstrap=80,
+                    seed=42,
+                )
+                surv_dca = evaluate_survival_decision_curve(
+                    s_t_ev, s_e_ev, 1.0 - s_p_ev_24_cal, 24.0
+                )
+                survival_parity_dict = {
+                    "horizon": 24.0,
+                    "calibration_raw": surv_cal_raw.to_dict(),
+                    "recalibrator": s_recal.to_dict(),
+                    "calibration_recalibrated": surv_cal_post.to_dict(),
+                    "ibs_raw": ibs_raw.to_dict(),
+                    "site_survival": site_surv.to_dict(),
+                    "survival_dca": surv_dca.to_dict(),
+                }
+                panel_sources["survival_parity"] = "synthetic_reference_fixture"
+                fixture_backed_panels.append("survival_parity")
+                unavailable_reasons.pop("survival_parity", None)
 
             # 7. UC-004 Pre-modeling cohort integrity audit (synthetic fixture)
-            coh_int = audit_cohort_integrity(
-                patient_ids=["P01", "P02", "P03", "P04", "P05", "P06"],
-                site_ids=["site_a", "site_a", "site_a", "site_b", "site_b", "site_b"],
-                timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
-                features={
-                    "age_yr": [62.0, 66.0, 64.0, 72.0, 74.0, 70.0],
-                    "biomarker_a": [1.2, 1.5, 1.1, None, None, 2.3],
-                },
-                labels=[0, 0, 1, 1, 1, 1],
-                label_sources={
-                    "registry": [0, 0, 1, 1, 1, 0],
-                    "pathology": [0, 0, 1, 1, 1, 1],
-                },
-            )
-            cohort_integrity_dict = coh_int.to_dict()
-            panel_sources["cohort_integrity"] = "synthetic_reference_fixture"
-            fixture_backed_panels.append("cohort_integrity")
-        else:
+            if cohort_integrity_dict is None:
+                coh_int = audit_cohort_integrity(
+                    patient_ids=["P01", "P02", "P03", "P04", "P05", "P06"],
+                    site_ids=["site_a", "site_a", "site_a", "site_b", "site_b", "site_b"],
+                    timepoints=["tp0", "tp0", "tp0", "tp0", "tp0", "tp0"],
+                    features={
+                        "age_yr": [62.0, 66.0, 64.0, 72.0, 74.0, 70.0],
+                        "biomarker_a": [1.2, 1.5, 1.1, None, None, 2.3],
+                    },
+                    labels=[0, 0, 1, 1, 1, 1],
+                    label_sources={
+                        "registry": [0, 0, 1, 1, 1, 0],
+                        "pathology": [0, 0, 1, 1, 1, 1],
+                    },
+                )
+                cohort_integrity_dict = coh_int.to_dict()
+                panel_sources["cohort_integrity"] = "synthetic_reference_fixture"
+                fixture_backed_panels.append("cohort_integrity")
+                unavailable_reasons.pop("cohort_integrity", None)
+        elif tabular_cohort is None:
             # Real imaging session without linked tabular CSV / fixtures
             for p_key, reason in (
                 (
@@ -3761,7 +3823,9 @@ class StudioWorkspace:
                     "baseline_voxels": b_vox,
                     "dilated_voxels": d_vox,
                     "eroded_voxels": e_vox,
-                    "mean_abs_delta": float(abs(d_vox - b_vox)),
+                    "dilate_delta": d_vox - b_vox,
+                    "erode_delta": e_vox - b_vox,
+                    "mean_abs_delta": float((abs(d_vox - b_vox) + abs(e_vox - b_vox)) / 2.0),
                     "zero_variance": False,
                     "stability": None,
                     "is_synthetic_demo": is_demo,

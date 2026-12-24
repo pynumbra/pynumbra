@@ -5211,16 +5211,29 @@ serve_studio(ws, open_browser=True)</pre>
               `</tbody></table></div>`);
           }
           if (sp && sp.site_survival && (sp.site_survival.by_site || []).length) {
-            const hKey = String(Number(sp.horizon).toFixed(1));
             const pickOe = sRow => {
               const map = sRow.oe_ratio_by_horizon || {};
-              if (map[hKey] != null) return map[hKey];
-              const vals = Object.values(map);
-              return vals.length ? vals[vals.length - 1] : null;
+              const target = Number(sp.horizon);
+              if (!Number.isFinite(target)) return null;
+              for (const [k, v] of Object.entries(map)) {
+                const kn = Number(k);
+                if (Number.isFinite(kn) && Math.abs(kn - target) < 1e-6) return v;
+              }
+              return null;
             };
-            const dcaPts = sp.survival_dca?.points || [];
-            const dcaPeak = dcaPts.reduce((best, p) => (p.net_benefit_model != null && (best == null || p.net_benefit_model > best.net_benefit_model)) ? p : best, null);
-            const dcaTxt = dcaPeak ? ` · Horizon DCA@${fmt(sp.horizon, 0)} peak NB=${fmt(dcaPeak.net_benefit_model, 3)} at p_t=${fmt(dcaPeak.threshold, 2)}` : "";
+            const dcaThr = Array.isArray(sp.survival_dca?.thresholds) ? sp.survival_dca.thresholds : [];
+            const dcaNb = Array.isArray(sp.survival_dca?.net_benefit_model) ? sp.survival_dca.net_benefit_model : [];
+            let dcaPeak = null;
+            for (let i = 0; i < Math.min(dcaThr.length, dcaNb.length); i++) {
+              const nb = dcaNb[i];
+              const thr = dcaThr[i];
+              if (nb != null && Number.isFinite(Number(nb)) && thr != null && Number.isFinite(Number(thr))) {
+                if (dcaPeak == null || Number(nb) > dcaPeak.nb) {
+                  dcaPeak = { nb: Number(nb), threshold: Number(thr) };
+                }
+              }
+            }
+            const dcaTxt = dcaPeak ? ` · Horizon DCA@${fmt(sp.horizon, 0)} peak NB=${fmt(dcaPeak.nb, 3)} at p_t=${fmt(dcaPeak.threshold, 2)}` : "";
             parts.push(`<div class="card-muted" style="margin-top:8px;"><strong>Per-Site Survival Generalization${fixturePill("survival_parity")}</strong><span class="muted" style="font-size:11.5px;">${dcaTxt}</span><div class="table-scroll" style="margin-top:4px;"><table><thead><tr><th scope="col">Site</th><th scope="col">N (Events)</th><th scope="col">C-index</th><th scope="col">IBS</th><th scope="col">O/E@${fmt(sp.horizon, 0)}</th></tr></thead><tbody>` +
               sp.site_survival.by_site.map(sr => `<tr><td class="mono"><strong>${esc(sr.site_id)}</strong></td><td class="mono">${sr.n_samples} (${sr.n_events})</td><td class="mono">${fmt(sr.c_index, 3)}</td><td class="mono">${fmt(sr.ibs, 4)}</td><td class="mono">${fmt(pickOe(sr), 3)}</td></tr>`).join("") +
               `</tbody></table></div></div>`);
@@ -5231,7 +5244,7 @@ serve_studio(ws, open_browser=True)</pre>
           const pertTxt = pert && pert.stability
             ? `${esc(pert.perturbation_name)} (n=${pert.n_cases}): Spearman=${fmt(pert.stability.spearman_rho, 3)}, ICC=${fmt(pert.stability.icc_agreement, 3)}, mean|Δ|=${fmt(pert.stability.mean_abs_delta, 1)} vox` +
               (pert.zero_variance ? ` <span class="pill pill-off" title="All baseline masks in this cohort have identical voxel counts, so correlation/ICC is degenerate.">zero inter-case variance across identical baseline masks</span>` : "")
-            : (pert ? `${esc(pert.perturbation_name)} (${pert.baseline_voxels} → ${pert.dilated_voxels}/${pert.eroded_voxels} vox, Δ=+${fmt(pert.mean_abs_delta, 0)} vox)` : esc(unavail.perturbation_qa || "No ROI mask in session"));
+            : (pert ? `${esc(pert.perturbation_name)} (${pert.baseline_voxels} → ${pert.dilated_voxels}/${pert.eroded_voxels} vox, Δdil=${pert.dilate_delta != null ? `${pert.dilate_delta >= 0 ? "+" : ""}${pert.dilate_delta}` : `+${fmt(pert.mean_abs_delta, 0)}`}, Δero=${pert.erode_delta != null ? `${pert.erode_delta >= 0 ? "+" : ""}${pert.erode_delta}` : "—"} vox)` : esc(unavail.perturbation_qa || "No ROI mask in session"));
           const asanHtml = asan
             ? `<div class="card-muted"><strong>Randomization Sanity${fixturePill("attribution_sanity")}</strong><div class="mono" style="margin-top:4px;">Signed ρ=${fmt(asan.signed_spearman_rho, 3)} (${asan.passed_signed_check ? "PASS" : "FAIL"}) | Unsigned |attr| ρ=${fmt(asan.unsigned_spearman_rho, 3)}${asan.unsigned_input_artifact_detected ? " [ARTIFACT]" : ""}</div><div class="muted" style="margin-top:4px;">ROI enrichment: ${(roiA?.roi_summaries || []).map(r => `${esc(r.roi_name)}=${fmt(r.enrichment_ratio, 2)}x`).join(" | ") || "—"}</div><div class="muted" style="margin-top:4px;">Perturbation QA: ${pertTxt}</div></div>`
             : `<div class="card-muted"><strong>Randomization Sanity &amp; Perturbation QA</strong><div class="muted" style="margin-top:4px;">${esc(unavail.attribution_sanity || "Not computed for loaded real session.")}</div><div class="muted" style="margin-top:6px;">Perturbation QA: ${pertTxt}</div></div>`;

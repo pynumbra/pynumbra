@@ -18,6 +18,7 @@ from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import ContractViolationError, InputError
 
 __all__ = [
+    "PLACEHOLDER_TOKENS",
     "CohortIntegrityReport",
     "LabelDiscordanceSummary",
     "SiteMissingnessRecord",
@@ -25,7 +26,7 @@ __all__ = [
     "audit_cohort_integrity",
 ]
 
-_PLACEHOLDER_TOKENS: frozenset[str] = frozenset(
+PLACEHOLDER_TOKENS: frozenset[str] = frozenset(
     {
         "",
         "0",
@@ -50,6 +51,7 @@ _PLACEHOLDER_TOKENS: frozenset[str] = frozenset(
         "--",
     }
 )
+_PLACEHOLDER_TOKENS = PLACEHOLDER_TOKENS
 
 
 def _anon_digest(value: str) -> str:

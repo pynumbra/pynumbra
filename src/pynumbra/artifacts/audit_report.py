@@ -194,6 +194,7 @@ class AuditReport:
             "## Provenance Digests",
             "",
             f"- **Report schema:** `{self.schema}` v`{self.schema_version}`",
+            f"- **Synthetic demo fixture:** `{str(bool(self.is_synthetic_demo)).lower()}`",
             f"- **Report digest (SHA-256):** `{self.report_digest_sha256}`",
             f"- **Split digest (SHA-256):** `{self.split_digest_sha256 or 'unverified'}`",
             f"- **Cohort integrity digest (SHA-256):** "

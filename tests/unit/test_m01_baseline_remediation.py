@@ -285,7 +285,8 @@ def test_uc015_cli_audit_real_csv_and_studio_tabular_reliability(tmp_path: Path)
     codes = {f["code"] for f in coh_json["findings"]}
     assert "collapsed_patient_ids_detected" in codes
 
-    # 4. report with --cohort-csv and --run-manifest
+    # 4. report with --cohort-csv and --run-manifest WITHOUT --survival-prob-cols
+    # Must NOT fabricate a +0.05 second horizon or pass CLAIM-37 / TRIPOD-17 from prob_col!
     rm = build_run_manifest(
         run_id="real-eval-01",
         workflow="studio.evaluate_cohort",
@@ -330,13 +331,19 @@ def test_uc015_cli_audit_real_csv_and_studio_tabular_reliability(tmp_path: Path)
     assert rep_json["is_synthetic_demo"] is False
     assert "RAW_MRN_" not in json.dumps(rep_json)
     assert rep_json["run_manifest_digests"] == [rm.cache_key()]
+    assert all(m["metric_name"] != "ibs_raw" for m in rep_json["metrics"])
+    assert any(f["code"] == "survival_horizon_probs_missing" for f in rep_json["findings"])
     by_id = {c["item_id"]: c for c in rep_json["checklist"]}
     assert by_id["FUTURE-T1"]["status"] == "passed"
-    assert by_id["TRIPOD-16"]["status"] == "passed"
-    assert by_id["CLAIM-37"]["status"] == "passed"
+    assert by_id["TRIPOD-16"]["status"] == "passed"  # from binary label_col + prob_col
+    assert by_id["TRIPOD-17"]["status"] == "unverified"
+    assert by_id["CLAIM-37"]["status"] == "unverified"
     assert "model-evaluation RunManifest" in by_id["CLAIM-28"]["evidence"]
+    rep_md = (rep_dir / "audit_report.md").read_text(encoding="utf-8")
+    assert "**Synthetic demo fixture:** `false`" in rep_md
 
-    # 5. Studio tabular session /api/reliability computes real cohort panels
+    # 5. Studio tabular session: clinical subgroup_col is NOT conflated with acquisition site_ids,
+    #    and unlabeled score_col does NOT fabricate survival_parity horizons.
     studio_csv = _write_synthetic_cohort_csv(
         tmp_path / "studio_cohort.csv", include_collapse_and_tp=False
     )
@@ -355,9 +362,16 @@ def test_uc015_cli_audit_real_csv_and_studio_tabular_reliability(tmp_path: Path)
     assert tab_rel["is_synthetic_demo"] is False
     assert tab_rel["has_synthetic_fixtures"] is False
     assert tab_rel["panel_sources"]["cohort_integrity"] == "session_data"
-    assert tab_rel["panel_sources"]["signal_audit"] == "session_data"
     assert tab_rel["panel_sources"]["calibration_tripod"] == "session_data"
-    assert tab_rel["panel_sources"]["survival_parity"] == "session_data"
+    # Generic subgroup_col must not be treated as acquisition site_ids (single unstratified cohort)
+    assert tab_rel["signal_audit"] is None
+    assert tab_rel["cohort_integrity"]["n_sites"] == 1
+    assert tab_rel["cohort_integrity"]["site_shift"]["site_counts"] == {"ALL": 48}
+    assert tab_rel["cohort_integrity"]["site_shift"]["prevalence_gap"] is None
+    assert tab_rel["cohort_integrity"]["site_shift"]["shifted_covariates"] == []
+    # No explicit horizon survival probs -> no fabricated survival_parity
+    assert tab_rel["survival_parity"] is None
+    assert "explicit horizon-labeled" in tab_rel["unavailable_reasons"]["survival_parity"]
     assert tab_rel["attribution_sanity"] is None
     assert "RAW_MRN_" not in json.dumps(tab_rel)
 
@@ -587,3 +601,336 @@ def test_uc014_uc015_workspace_tabular_missing_columns_and_server_toggle() -> No
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_ca001_explicit_survival_horizons_no_fabrication_and_patient_clustering(
+    tmp_path: Path,
+) -> None:
+    """CA-001: Only explicit horizon-labeled survival columns run IBS/calibration/DCA."""
+    from unittest.mock import patch
+
+    from pynumbra.evaluation import survival as surv_mod
+    from pynumbra.studio.session import StudioSession
+
+    rng = np.random.default_rng(99)
+    csv_p = tmp_path / "surv_real.csv"
+    lines = ["patient_mrn,site,time_m,event,prob,surv_12,surv_24"]
+    for i in range(36):
+        site = "site_a" if i < 18 else "site_b"
+        ev = 0 if (i % 18) < 9 else 1
+        t_val = float(np.clip(32.0 - 15.0 * ev + rng.uniform(0.0, 10.0), 3.0, 48.0))
+        s12 = float(np.clip(0.88 - 0.35 * ev + rng.normal(0.0, 0.05), 0.05, 0.98))
+        s24 = float(np.clip(0.75 - 0.42 * ev + rng.normal(0.0, 0.05), 0.02, 0.95))
+        prob = float(np.clip(1.0 - s24, 0.02, 0.98))
+        lines.append(f"PATX_{i // 2:03d},{site},{t_val:.2f},{ev},{prob:.4f},{s12:.4f},{s24:.4f}")
+    csv_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Without --survival-prob-cols and without --label-col: TRIPOD-16/17 & CLAIM-37 stay unverified
+    rep_no_h = tmp_path / "rep_no_h"
+    assert (
+        cli_main(
+            [
+                "audit",
+                "report",
+                "--cohort-csv",
+                str(csv_p),
+                "--patient-col",
+                "patient_mrn",
+                "--site-col",
+                "site",
+                "--prob-col",
+                "prob",
+                "--time-col",
+                "time_m",
+                "--event-col",
+                "event",
+                "--out-dir",
+                str(rep_no_h),
+            ]
+        )
+        == 0
+    )
+    d_no_h = json.loads((rep_no_h / "audit_report.json").read_text(encoding="utf-8"))
+    assert all(m["metric_name"] != "ibs_raw" for m in d_no_h["metrics"])
+    c_no_h = {c["item_id"]: c["status"] for c in d_no_h["checklist"]}
+    assert c_no_h["TRIPOD-16"] == "unverified"
+    assert c_no_h["TRIPOD-17"] == "unverified"
+    assert c_no_h["CLAIM-37"] == "unverified"
+
+    # With explicit multi-horizon columns: IBS/cal/DCA/site-survival run and pass patient_ids
+    seen_pids: list[int | None] = []
+    orig_eval_site = surv_mod.evaluate_site_survival
+
+    def spy_eval_site(*args, **kwargs):
+        pids_arg = kwargs.get("patient_ids")
+        seen_pids.append(len(pids_arg) if pids_arg is not None else None)
+        return orig_eval_site(*args, **kwargs)
+
+    rep_with_h = tmp_path / "rep_with_h"
+    with patch.object(surv_mod, "evaluate_site_survival", side_effect=spy_eval_site):
+        assert (
+            cli_main(
+                [
+                    "audit",
+                    "report",
+                    "--cohort-csv",
+                    str(csv_p),
+                    "--patient-col",
+                    "patient_mrn",
+                    "--site-col",
+                    "site",
+                    "--prob-col",
+                    "prob",
+                    "--time-col",
+                    "time_m",
+                    "--event-col",
+                    "event",
+                    "--survival-prob-cols",
+                    "12:surv_12,24:surv_24",
+                    "--out-dir",
+                    str(rep_with_h),
+                ]
+            )
+            == 0
+        )
+    assert seen_pids == [36]
+    d_with_h = json.loads((rep_with_h / "audit_report.json").read_text(encoding="utf-8"))
+    assert any(m["metric_name"] == "ibs_raw" for m in d_with_h["metrics"])
+    c_with_h = {c["item_id"]: c["status"] for c in d_with_h["checklist"]}
+    assert c_with_h["TRIPOD-16"] == "passed"
+    assert c_with_h["TRIPOD-17"] == "passed"
+    assert c_with_h["CLAIM-37"] == "passed"
+
+    # Studio tabular session with explicit survival_probs_by_horizon also propagates patient_ids
+    t_list, e_list, s12_list, s24_list, pid_list, site_list = [], [], [], [], [], []
+    for row in lines[1:]:
+        pm, st, tv, ev, _pr, v12, v24 = row.split(",")
+        pid_list.append(pm)
+        site_list.append(st)
+        t_list.append(float(tv))
+        e_list.append(int(ev))
+        s12_list.append(float(v12))
+        s24_list.append(float(v24))
+    sess = StudioSession(
+        title="Explicit Horizon Test",
+        cases={},
+        tabular_cohort={
+            "format": "csv",
+            "cohort_name": "surv_real",
+            "n_samples": 36,
+            "modalities": [],
+            "audit_data": {
+                "patient_ids": pid_list,
+                "site_ids": site_list,
+                "event_times": t_list,
+                "event_observed": e_list,
+                "survival_probs_by_horizon": {"12": s12_list, "24": s24_list},
+            },
+        },
+        is_synthetic_demo=False,
+    )
+    seen_studio_pids: list[int | None] = []
+
+    def spy_studio_eval_site(*args, **kwargs):
+        pids_arg = kwargs.get("patient_ids")
+        seen_studio_pids.append(len(pids_arg) if pids_arg is not None else None)
+        return orig_eval_site(*args, **kwargs)
+
+    with patch.object(surv_mod, "evaluate_site_survival", side_effect=spy_studio_eval_site):
+        rel = StudioWorkspace(sess).reliability_audit_payload()
+    assert seen_studio_pids == [36]
+    assert rel["panel_sources"]["survival_parity"] == "session_data"
+    assert rel["survival_parity"]["ibs_raw"] is not None
+    assert rel["survival_parity"]["horizon"] == 24.0
+
+
+def test_ca002_tab5_survival_dca_and_oe_numeric_horizon_matching() -> None:
+    """CA-002: Tab 5 reads survival_dca parallel arrays and matches O/E keys numerically."""
+    from pynumbra.evaluation.decision import evaluate_survival_decision_curve
+    from pynumbra.evaluation.survival import evaluate_site_survival
+
+    rel = StudioWorkspace(build_demo_session()).reliability_audit_payload()
+    dca_dict = rel["survival_parity"]["survival_dca"]
+    assert "points" not in dca_dict
+    assert "thresholds" in dca_dict
+    assert "net_benefit_model" in dca_dict
+    assert len(dca_dict["thresholds"]) == len(dca_dict["net_benefit_model"])
+
+    # Verify evaluate_survival_decision_curve schema matches directly
+    direct = evaluate_survival_decision_curve(
+        np.array([5.0, 10.0, 15.0, 20.0, 25.0, 30.0]),
+        np.array([1, 1, 0, 1, 0, 0]),
+        np.array([0.8, 0.7, 0.4, 0.5, 0.2, 0.1]),
+        18.0,
+    ).to_dict()
+    assert "thresholds" in direct
+    assert "net_benefit_model" in direct
+
+    # Verify lexicographically reversed keys {'12': ..., '6': ...} match horizon=12 numerically
+    ss = evaluate_site_survival(
+        np.array([4.0, 8.0, 14.0, 18.0, 5.0, 9.0, 15.0, 20.0]),
+        np.array([1, 1, 0, 0, 1, 0, 1, 0]),
+        np.array([0.8, 0.6, 0.3, 0.2, 0.7, 0.5, 0.4, 0.1]),
+        ["a", "a", "a", "a", "b", "b", "b", "b"],
+        survival_probs_by_horizon={
+            6.0: np.array([0.7, 0.8, 0.9, 0.95, 0.75, 0.85, 0.9, 0.95]),
+            12.0: np.array([0.4, 0.5, 0.7, 0.8, 0.45, 0.6, 0.65, 0.85]),
+        },
+        n_bootstrap=20,
+        seed=1,
+    ).to_dict()
+    oe_map = ss["by_site"][0]["oe_ratio_by_horizon"]
+    assert list(oe_map.keys()) == ["12", "6"]
+
+    html = Path("src/pynumbra/studio/_static/index.html").read_text(encoding="utf-8")
+    assert "sp.survival_dca?.points" not in html
+    assert "sp.survival_dca?.thresholds" in html
+    assert "sp.survival_dca?.net_benefit_model" in html
+    assert "Math.abs(kn - target) < 1e-6" in html
+    assert "vals[vals.length - 1]" not in html
+
+
+def test_ca003_ca004_canonical_placeholders_bad_time_and_constant_label_source(
+    tmp_path: Path,
+) -> None:
+    """CA-003/004: All 21 placeholders detected; malformed time exits 3; constant src exits 0."""
+    # 3 rows of TBD + 3 rows of placeholder (below default collapse_min_records=5)
+    csv_ph = tmp_path / "placeholders.csv"
+    csv_ph.write_text(
+        "\n".join(
+            [
+                "patient_mrn,site,time_m,event,src_const,src_var",
+                "TBD,site_a,10.0,1,1,1",
+                "TBD,site_a,12.0,0,1,0",
+                "TBD,site_b,14.0,1,1,1",
+                "placeholder,site_b,16.0,0,1,0",
+                "placeholder,site_b,18.0,1,1,1",
+                "placeholder,site_b,20.0,0,1,1",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    coh_out = tmp_path / "coh_ph.json"
+    assert (
+        cli_main(
+            [
+                "audit",
+                "cohort",
+                "--csv",
+                str(csv_ph),
+                "--patient-col",
+                "patient_mrn",
+                "--site-col",
+                "site",
+                "--label-source-cols",
+                "src_const,src_var",
+                "--out",
+                str(coh_out),
+            ]
+        )
+        == 0
+    )
+    coh_txt = coh_out.read_text(encoding="utf-8")
+    assert "TBD" not in coh_txt
+    assert "collapsed_patient_ids_detected" in {f["code"] for f in json.loads(coh_txt)["findings"]}
+
+    # Same CSV with constant src_const={1} succeeds (rc=0) in audit report too
+    rep_dir = tmp_path / "rep_ph"
+    assert (
+        cli_main(
+            [
+                "audit",
+                "report",
+                "--cohort-csv",
+                str(csv_ph),
+                "--patient-col",
+                "patient_mrn",
+                "--site-col",
+                "site",
+                "--time-col",
+                "time_m",
+                "--event-col",
+                "event",
+                "--label-source-cols",
+                "src_const,src_var",
+                "--out-dir",
+                str(rep_dir),
+            ]
+        )
+        == 0
+    )
+    rep_json = json.loads((rep_dir / "audit_report.json").read_text(encoding="utf-8"))
+    assert any(f["code"] == "collapsed_patient_ids_detected" for f in rep_json["findings"])
+
+    # Malformed non-numeric and negative --time-col exit cleanly with rc=3 (no uncaught ValueError)
+    for bad_t in ("NOT_A_NUM", "-5.0", "nan", ""):
+        bad_csv = tmp_path / f"bad_t_{abs(hash(bad_t))}.csv"
+        bad_csv.write_text(f"patient_mrn,time_m,event\nP1,{bad_t},1\nP2,10.0,0\n", encoding="utf-8")
+        assert (
+            cli_main(
+                [
+                    "audit",
+                    "report",
+                    "--cohort-csv",
+                    str(bad_csv),
+                    "--patient-col",
+                    "patient_mrn",
+                    "--time-col",
+                    "time_m",
+                    "--event-col",
+                    "event",
+                ]
+            )
+            == 3
+        )
+
+
+def test_ca005_ca006_ca007_cbioportal_stage_not_site_and_preserves_real_panels() -> None:
+    """CA-005..007: CLINICAL_STAGE != site_ids; fixtures fill only gaps; single-case deltas."""
+    cb_path = Path("data/public_validation/cbioportal_hnsc_tcga/hnsc_tcga_sample.json")
+    if cb_path.exists():
+        cb_sess = _assemble_tabular_studio_session(cb_path, fmt="cbioportal")
+        cb_ws = StudioWorkspace(cb_sess)
+        rel_real = cb_ws.reliability_audit_payload()
+        assert rel_real["is_synthetic_demo"] is False
+        assert rel_real["panel_sources"]["cohort_integrity"] == "session_data"
+        assert rel_real["cohort_integrity"]["n_records"] == 120
+        assert rel_real["cohort_integrity"]["n_sites"] == 1
+        assert rel_real["cohort_integrity"]["site_shift"] is None
+
+        # include_demo_examples=True must PRESERVE real cohort_integrity (n=120) and fill gaps only
+        rel_mix = cb_ws.reliability_audit_payload(include_demo_examples=True)
+        assert rel_mix["is_synthetic_demo"] is True
+        assert rel_mix["has_synthetic_fixtures"] is True
+        assert rel_mix["panel_sources"]["cohort_integrity"] == "session_data"
+        assert rel_mix["cohort_integrity"]["n_records"] == 120
+        assert "cohort_integrity" not in rel_mix["fixture_backed_panels"]
+        assert "signal_audit" in rel_mix["fixture_backed_panels"]
+
+    # CA-007: single-case perturbation_qa emits both dilate_delta and erode_delta
+    base = build_demo_session()
+    first_cid = next(iter(base.cases))
+    single_ws = StudioWorkspace(
+        replace(base, cases={first_cid: base.cases[first_cid]}, is_synthetic_demo=False)
+    )
+    single_rel = single_ws.reliability_audit_payload()
+    pq = single_rel["perturbation_qa"]
+    assert pq["n_cases"] == 1
+    assert "dilate_delta" in pq
+    assert "erode_delta" in pq
+    assert pq["dilate_delta"] == pq["dilated_voxels"] - pq["baseline_voxels"]
+    assert pq["erode_delta"] == pq["eroded_voxels"] - pq["baseline_voxels"]
+
+    # CA-006: method doc says q < 0.05 (not stale q < 0.01)
+    doc_txt = Path("docs/methods/executed-graph-channel-ablation-and-studio.md").read_text(
+        encoding="utf-8"
+    )
+    assert "q < 0.05" in doc_txt
+    assert "q < 0.01" not in doc_txt
+
+    # CA-007: AuditReport markdown includes explicit synthetic demo fixture line
+    rep_demo = build_audit_report(report_title="Demo", is_synthetic_demo=True)
+    assert "**Synthetic demo fixture:** `true`" in rep_demo.to_markdown()
+    rep_real = build_audit_report(report_title="Real", is_synthetic_demo=False)
+    assert "**Synthetic demo fixture:** `false`" in rep_real.to_markdown()

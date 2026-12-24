@@ -674,6 +674,15 @@ def _build_parser() -> argparse.ArgumentParser:
     rep_p.add_argument("--time-col", type=str, default=None, help="Survival time CSV column.")
     rep_p.add_argument("--event-col", type=str, default=None, help="Survival event CSV column.")
     rep_p.add_argument(
+        "--survival-prob-cols",
+        type=str,
+        default=None,
+        help=(
+            "Optional comma-separated horizon-labeled survival probability columns "
+            "formatted as 'tau:col,...' (e.g., '12:surv_12m,24:surv_24m')."
+        ),
+    )
+    rep_p.add_argument(
         "--feature-cols",
         type=str,
         default=None,
@@ -2001,9 +2010,8 @@ def _assemble_tabular_studio_session(
         n_audit_cols = min(len(cb_feat_tbl.feature_names), 40)
         audit_data: dict[str, Any] = {
             "patient_ids": list(cb_cohort.patient_ids[:n_audit_rows]),
-            "site_ids": (
-                list(primary_sg_values[:n_audit_rows]) if primary_sg_values is not None else None
-            ),
+            # Do not conflate clinical subgroup (e.g. CLINICAL_STAGE) with acquisition site.
+            "site_ids": None,
             "labels": None,
             "scores": None,
             "event_times": [float(v) for v in cb_cohort.event_times_months[:n_audit_rows]],
@@ -2135,11 +2143,8 @@ def _assemble_tabular_studio_session(
         n_audit_cols = min(len(csv_feat_tbl.feature_names), 40)
         audit_data = {
             "patient_ids": list(csv_cohort.patient_ids[:n_audit_rows]),
-            "site_ids": (
-                list(csv_cohort.subgroups[:n_audit_rows])
-                if csv_cohort.subgroups is not None
-                else None
-            ),
+            # Do not conflate generic clinical subgroup_col with acquisition site_ids.
+            "site_ids": None,
             "labels": (
                 [int(v) for v in csv_cohort.labels[:n_audit_rows]]
                 if csv_cohort.labels is not None
@@ -2336,9 +2341,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 _AUDIT_MISSING_TOKENS = frozenset({"", "na", "n/a", "nan", "null", "none", "."})
-_AUDIT_COLLAPSE_SENTINELS = frozenset(
-    {"", "na", "n/a", "nan", "null", "none", "unknown", "unk", "missing", "anon", "anonymous"}
-)
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
@@ -2402,11 +2404,13 @@ def _require_csv_columns(headers: Sequence[str], required: Sequence[str]) -> Non
 
 def _pseudonymize_audit_patient_ids(raw_values: Sequence[str]) -> list[str]:
     """Map raw patient IDs to sequential ``PAT_0000`` tokens while keeping collapse sentinels."""
+    from pynumbra.evaluation.cohort_integrity import PLACEHOLDER_TOKENS
+
     mapping: dict[str, str] = {}
     out: list[str] = []
     for raw in raw_values:
         stripped = raw.strip()
-        if stripped.lower() in _AUDIT_COLLAPSE_SENTINELS:
+        if stripped.lower() in PLACEHOLDER_TOKENS:
             out.append("UNKNOWN" if stripped else "")
             continue
         if stripped not in mapping:
@@ -2425,7 +2429,12 @@ def _parse_optional_float_cell(raw: str) -> float | None:
     return val if math.isfinite(val) else None
 
 
-def _parse_binary_label_column(rows: Sequence[Mapping[str, str]], col: str) -> NDArray[np.int64]:
+def _parse_binary_values_column(
+    rows: Sequence[Mapping[str, str]],
+    col: str,
+    *,
+    require_both_classes: bool = True,
+) -> NDArray[np.int64]:
     vals: list[int] = []
     for idx, row in enumerate(rows):
         token = row[col].strip()
@@ -2438,9 +2447,65 @@ def _parse_binary_label_column(rows: Sequence[Mapping[str, str]], col: str) -> N
                 f"Column {col!r} must contain only binary {{0, 1}} values (invalid at row {idx})."
             )
     arr = np.asarray(vals, dtype=np.int64)
-    if np.unique(arr).size < 2:
+    if require_both_classes and np.unique(arr).size < 2:
         raise InputError(f"Column {col!r} must contain both binary classes (0 and 1).")
     return arr
+
+
+def _parse_binary_label_column(rows: Sequence[Mapping[str, str]], col: str) -> NDArray[np.int64]:
+    return _parse_binary_values_column(rows, col, require_both_classes=True)
+
+
+def _parse_non_negative_float_column(
+    rows: Sequence[Mapping[str, str]], col: str
+) -> NDArray[np.float64]:
+    vals: list[float] = []
+    for idx, row in enumerate(rows):
+        fval = _parse_optional_float_cell(row[col])
+        if fval is None or fval < 0.0:
+            raise InputError(
+                f"Column {col!r} must contain finite non-negative numbers (invalid at row {idx})."
+            )
+        vals.append(fval)
+    return np.asarray(vals, dtype=np.float64)
+
+
+def _parse_survival_prob_cols(raw: str | None) -> list[tuple[float, str]] | None:
+    if raw is None:
+        return None
+    specs: list[tuple[float, str]] = []
+    seen_h: set[float] = set()
+    seen_c: set[str] = set()
+    for part in raw.split(","):
+        tok = part.strip()
+        if not tok or ":" not in tok:
+            raise InputError(
+                "--survival-prob-cols entries must be formatted as 'tau:column_name' "
+                "(e.g., '12:surv_12m,24:surv_24m')."
+            )
+        h_str, col_name = tok.split(":", 1)
+        col = col_name.strip()
+        if not col:
+            raise InputError("--survival-prob-cols entry is missing column name.")
+        try:
+            h_val = float(h_str.strip())
+        except ValueError as exc:
+            raise InputError(f"Invalid horizon value {h_str!r} in --survival-prob-cols.") from exc
+        if not math.isfinite(h_val) or h_val <= 0.0:
+            raise InputError(
+                f"Horizon values in --survival-prob-cols must be finite > 0, got {h_val!r}."
+            )
+        if h_val in seen_h:
+            raise InputError(f"Duplicate horizon {h_val:g} in --survival-prob-cols.")
+        if col in seen_c:
+            raise InputError(f"Duplicate column {col!r} in --survival-prob-cols.")
+        seen_h.add(h_val)
+        seen_c.add(col)
+        specs.append((h_val, col))
+    if not specs:
+        raise InputError("--survival-prob-cols cannot be empty.")
+    specs.sort(key=lambda pair: pair[0])
+    return specs
 
 
 def _parse_unit_prob_column(rows: Sequence[Mapping[str, str]], col: str) -> NDArray[np.float64]:
@@ -2801,20 +2866,15 @@ def _handle_audit(args: argparse.Namespace) -> int:
                 label_list = [int(v) for v in _parse_binary_label_column(rows, args.label_col)]
             label_sources_map: dict[str, list[int]] | None = None
             if src_cols:
-                label_sources_map = {}
-                for sc in src_cols:
-                    parsed_sc: list[int] = []
-                    for r in rows:
-                        tok = r[sc].strip()
-                        if tok in {"0", "0.0"}:
-                            parsed_sc.append(0)
-                        elif tok in {"1", "1.0"}:
-                            parsed_sc.append(1)
-                        else:
-                            raise InputError(
-                                f"Label-source column {sc!r} must contain only binary {{0, 1}}."
-                            )
-                    label_sources_map[sc] = parsed_sc
+                label_sources_map = {
+                    sc: [
+                        int(v)
+                        for v in _parse_binary_values_column(
+                            rows, sc, require_both_classes=False
+                        ).tolist()
+                    ]
+                    for sc in src_cols
+                }
             excl = set(req)
             feat_cols = (
                 explicit_fcols
@@ -2939,6 +2999,9 @@ def _handle_audit(args: argparse.Namespace) -> int:
                 n_r = len(rows)
                 explicit_fcols = _parse_csv_col_list(args.feature_cols)
                 src_cols = _parse_csv_col_list(args.label_source_cols)
+                surv_prob_specs = _parse_survival_prob_cols(
+                    getattr(args, "survival_prob_cols", None)
+                )
                 req_rep: list[str] = []
                 for c in (
                     args.patient_col,
@@ -2953,6 +3016,8 @@ def _handle_audit(args: argparse.Namespace) -> int:
                         req_rep.append(c)
                 if src_cols:
                     req_rep.extend(src_cols)
+                if surv_prob_specs:
+                    req_rep.extend(col for _, col in surv_prob_specs)
                 if explicit_fcols:
                     req_rep.extend(explicit_fcols)
                 if req_rep:
@@ -2987,9 +3052,15 @@ def _handle_audit(args: argparse.Namespace) -> int:
                     }
                     ls_map: dict[str, list[int]] | None = None
                     if src_cols:
-                        ls_map = {}
-                        for sc in src_cols:
-                            ls_map[sc] = [int(v) for v in _parse_binary_label_column(rows, sc)]
+                        ls_map = {
+                            sc: [
+                                int(v)
+                                for v in _parse_binary_values_column(
+                                    rows, sc, require_both_classes=False
+                                ).tolist()
+                            ]
+                            for sc in src_cols
+                        }
                     ci_res = audit_cohort_integrity(
                         patient_ids=pids,
                         site_ids=sites_rep,
@@ -3075,42 +3146,44 @@ def _handle_audit(args: argparse.Namespace) -> int:
                     )
 
                 # 4. Survival parity + site-stratified + horizon DCA
-                if args.time_col and args.event_col and p_rep is not None:
-                    t_vals = np.asarray([float(r[args.time_col]) for r in rows], dtype=np.float64)
+                # Only compute when explicit horizon-labeled survival probability columns are
+                # provided; never fabricate a second horizon or convert unlabeled binary scores.
+                if args.time_col and args.event_col and surv_prob_specs:
+                    t_vals = _parse_non_negative_float_column(rows, args.time_col)
                     e_vals = _parse_binary_label_column(rows, args.event_col)
-                    horizon = float(np.median(t_vals))
-                    h_early = float(np.quantile(t_vals, 0.25))
-                    if h_early <= 0.0 or h_early >= horizon:
-                        h_early = horizon * 0.5
-                    s_probs = np.clip(1.0 - p_rep, 0.01, 0.99)
+                    horizons_map: dict[float, NDArray[np.float64]] = {
+                        h_val: _parse_unit_prob_column(rows, col_name)
+                        for h_val, col_name in surv_prob_specs
+                    }
+                    sorted_h = [h_val for h_val, _ in surv_prob_specs]
+                    horizon = sorted_h[len(sorted_h) // 2]
+                    s_probs = horizons_map[horizon]
                     sf_i, se_i = _stratified_audit_split(e_vals, seed=int(args.seed))
                     s_rec = fit_survival_recalibrator(
                         t_vals[sf_i], e_vals[sf_i], s_probs[sf_i], horizon, method="slope_intercept"
                     )
                     s_cal_ev = s_rec.transform(s_probs[se_i])
-                    ibs_r = compute_integrated_brier_score(
-                        t_vals[se_i],
-                        e_vals[se_i],
-                        {
-                            h_early: np.clip(s_probs[se_i] + 0.05, 0.01, 0.99),
-                            horizon: s_probs[se_i],
-                        },
-                    )
-                    rep_metrics.append(
-                        AuditMetricRow(
-                            scope="survival_eval",
-                            metric_name="ibs_raw",
-                            value=ibs_r.ibs,
-                            n_samples=int(se_i.size),
+                    if len(sorted_h) >= 2:
+                        ibs_r = compute_integrated_brier_score(
+                            t_vals[se_i],
+                            e_vals[se_i],
+                            {h_val: horizons_map[h_val][se_i] for h_val in sorted_h},
                         )
-                    )
+                        rep_metrics.append(
+                            AuditMetricRow(
+                                scope="survival_eval",
+                                metric_name="ibs_raw",
+                                value=ibs_r.ibs,
+                                n_samples=int(se_i.size),
+                            )
+                        )
                     surv_cal_r = evaluate_survival_calibration(
                         t_vals[se_i], e_vals[se_i], s_cal_ev, horizon, n_bins=3
                     )
                     rep_metrics.append(
                         AuditMetricRow(
                             scope="survival_recalibrated",
-                            metric_name=f"oe_ratio@{horizon:.1f}",
+                            metric_name=f"oe_ratio@{horizon:g}",
                             value=surv_cal_r.oe_ratio,
                             n_samples=int(se_i.size),
                         )
@@ -3122,12 +3195,14 @@ def _handle_audit(args: argparse.Namespace) -> int:
                     )
                     has_dca = True
                     if sites_rep is not None and len(set(sites_rep)) >= 2:
+                        risk_vals = p_rep if p_rep is not None else np.clip(1.0 - s_probs, 0.0, 1.0)
                         ss_r = evaluate_site_survival(
                             t_vals,
                             e_vals,
-                            p_rep,
+                            risk_vals,
                             sites_rep,
-                            survival_probs_by_horizon={horizon: s_probs},
+                            patient_ids=pids,
+                            survival_probs_by_horizon=horizons_map,
                             n_bootstrap=80,
                             seed=int(args.seed),
                         )
@@ -3143,6 +3218,21 @@ def _handle_audit(args: argparse.Namespace) -> int:
                                     n_samples=s_row.n_samples,
                                 )
                             )
+                elif args.time_col and args.event_col:
+                    # Still validate survival time/event syntax loudly even without horizon probs.
+                    _ = _parse_non_negative_float_column(rows, args.time_col)
+                    _ = _parse_binary_label_column(rows, args.event_col)
+                    rep_findings.append(
+                        Finding(
+                            code="survival_horizon_probs_missing",
+                            severity="info",
+                            message=(
+                                "Skipped survival IBS/calibration/DCA because "
+                                "--survival-prob-cols was not supplied (no unlabeled score "
+                                "conversion or synthetic horizon fabrication)."
+                            ),
+                        )
+                    )
 
             rep = build_audit_report(
                 report_title=args.title or "PyNumbra Cohort Audit Report",
