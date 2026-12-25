@@ -3,6 +3,15 @@
 
 from __future__ import annotations
 
+from pynumbra.core.cohort_audit import (
+    CohortAuditResult,
+    CohortRow,
+    CovariateShiftSummary,
+    CovariateSiteStats,
+    LabelDiscordanceSummary,
+    PatientCluster,
+    audit_cohort_integrity,
+)
 from pynumbra.core.dvh import DVHResult, compute_dvh
 from pynumbra.core.findings import Finding, FindingSeverity
 from pynumbra.core.geometry import (
@@ -87,12 +96,16 @@ __all__ = [
     "CaseRef",
     "ClaimValue",
     "ClinicalDocument",
+    "CohortAuditResult",
+    "CohortRow",
     "CombatParameters",
     "Connectivity",
     "ConstraintEvaluation",
     "ConstraintMetric",
     "ConstraintOperator",
     "CoordinateSystem",
+    "CovariateShiftSummary",
+    "CovariateSiteStats",
     "CrossValidationFold",
     "CrossValidationPlan",
     "DVHResult",
@@ -108,10 +121,12 @@ __all__ = [
     "InstanceRecord",
     "InterpolationMethod",
     "JSONValue",
+    "LabelDiscordanceSummary",
     "LongitudinalSeries",
     "MultimodalCase",
     "MultimodalRadiomicsResult",
     "NormMethod",
+    "PatientCluster",
     "ProcessingStep",
     "RadiomicsResult",
     "RegistrationQCResult",
@@ -123,6 +138,7 @@ __all__ = [
     "TimepointRecord",
     "accumulate_eqd2_doses",
     "analyze_mask_instances",
+    "audit_cohort_integrity",
     "audit_tg263_names",
     "build_radiomics_feature_table",
     "compute_bed",

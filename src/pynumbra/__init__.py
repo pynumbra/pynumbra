@@ -81,6 +81,15 @@ from pynumbra.analysis import (
 from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.manifest import write_manifest
 from pynumbra.artifacts.run_manifest import RunManifest, build_run_manifest, write_run_manifest
+from pynumbra.core.cohort_audit import (
+    CohortAuditResult,
+    CohortRow,
+    CovariateShiftSummary,
+    CovariateSiteStats,
+    LabelDiscordanceSummary,
+    PatientCluster,
+    audit_cohort_integrity,
+)
 from pynumbra.core.dvh import DVHResult, compute_dvh
 from pynumbra.core.geometry import GeometryTolerance, SpatialGeometry
 from pynumbra.core.identity import CaseRef, sanitize_identifiers
@@ -299,12 +308,16 @@ __all__ = [
     "ClassificationCurves",
     "ClassificationMetrics",
     "ClinicalDocument",
+    "CohortAuditResult",
     "CohortInstanceSegmentationResult",
     "CohortResult",
+    "CohortRow",
     "CombatParameters",
     "CompetingRisksResult",
     "Connectivity",
     "ConstraintEvaluation",
+    "CovariateShiftSummary",
+    "CovariateSiteStats",
     "CrossValidationFold",
     "CrossValidationPlan",
     "DVHResult",
@@ -348,6 +361,7 @@ __all__ = [
     "IntegratedGradientsPlugin",
     "InterRaterResult",
     "KaplanMeierResult",
+    "LabelDiscordanceSummary",
     "LayerChannelDiagnostics",
     "LongitudinalChangeReport",
     "LongitudinalSeries",
@@ -369,6 +383,7 @@ __all__ = [
     "NormMethod",
     "OcclusionInterventionPlugin",
     "OpenKBPCase",
+    "PatientCluster",
     "PerturbMode",
     "PerturbationStabilityResult",
     "PredictionBundle",
@@ -419,6 +434,7 @@ __all__ = [
     "align_rt_case",
     "align_rt_volume",
     "analyze_mask_instances",
+    "audit_cohort_integrity",
     "audit_decision_flips",
     "audit_feature_signals",
     "audit_tg263_names",

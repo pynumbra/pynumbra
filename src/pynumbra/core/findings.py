@@ -8,7 +8,7 @@ from typing import Literal
 
 __all__ = ["Finding", "FindingSeverity"]
 
-FindingSeverity = Literal["info", "warning"]
+FindingSeverity = Literal["info", "warning", "error", "critical"]
 
 
 @dataclass(frozen=True)
@@ -21,8 +21,9 @@ class Finding:
         Machine-readable snake_case identifier for the finding.
     message : str
         Human-readable summary without sensitive metadata or raw identifiers.
-    severity : Literal["info", "warning"], optional
-        Severity level, either ``"info"`` or ``"warning"``. Defaults to ``"warning"``.
+    severity : Literal["info", "warning", "error", "critical"], optional
+        Severity level (``"info"``, ``"warning"``, ``"error"``, or ``"critical"``).
+        Defaults to ``"warning"``.
     """
 
     code: str
