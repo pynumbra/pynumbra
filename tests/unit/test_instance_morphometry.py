@@ -18,7 +18,12 @@ from pynumbra.core import (
     analyze_mask_instances,
     label_connected_components_3d,
 )
-from pynumbra.core._metrics import min_point_set_distance, point_set_nearest_distances
+from pynumbra.core._metrics import (
+    icc_absolute_agreement,
+    min_point_set_distance,
+    point_set_nearest_distances,
+    spearman_rank_correlation,
+)
 from pynumbra.core.instances import (
     InstanceMorphometryResult,
     InstanceRecord,
@@ -428,6 +433,28 @@ def test_point_set_distance_helpers() -> None:
         min_point_set_distance(points_a, np.zeros((1, 4)))
     with pytest.raises(InputError):
         min_point_set_distance(points_a, points_b, chunk_size=0)
+
+
+def test_shared_metrics_spearman_and_icc_validation() -> None:
+    with pytest.raises(InputError):
+        spearman_rank_correlation("abc", [1.0, 2.0, 3.0])  # type: ignore[arg-type]
+    with pytest.raises(InputError):
+        spearman_rank_correlation([1.0, 2.0, 3.0], [1.0, 2.0])
+    assert math.isnan(spearman_rank_correlation([1.0, 2.0], [2.0, 1.0]))
+    with pytest.raises(InputError):
+        spearman_rank_correlation([1.0, float("nan"), 3.0], [1.0, 2.0, 3.0])
+    assert spearman_rank_correlation([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]) == pytest.approx(1.0)
+
+    with pytest.raises(InputError):
+        icc_absolute_agreement("abc", [1.0, 2.0, 3.0])  # type: ignore[arg-type]
+    with pytest.raises(InputError):
+        icc_absolute_agreement([1.0, 2.0, 3.0], [1.0, 2.0])
+    with pytest.raises(InputError):
+        icc_absolute_agreement(np.ones((2, 2)), np.ones((2, 2)))
+    with pytest.raises(InputError):
+        icc_absolute_agreement([1.0, float("inf"), 3.0], [1.0, 2.0, 3.0])
+    assert math.isnan(icc_absolute_agreement([1.0, 2.0], [2.0, 1.0]))
+    assert icc_absolute_agreement([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]) == pytest.approx(1.0)
 
 
 def test_min_voxels_filtering_empty_masks_and_warnings() -> None:

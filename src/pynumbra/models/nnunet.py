@@ -13,7 +13,7 @@ import importlib
 import inspect
 import math
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, cast
 
 import numpy as np
@@ -48,6 +48,34 @@ FoldSpec = int | str
 def _validate_nonempty_str(value: Any, name: str) -> str:
     if type(value) is not str or not value.strip():
         raise ContractViolationError(f"{name} must be a non-empty string.")
+    return value
+
+
+def _validate_checkpoint_name(value: Any) -> str:
+    """Validate a plain checkpoint filename with no path components or traversal."""
+    if type(value) is not str or not value.strip():
+        raise ContractViolationError("checkpoint_name must be a non-empty filename string.")
+    if value != value.strip():
+        raise ContractViolationError(
+            "checkpoint_name must not have leading or trailing whitespace."
+        )
+    if "/" in value or "\\" in value:
+        raise ContractViolationError(
+            "checkpoint_name must be a plain filename with no path separators."
+        )
+    if value in {".", ".."} or "\x00" in value:
+        raise ContractViolationError(
+            "checkpoint_name must be a plain filename without traversal or control characters."
+        )
+    windows_path = PureWindowsPath(value)
+    if Path(value).name != value or windows_path.name != value:
+        raise ContractViolationError(
+            "checkpoint_name must be a plain filename with no path components."
+        )
+    if Path(value).is_absolute() or windows_path.is_absolute() or bool(windows_path.drive):
+        raise ContractViolationError(
+            "checkpoint_name must not be an absolute path or include a drive prefix."
+        )
     return value
 
 
@@ -152,36 +180,55 @@ def _import_nnunet_predictor_class() -> tuple[Any, Any]:
     return torch, predictor_cls
 
 
+def _resolve_contained_checkpoint(model_folder: Path, candidate: Path) -> Path:
+    """Resolve a checkpoint path and reject symlinks or paths escaping model_folder."""
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(model_folder):
+        raise ContractViolationError(
+            f"Checkpoint path {candidate.name!r} resolves outside model_folder; "
+            "path traversal or escaping symbolic links are rejected."
+        )
+    return resolved
+
+
 def _discover_checkpoint_files(
     model_folder: Path,
     folds: tuple[FoldSpec, ...],
     checkpoint_name: str,
 ) -> list[Path]:
+    root = model_folder.resolve()
     if any(isinstance(fold, str) and fold == "all" for fold in folds):
         fold_dirs = sorted(
-            path
-            for path in model_folder.iterdir()
-            if path.is_dir() and path.name.startswith("fold_")
+            path for path in root.iterdir() if path.is_dir() and path.name.startswith("fold_")
         )
-        existing = [directory / checkpoint_name for directory in fold_dirs]
-        existing = [path for path in existing if path.is_file()]
+        existing: list[Path] = []
+        for directory in fold_dirs:
+            candidate = directory / checkpoint_name
+            if candidate.is_file():
+                existing.append(_resolve_contained_checkpoint(root, candidate))
         if existing:
             return existing
-        direct = model_folder / checkpoint_name
+        direct = root / checkpoint_name
         if direct.is_file():
-            return [direct]
+            return [_resolve_contained_checkpoint(root, direct)]
         raise InputError(
             f"No checkpoint named {checkpoint_name!r} found under the supplied model_folder "
             "for folds='all'."
         )
     requested = list(folds)
-    fold_paths = [model_folder / f"fold_{fold}" / checkpoint_name for fold in requested]
-    missing = [fold for fold, path in zip(requested, fold_paths, strict=True) if not path.is_file()]
+    resolved_paths: list[Path] = []
+    missing: list[FoldSpec] = []
+    for fold in requested:
+        path = root / f"fold_{fold}" / checkpoint_name
+        if path.is_file():
+            resolved_paths.append(_resolve_contained_checkpoint(root, path))
+        else:
+            missing.append(fold)
     if not missing:
-        return fold_paths
-    direct = model_folder / checkpoint_name
+        return resolved_paths
+    direct = root / checkpoint_name
     if len(requested) == 1 and direct.is_file():
-        return [direct]
+        return [_resolve_contained_checkpoint(root, direct)]
     raise InputError(
         f"No checkpoint named {checkpoint_name!r} found for requested fold(s) {missing!r}."
     )
@@ -373,7 +420,10 @@ class NNUNetV2Adapter:
         folds : tuple[int | str, ...], optional
             Fold identifiers or ``("all",)``. Defaults to ``(0,)``.
         checkpoint_name : str, optional
-            Checkpoint filename. Defaults to ``"checkpoint_final.pth"``.
+            Plain checkpoint filename with no path separators, drive prefix,
+            or traversal components. Defaults to ``"checkpoint_final.pth"``.
+            Discovered checkpoint paths must resolve strictly inside the
+            resolved ``model_folder`` (symlink escapes are rejected).
         device : str, optional
             PyTorch device string. Defaults to ``"cpu"``.
         tile_step_size : float, optional
@@ -398,7 +448,9 @@ class NNUNetV2Adapter:
         Raises
         ------
         ContractViolationError
-            If ``allow_unsafe_pickle`` is not explicitly ``True``.
+            If ``allow_unsafe_pickle`` is not explicitly ``True``, if
+            ``checkpoint_name`` is not a plain filename, or if a discovered
+            checkpoint resolves outside ``model_folder``.
         InputError
             If the model folder or checkpoint files are missing or invalid.
         UnsupportedInputError
@@ -412,7 +464,7 @@ class NNUNetV2Adapter:
                 "allow_unsafe_pickle=True explicitly."
             )
         model_name = _validate_nonempty_str(name, "name")
-        checkpoint_file_name = _validate_nonempty_str(checkpoint_name, "checkpoint_name")
+        checkpoint_file_name = _validate_checkpoint_name(checkpoint_name)
         device_name = _validate_nonempty_str(device, "device")
         folds_tuple = _validate_folds(folds)
         tile = _validate_tile_step_size(tile_step_size)
@@ -420,9 +472,10 @@ class NNUNetV2Adapter:
         mirroring = _validate_bool_option(use_mirroring, "use_mirroring")
         return_probs = _validate_bool_option(return_probabilities, "return_probabilities")
 
-        folder = Path(model_folder)
-        if not folder.is_dir():
+        folder_input = Path(model_folder)
+        if not folder_input.is_dir():
             raise InputError("model_folder does not exist or is not a directory.")
+        folder = folder_input.resolve()
         checkpoint_files = _discover_checkpoint_files(folder, folds_tuple, checkpoint_file_name)
         digests = [sha256_file(path) for path in checkpoint_files]
         digest = digests[0] if len(digests) == 1 else aggregate_sha256(digests)

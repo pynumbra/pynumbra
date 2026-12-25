@@ -39,6 +39,7 @@ __all__ = [
 OutputKind = Literal["logits", "probabilities", "continuous_maps"]
 BlendMode = Literal["constant", "gaussian"]
 DTypeName = Literal["float32", "float64"]
+_MAX_CONFIG_DEPTH = 64
 
 
 def _import_monai() -> tuple[Any, Any]:
@@ -356,39 +357,111 @@ class MonaiSlidingWindowAdapter:
         raise AssertionError("Unreachable")  # pragma: no cover
 
 
-def _scan_config_text(text: str) -> list[str]:
-    """Recursively detect MONAI Bundle code-execution markers in config text.
-
-    Parses JSON configs and walks nested mappings/sequences for ``_target_`` keys
-    or string values containing ``$`` expressions. Non-JSON (for example YAML)
-    text is scanned conservatively for the same markers.
-    """
+def _scan_config_object(parsed: Any) -> list[str]:
+    """Detect MONAI markers, cycles, and excessive nesting iteratively."""
     found: set[str] = set()
-    try:
-        parsed: Any = json.loads(text)
-    except (ValueError, TypeError):
-        if "_target_" in text:
-            found.add("_target_")
-        if "$" in text:
-            found.add("$")
-        return sorted(found)
 
-    def _walk(obj: Any) -> None:
+    def _check_string(value: str) -> None:
+        if "$" in value:
+            found.add("$")
+        if "%" in value:
+            found.add("%")
+
+    active: set[int] = set()
+    stack: list[tuple[Any, int, bool]] = [(parsed, 0, True)]
+    while stack:
+        obj, depth, entering = stack.pop()
+        if depth > _MAX_CONFIG_DEPTH:
+            found.add("excessive_nesting")
+            continue
         if isinstance(obj, Mapping):
             mapping = cast(Mapping[Any, Any], obj)
+            obj_id = id(mapping)
+            if not entering:
+                active.discard(obj_id)
+                continue
+            if obj_id in active:
+                found.add("cyclic_reference")
+                continue
+            active.add(obj_id)
+            stack.append((mapping, depth, False))
             for key, value in mapping.items():
                 if key == "_target_":
                     found.add("_target_")
-                _walk(value)
+                if isinstance(key, str):
+                    _check_string(key)
+                stack.append((value, depth + 1, True))
         elif isinstance(obj, list | tuple):
             seq = cast(Sequence[Any], obj)
+            obj_id = id(seq)
+            if not entering:
+                active.discard(obj_id)
+                continue
+            if obj_id in active:
+                found.add("cyclic_reference")
+                continue
+            active.add(obj_id)
+            stack.append((seq, depth, False))
             for item in seq:
-                _walk(item)
-        elif isinstance(obj, str) and "$" in obj:
-            found.add("$")
-
-    _walk(parsed)
+                stack.append((item, depth + 1, True))
+        elif isinstance(obj, str):
+            _check_string(obj)
     return sorted(found)
+
+
+def _validate_config_suffix(relative: str, suffix: str) -> None:
+    """Reject config extensions that cannot be inspected structurally."""
+    if suffix in {".json", ".yaml", ".yml"}:
+        return
+    extension = suffix if suffix else "<none>"
+    raise ContractViolationError(
+        f"MONAI bundle config {relative!r} has unsupported extension {extension!r}; "
+        "only .json, .yaml, and .yml configs can be safely inspected. Set "
+        "trust_bundle_code=True only for a trusted bundle whose provenance you "
+        "verified."
+    )
+
+
+def _scan_bundle_config_text(text: str, *, suffix: str, relative: str) -> list[str]:
+    """Inspect decoded JSON/YAML bundle config text before parsing; fail closed."""
+    _validate_config_suffix(relative, suffix)
+    if suffix == ".json":
+        try:
+            parsed: Any = json.loads(text)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ContractViolationError(
+                f"MONAI bundle JSON config {relative!r} is not valid JSON ({exc}) and "
+                "cannot be safely inspected. Fix the config or set trust_bundle_code=True "
+                "only for a trusted bundle whose provenance you verified."
+            ) from exc
+        return _scan_config_object(parsed)
+    if suffix in {".yaml", ".yml"}:
+        try:
+            yaml_mod: Any = importlib.import_module("yaml")
+        except ImportError as exc:
+            raise ContractViolationError(
+                f"MONAI bundle YAML config {relative!r} cannot be safely inspected "
+                "without PyYAML. Install PyYAML or set trust_bundle_code=True only "
+                "for a trusted bundle whose provenance you verified."
+            ) from exc
+        safe_load = getattr(yaml_mod, "safe_load", None)
+        if not callable(safe_load):
+            raise ContractViolationError(
+                f"MONAI bundle YAML config {relative!r} cannot be safely inspected "
+                "because PyYAML does not provide safe_load. Set trust_bundle_code=True "
+                "only for a trusted bundle whose provenance you verified."
+            )
+        try:
+            parsed = safe_load(text)
+        except Exception as exc:
+            raise ContractViolationError(
+                f"MONAI bundle YAML config {relative!r} could not be parsed with "
+                f"yaml.safe_load ({type(exc).__name__}: {exc}) and cannot be safely "
+                "inspected. Set trust_bundle_code=True only for a trusted bundle "
+                "whose provenance you verified."
+            ) from exc
+        return _scan_config_object(parsed)
+    raise AssertionError("Unreachable")  # pragma: no cover
 
 
 def _resolve_bundle_path(root: Path, relative: str, label: str) -> Path:
@@ -688,13 +761,17 @@ def load_monai_bundle_adapter(
 ) -> MonaiModelAdapter:
     """Load a MONAI Bundle network with strict code-trust and path-safety gates.
 
-    Before invoking any parser, every listed config file is scanned recursively
-    for ``_target_`` keys or ``$`` expression strings. If any are found and
-    ``trust_bundle_code`` is not ``True``, loading is refused with
-    :class:`~pynumbra.errors.ContractViolationError`. All config and checkpoint
-    paths must resolve strictly inside ``bundle_dir``; path traversal is rejected.
-    Config and checkpoint files are SHA-256 hashed and recorded in adapter
-    metadata; the checkpoint digest is stored in ``ModelSpec.checkpoint_sha256``.
+    Before invoking any parser, every listed config file is inspected with
+    structured, fail-closed decoding: JSON uses strict ``json.loads``, and YAML
+    uses lazily imported ``yaml.safe_load``. Decoded structures are walked for
+    ``_target_`` keys and MONAI ``$`` ConfigExpression or ``%`` external-macro
+    syntax. If any are found and ``trust_bundle_code`` is not ``True``, loading
+    is refused with :class:`~pynumbra.errors.ContractViolationError`. Malformed
+    JSON/YAML, unavailable PyYAML, and unknown config extensions also fail closed
+    unless ``trust_bundle_code=True``. All config and checkpoint paths must
+    resolve strictly inside ``bundle_dir``; path traversal is rejected. Config
+    and checkpoint files are SHA-256 hashed and recorded in adapter metadata;
+    the checkpoint digest is stored in ``ModelSpec.checkpoint_sha256``.
 
     PyTorch weights are loaded with ``weights_only=True`` by default. Loading
     falls back to ``weights_only=False`` only when ``allow_unsafe_pickle=True``
@@ -784,23 +861,30 @@ def load_monai_bundle_adapter(
             raise InputError(f"MONAI bundle config file {rel!r} does not exist.")
         resolved_configs.append(config_path)
         config_digests[rel] = sha256_file(config_path)
+        if trust_bundle_code:
+            continue
+        suffix = config_path.suffix.lower()
+        _validate_config_suffix(rel, suffix)
         try:
             text = config_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise InputError(
                 f"MONAI bundle config file {rel!r} could not be read as UTF-8 text: {exc}"
             ) from exc
-        markers = _scan_config_text(text)
+        markers = _scan_bundle_config_text(text, suffix=suffix, relative=rel)
         if markers:
             violations[rel] = markers
-    if violations and not trust_bundle_code:
+    if violations:
         detail = "; ".join(
             f"{rel}: {', '.join(markers)} items" for rel, markers in violations.items()
         )
         raise ContractViolationError(
-            "MONAI Bundle configs can execute Python objects/expressions (found "
-            f"{detail}). Set trust_bundle_code=True only for a trusted bundle whose "
-            "provenance you verified."
+            "MONAI Bundle configs can execute Python objects or resolve external "
+            f"config expressions/macros (found {detail}). `_target_` instantiates "
+            "arbitrary Python objects, `$` marks MONAI ConfigExpression syntax, "
+            "and `%` marks external config macro references. Cyclic references and "
+            "excessive nesting also fail closed. Set trust_bundle_code=True only for "
+            "a trusted bundle whose provenance you verified."
         )
 
     checkpoint_path: Path | None = None

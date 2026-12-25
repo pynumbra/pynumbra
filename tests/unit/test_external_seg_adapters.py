@@ -724,6 +724,59 @@ def test_nnunet_from_model_folder_direct_checkpoint_and_string_folds(
         )
 
 
+def test_nnunet_from_model_folder_checkpoint_name_and_symlink_containment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "model"
+    (folder / "fold_0").mkdir(parents=True)
+    (folder / "fold_0" / "checkpoint_final.pth").write_bytes(b"weights")
+    outside = tmp_path / "outside.pth"
+    outside.write_bytes(b"outside")
+    _patch_nnunet(monkeypatch)
+    before = len(FakeNNUnetPredictor.instances)
+
+    bad_names: list[Any] = [
+        "",
+        "   ",
+        " checkpoint_final.pth ",
+        "/etc/passwd",
+        str(outside),
+        "../outside.pth",
+        "sub/checkpoint_final.pth",
+        "sub\\checkpoint_final.pth",
+        ".",
+        "..",
+        "C:\\checkpoint_final.pth",
+        "C:checkpoint_final.pth",
+        "\x00checkpoint.pth",
+    ]
+    for bad_name in bad_names:
+        with pytest.raises(ContractViolationError):
+            NNUNetV2Adapter.from_model_folder(
+                folder,
+                name="m",
+                checkpoint_name=bad_name,
+                allow_unsafe_pickle=True,
+            )
+    assert len(FakeNNUnetPredictor.instances) == before
+
+    symlink_model = tmp_path / "symlink_model"
+    (symlink_model / "fold_0").mkdir(parents=True)
+    link = symlink_model / "fold_0" / "checkpoint_final.pth"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable on this platform")
+    with pytest.raises(ContractViolationError) as excinfo:
+        NNUNetV2Adapter.from_model_folder(
+            symlink_model,
+            name="m",
+            allow_unsafe_pickle=True,
+        )
+    assert "outside model_folder" in str(excinfo.value)
+    assert len(FakeNNUnetPredictor.instances) == before
+
+
 def test_nnunet_from_model_folder_error_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1001,26 +1054,35 @@ def test_load_monai_bundle_adapter_parser_factory_provenance(
 
 
 @pytest.mark.parametrize(
-    ("config_text", "expected_marker"),
+    ("config_text", "expected_marker", "config_rel"),
     [
-        ('{"network_def": {"_target_": "pkg.Net"}}', "_target_"),
-        ('{"network_def": {"nested": [{"path": "$monai.networks"}]}}', "$"),
-        ("network_def:\n  _target_: pkg.Net\n", "_target_"),
-        ("network_def:\n  path: '$monai.networks'\n", "$"),
+        ('{"network_def": {"_target_": "pkg.Net"}}', "_target_", "configs/inference.json"),
+        (
+            '{"network_def": {"nested": [{"path": "$monai.networks"}]}}',
+            "$",
+            "configs/inference.json",
+        ),
+        ('{"network_def": {"path": "%other.json#net"}}', "%", "configs/inference.json"),
+        ("network_def:\n  _target_: pkg.Net\n", "_target_", "configs/inference.yaml"),
+        ("network_def:\n  path: '$monai.networks'\n", "$", "configs/inference.yaml"),
+        ("network_def:\n  path: '%other.json#net'\n", "%", "configs/inference.yaml"),
     ],
 )
 def test_monai_bundle_security_gate_rejects_untrusted_config(
-    tmp_path: Path, config_text: str, expected_marker: str
+    tmp_path: Path, config_text: str, expected_marker: str, config_rel: str
 ) -> None:
-    bundle = _make_bundle(tmp_path, config_text)
+    if config_rel.endswith((".yaml", ".yml")):
+        pytest.importorskip("yaml")
+    bundle = _make_bundle(tmp_path, config_text, config_rel=config_rel)
     with pytest.raises(ContractViolationError) as excinfo:
-        load_monai_bundle_adapter(bundle, name="m")
+        load_monai_bundle_adapter(bundle, name="m", config_files=(config_rel,))
     message = str(excinfo.value)
     assert "trust_bundle_code=True" in message
     assert expected_marker in message
 
 
 def test_monai_bundle_security_gate_multiple_configs_and_trusted(tmp_path: Path) -> None:
+    pytest.importorskip("yaml")
     bundle = _make_bundle(tmp_path, '{"network_def": {"type": "unet"}}')
     (bundle / "configs" / "second.yaml").write_text(
         "network_def:\n  _target_: pkg.Net\n  expr: '$monai'\n", encoding="utf-8"
@@ -1171,6 +1233,327 @@ def test_monai_bundle_parser_and_network_error_paths(tmp_path: Path) -> None:
     with pytest.raises(InputError) as excinfo:
         load_monai_bundle_adapter(bundle, name="m", parser_factory=value_factory)
     assert "callable" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "expected_marker", "decoded"),
+    [
+        (
+            'network_def:\n  "\\u005ftarget\\u005f": "os.system"\n',
+            "_target_",
+            {"network_def": {"_target_": "os.system"}},
+        ),
+        (
+            'network_def:\n  val: "\\x24import os"\n',
+            "$",
+            {"network_def": {"val": "$import os"}},
+        ),
+        (
+            'network_def:\n  val: "%other.json#net"\n',
+            "%",
+            {"network_def": {"val": "%other.json#net"}},
+        ),
+    ],
+)
+def test_monai_bundle_yaml_escapes_and_macros_rejected_before_parser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config_text: str,
+    expected_marker: str,
+    decoded: dict[str, Any],
+) -> None:
+    try:
+        yaml_mod: Any = importlib.import_module("yaml")
+    except ImportError:
+
+        class FakeYaml:
+            @staticmethod
+            def safe_load(raw_text: str) -> Any:
+                del raw_text
+                return decoded
+
+        yaml_mod = FakeYaml
+    real_import = importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "yaml":
+            return yaml_mod
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    bundle = _make_bundle(
+        tmp_path, config_text, config_rel="configs/inference.yaml", checkpoint_bytes=None
+    )
+    parser_calls: list[Any] = []
+
+    def parser_factory(*, config_files: list[str]) -> Any:
+        parser_calls.append(config_files)
+        raise AssertionError("parser_factory must not run before config safety gate")
+
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(
+            bundle,
+            name="m",
+            config_files=("configs/inference.yaml",),
+            checkpoint_relpath=None,
+            parser_factory=parser_factory,
+        )
+    message = str(excinfo.value)
+    assert expected_marker in message
+    assert "trust_bundle_code=True" in message
+    assert "ConfigExpression" in message
+    assert "macro" in message
+    assert parser_calls == []
+
+
+def test_monai_bundle_yaml_cyclic_alias_and_deep_nesting_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_text = "network_def: &a [*a]\n"
+    bundle = _make_bundle(
+        tmp_path,
+        config_text,
+        config_rel="configs/inference.yaml",
+        checkpoint_bytes=None,
+    )
+    try:
+        yaml_mod: Any = importlib.import_module("yaml")
+    except ImportError:
+        cyclic: list[Any] = []
+        cyclic.append(cyclic)
+
+        class FakeYaml:
+            @staticmethod
+            def safe_load(raw_text: str) -> Any:
+                del raw_text
+                return {"network_def": cyclic}
+
+        yaml_mod = FakeYaml
+    real_import = importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "yaml":
+            return yaml_mod
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+
+    def failing_parser_factory(*, config_files: list[str]) -> Any:
+        del config_files
+        raise AssertionError("parser must not run")
+
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(
+            bundle,
+            name="m",
+            config_files=("configs/inference.yaml",),
+            checkpoint_relpath=None,
+            parser_factory=failing_parser_factory,
+        )
+    assert "cyclic_reference" in str(excinfo.value)
+    assert "trust_bundle_code=True" in str(excinfo.value)
+
+    deep: Any = "leaf"
+    for _ in range(100):
+        deep = [deep]
+
+    class DeepYaml:
+        @staticmethod
+        def safe_load(raw_text: str) -> Any:
+            del raw_text
+            return {"network_def": deep}
+
+    monkeypatch.setattr(
+        importlib,
+        "import_module",
+        lambda name, package=None: DeepYaml if name == "yaml" else real_import(name, package),
+    )
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(
+            bundle,
+            name="m",
+            config_files=("configs/inference.yaml",),
+            checkpoint_relpath=None,
+        )
+    assert "excessive_nesting" in str(excinfo.value)
+    assert "trust_bundle_code=True" in str(excinfo.value)
+
+
+def test_monai_bundle_yaml_fails_closed_without_pyyaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _make_bundle(
+        tmp_path,
+        "network_def:\n  type: unet\n",
+        config_rel="configs/inference.yaml",
+        checkpoint_bytes=None,
+    )
+    real_import = importlib.import_module
+
+    def blocked_import(name: str, package: str | None = None) -> Any:
+        if name == "yaml":
+            raise ImportError("blocked yaml")
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", blocked_import)
+    parser_calls: list[Any] = []
+
+    def parser_factory(*, config_files: list[str]) -> Any:
+        parser_calls.append(config_files)
+        return object()
+
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(
+            bundle,
+            name="m",
+            config_files=("configs/inference.yaml",),
+            checkpoint_relpath=None,
+            parser_factory=parser_factory,
+        )
+    message = str(excinfo.value)
+    assert "PyYAML" in message
+    assert "trust_bundle_code=True" in message
+    assert parser_calls == []
+
+
+def test_monai_bundle_unknown_config_extension_fails_closed(tmp_path: Path) -> None:
+    bundle = _make_bundle(
+        tmp_path,
+        "network_def: static\n",
+        config_rel="configs/inference.txt",
+        checkpoint_bytes=None,
+    )
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(
+            bundle,
+            name="m",
+            config_files=("configs/inference.txt",),
+            checkpoint_relpath=None,
+        )
+    message = str(excinfo.value)
+    assert "unsupported extension" in message
+    assert ".txt" in message
+    assert "trust_bundle_code=True" in message
+
+
+def test_monai_bundle_yaml_comment_is_ignored_by_structured_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_text = "network_def:\n  type: unet\n# cost: $10\n"
+    bundle = _make_bundle(
+        tmp_path,
+        config_text,
+        config_rel="configs/inference.yaml",
+        checkpoint_bytes=None,
+    )
+    seen: dict[str, Any] = {}
+
+    class FakeYaml:
+        @staticmethod
+        def safe_load(raw_text: str) -> Any:
+            seen["raw_text"] = raw_text
+            return {"network_def": {"type": "unet"}}
+
+    real_import = importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "yaml":
+            return FakeYaml
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    network = DummyNetwork()
+
+    def parser_factory(*, config_files: list[str]) -> Any:
+        seen["config_files"] = list(config_files)
+
+        class Parser:
+            def get_parsed_content(self, key: str) -> Any:
+                assert key == "network_def"
+                return network
+
+        return Parser()
+
+    adapter = load_monai_bundle_adapter(
+        bundle,
+        name="yaml_comment",
+        config_files=("configs/inference.yaml",),
+        checkpoint_relpath=None,
+        parser_factory=parser_factory,
+    )
+    assert seen["raw_text"] == config_text
+    assert "# cost: $10" in seen["raw_text"]
+    assert len(seen["config_files"]) == 1
+    assert adapter.spec.metadata["bundle_config_files"] == ["configs/inference.yaml"]
+
+
+def test_monai_bundle_malformed_json_and_yaml_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad_json = _make_bundle(
+        tmp_path,
+        '{"network_def": ',
+        name="bad_json",
+        config_rel="configs/inference.json",
+        checkpoint_bytes=None,
+    )
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(bad_json, name="m", checkpoint_relpath=None)
+    assert "not valid JSON" in str(excinfo.value)
+    assert "trust_bundle_code=True" in str(excinfo.value)
+
+    bad_yaml = _make_bundle(
+        tmp_path,
+        "network_def:\n  type: unet\n",
+        name="bad_yaml",
+        config_rel="configs/inference.yaml",
+        checkpoint_bytes=None,
+    )
+
+    class RaisingYaml:
+        @staticmethod
+        def safe_load(raw_text: str) -> Any:
+            del raw_text
+            raise RuntimeError("yaml boom")
+
+    real_import = importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "yaml":
+            return RaisingYaml
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(
+            bad_yaml,
+            name="m",
+            config_files=("configs/inference.yaml",),
+            checkpoint_relpath=None,
+        )
+    message = str(excinfo.value)
+    assert "yaml.safe_load" in message
+    assert "yaml boom" in message
+    assert "trust_bundle_code=True" in message
+
+    class MissingSafeLoadYaml:
+        pass
+
+    def fake_import_no_safe_load(name: str, package: str | None = None) -> Any:
+        if name == "yaml":
+            return MissingSafeLoadYaml
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import_no_safe_load)
+    with pytest.raises(ContractViolationError) as excinfo:
+        load_monai_bundle_adapter(
+            bad_yaml,
+            name="m",
+            config_files=("configs/inference.yaml",),
+            checkpoint_relpath=None,
+        )
+    assert "safe_load" in str(excinfo.value)
+    assert "trust_bundle_code=True" in str(excinfo.value)
 
 
 def test_monai_bundle_default_loader_import_and_weights(
