@@ -31,6 +31,16 @@ from pynumbra.analysis.channels import (
 )
 from pynumbra.analysis.comparison import CheckpointComparisonResult, compare_model_adapters
 from pynumbra.analysis.contracts import AnalysisPlugin, AnalysisRequest, AnalysisResult
+from pynumbra.analysis.decision_stability import (
+    CaseFlipRecord,
+    DecisionEvaluation,
+    DecisionFlipAuditResult,
+    DecisionPolicy,
+    DecisionTierRule,
+    ThresholdCondition,
+    audit_decision_flips,
+    evaluate_decision_policy,
+)
 from pynumbra.analysis.discovery import (
     FactorEnrichment,
     FailureCluster,
@@ -89,11 +99,16 @@ __all__ = [
     "AttributionSanityResult",
     "CKAResult",
     "CalibrationResult",
+    "CaseFlipRecord",
     "ChannelAblationEntry",
     "ChannelAblationResult",
     "ChannelDiagnostic",
     "ChannelDiagnosticsReport",
     "CheckpointComparisonResult",
+    "DecisionEvaluation",
+    "DecisionFlipAuditResult",
+    "DecisionPolicy",
+    "DecisionTierRule",
     "DeletionFaithfulnessPoint",
     "DeletionFaithfulnessResult",
     "EnsembleUncertainty",
@@ -120,7 +135,9 @@ __all__ = [
     "SelectiveClassificationResult",
     "ShortcutTier",
     "SignalAuditResult",
+    "ThresholdCondition",
     "adjusted_rand_index",
+    "audit_decision_flips",
     "audit_feature_signals",
     "calibration_metrics",
     "compare_attribution_randomization",
@@ -129,6 +146,7 @@ __all__ = [
     "diagnose_layer_channels",
     "discover_failure_modes",
     "ensemble_uncertainty",
+    "evaluate_decision_policy",
     "evaluate_deletion_faithfulness",
     "evaluate_perturbation_stability",
     "find_exact_duplicate_features",

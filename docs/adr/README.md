@@ -28,5 +28,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0022](0022-signal-audit-attribution-sanity-and-out-of-sample-combat.md) | Label-conditioned signal audit, attribution sanity gates, and out-of-sample ComBat | Accepted |
 | [0023](0023-multisite-splits-tripod-calibration-triage-and-serialization.md) | Multi-site splits, TRIPOD+AI calibration & recalibration, selective abstention, and safe serialization | Accepted |
 | [0024](0024-contour-perturbation-preprocessing-multimodal-radiomics-and-roi-attribution.md) | Spacing-aware contour perturbation QA, affine-preserving preprocessing, deduplicated multimodal radiomics, and ROI attribution localization | Accepted |
+| [0025](0025-multi-instance-morphometry-decision-flip-audit-and-external-seg-adapters.md) | Domain-agnostic multi-instance 3D morphometry, size-stratified instance evaluation, decision-flip auditing, and safe external segmentation adapters | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

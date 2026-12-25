@@ -23,6 +23,13 @@ from pynumbra.core.image import (
     crop_to_mask_mm,
     normalize_intensity,
 )
+from pynumbra.core.instances import (
+    Connectivity,
+    InstanceMorphometryResult,
+    InstanceRecord,
+    analyze_mask_instances,
+    label_connected_components_3d,
+)
 from pynumbra.core.longitudinal import (
     LongitudinalSeries,
     RegistrationQCResult,
@@ -81,6 +88,7 @@ __all__ = [
     "ClaimValue",
     "ClinicalDocument",
     "CombatParameters",
+    "Connectivity",
     "ConstraintEvaluation",
     "ConstraintMetric",
     "ConstraintOperator",
@@ -96,6 +104,8 @@ __all__ = [
     "Finding",
     "FindingSeverity",
     "GeometryTolerance",
+    "InstanceMorphometryResult",
+    "InstanceRecord",
     "InterpolationMethod",
     "JSONValue",
     "LongitudinalSeries",
@@ -112,6 +122,7 @@ __all__ = [
     "TG263AuditResult",
     "TimepointRecord",
     "accumulate_eqd2_doses",
+    "analyze_mask_instances",
     "audit_tg263_names",
     "build_radiomics_feature_table",
     "compute_bed",
@@ -127,6 +138,7 @@ __all__ = [
     "extract_radiomics_features",
     "group_kfold_cases",
     "group_split_cases",
+    "label_connected_components_3d",
     "leave_site_out_splits",
     "lps_to_ras_points",
     "map_roi_names",

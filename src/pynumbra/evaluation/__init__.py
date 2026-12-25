@@ -41,6 +41,16 @@ from pynumbra.evaluation.extraction import (
     compute_inter_rater_agreement,
     evaluate_structured_extraction,
 )
+from pynumbra.evaluation.instance_segmentation import (
+    CohortInstanceSegmentationResult,
+    InstanceMatchRecord,
+    InstanceSegmentationResult,
+    MatchCriterion,
+    SizeBinInstanceMetrics,
+    SizeMetric,
+    aggregate_cohort_instance_segmentation,
+    evaluate_instance_segmentation,
+)
 from pynumbra.evaluation.longitudinal import (
     LongitudinalChangeReport,
     ROIChangeSummary,
@@ -51,6 +61,7 @@ from pynumbra.evaluation.segmentation import (
     SegmentationMetrics,
     build_error_map,
     evaluate_segmentation,
+    extract_surface_voxels,
 )
 from pynumbra.evaluation.survival import (
     CompetingRisksResult,
@@ -66,6 +77,7 @@ __all__ = [
     "ClassificationCI",
     "ClassificationCurves",
     "ClassificationMetrics",
+    "CohortInstanceSegmentationResult",
     "CohortResult",
     "CompetingRisksResult",
     "DecisionCurveResult",
@@ -75,9 +87,12 @@ __all__ = [
     "ExtractionAuditResult",
     "FieldAuditMetrics",
     "GammaResult",
+    "InstanceMatchRecord",
+    "InstanceSegmentationResult",
     "InterRaterResult",
     "KaplanMeierResult",
     "LongitudinalChangeReport",
+    "MatchCriterion",
     "MetricSummary",
     "ROIChangeSummary",
     "ROIGridDoseError",
@@ -85,7 +100,10 @@ __all__ = [
     "SiteClassificationSummary",
     "SiteGeneralizationReport",
     "SiteMetricComparison",
+    "SizeBinInstanceMetrics",
+    "SizeMetric",
     "SurvivalMetrics",
+    "aggregate_cohort_instance_segmentation",
     "aggregate_cohort_metrics",
     "bootstrap_classification_ci",
     "build_dose_difference_map",
@@ -99,9 +117,11 @@ __all__ = [
     "evaluate_competing_risks",
     "evaluate_dose_prediction",
     "evaluate_external_validation",
+    "evaluate_instance_segmentation",
     "evaluate_longitudinal_change",
     "evaluate_segmentation",
     "evaluate_site_classification",
     "evaluate_structured_extraction",
     "evaluate_survival",
+    "extract_surface_voxels",
 ]

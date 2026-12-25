@@ -22,10 +22,134 @@ __all__ = [
     "fit_temperature_scaling",
     "icc_absolute_agreement",
     "logit",
+    "min_point_set_distance",
+    "point_set_nearest_distances",
     "sigmoid",
     "spearman_rank_correlation",
     "tie_aware_auroc",
 ]
+
+
+def _validate_point_set(points: Any, name: str) -> NDArray[np.float64]:
+    """Validate a non-empty finite ``(N, 3)`` point array in millimeters."""
+    arr = np.asarray(points, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 3 or arr.shape[0] == 0:
+        raise InputError(f"{name} must be a non-empty (N, 3) point array, got shape {arr.shape}.")
+    if not np.all(np.isfinite(arr)):
+        raise InputError(f"{name} must contain only finite coordinates.")
+    return arr
+
+
+def point_set_nearest_distances(
+    points_a: Any,
+    points_b: Any,
+    *,
+    chunk_size: int = 512,
+) -> NDArray[np.float64]:
+    """Compute exact Euclidean distance from each point in ``points_a`` to ``points_b``.
+
+    Pure-NumPy chunked implementation with bounded memory (``chunk_size`` blocks
+    over both point sets). Distances are in the same unit as the coordinates (mm
+    for PyNumbra world coordinates).
+
+    Parameters
+    ----------
+    points_a : array_like
+        Non-empty finite point array with shape ``(N, 3)``.
+    points_b : array_like
+        Non-empty finite point array with shape ``(M, 3)``.
+    chunk_size : int, optional
+        Positive block size limiting the pairwise temporary matrix to
+        ``chunk_size ** 2`` float64 entries. Defaults to ``512``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Float64 array of shape ``(N,)`` with the minimum Euclidean distance from
+        each point in ``points_a`` to the nearest point in ``points_b``.
+    """
+    a = _validate_point_set(points_a, "points_a")
+    b = _validate_point_set(points_b, "points_b")
+    if isinstance(chunk_size, bool | np.bool_) or type(chunk_size) is not int or chunk_size < 1:
+        raise InputError(f"chunk_size must be a positive integer, got {chunk_size!r}.")
+
+    anchor = a[0].copy()
+    a_shifted = a - anchor
+    b_shifted = b - anchor
+    b_sq = np.sum(b_shifted * b_shifted, axis=1)
+    n_a = a_shifted.shape[0]
+    n_b = b_shifted.shape[0]
+    out = np.empty(n_a, dtype=np.float64)
+
+    for i_start in range(0, n_a, chunk_size):
+        i_end = min(i_start + chunk_size, n_a)
+        a_chunk = a_shifted[i_start:i_end]
+        a_sq = np.sum(a_chunk * a_chunk, axis=1)
+        best_sq = np.full(i_end - i_start, math.inf, dtype=np.float64)
+        for j_start in range(0, n_b, chunk_size):
+            j_end = min(j_start + chunk_size, n_b)
+            b_chunk = b_shifted[j_start:j_end]
+            sq = np.maximum(
+                0.0,
+                a_sq[:, None] + b_sq[j_start:j_end][None, :] - 2.0 * (a_chunk @ b_chunk.T),
+            )
+            best_sq = np.minimum(best_sq, np.min(sq, axis=1))
+        out[i_start:i_end] = np.sqrt(best_sq)
+    return out
+
+
+def min_point_set_distance(
+    points_a: Any,
+    points_b: Any,
+    *,
+    chunk_size: int = 512,
+) -> float:
+    """Compute the exact minimum Euclidean distance between two 3D point sets.
+
+    Parameters
+    ----------
+    points_a : array_like
+        Non-empty finite point array with shape ``(N, 3)`` in mm.
+    points_b : array_like
+        Non-empty finite point array with shape ``(M, 3)`` in mm.
+    chunk_size : int, optional
+        Positive block size limiting temporary pairwise memory. Defaults to ``512``.
+
+    Returns
+    -------
+    float
+        Minimum Euclidean distance in mm (``0.0`` when the sets coincide).
+    """
+    a = _validate_point_set(points_a, "points_a")
+    b = _validate_point_set(points_b, "points_b")
+    if isinstance(chunk_size, bool | np.bool_) or type(chunk_size) is not int or chunk_size < 1:
+        raise InputError(f"chunk_size must be a positive integer, got {chunk_size!r}.")
+
+    anchor = a[0].copy()
+    a_shifted = a - anchor
+    b_shifted = b - anchor
+    b_sq = np.sum(b_shifted * b_shifted, axis=1)
+    n_a = a_shifted.shape[0]
+    n_b = b_shifted.shape[0]
+    best_sq = math.inf
+
+    for i_start in range(0, n_a, chunk_size):
+        i_end = min(i_start + chunk_size, n_a)
+        a_chunk = a_shifted[i_start:i_end]
+        a_sq = np.sum(a_chunk * a_chunk, axis=1)
+        for j_start in range(0, n_b, chunk_size):
+            j_end = min(j_start + chunk_size, n_b)
+            b_chunk = b_shifted[j_start:j_end]
+            sq = np.maximum(
+                0.0,
+                a_sq[:, None] + b_sq[j_start:j_end][None, :] - 2.0 * (a_chunk @ b_chunk.T),
+            )
+            block_min = float(np.min(sq))
+            if block_min < best_sq:
+                best_sq = block_min
+            if best_sq <= 0.0:
+                return 0.0
+    return float(math.sqrt(best_sq))
 
 
 def tie_aware_auroc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:

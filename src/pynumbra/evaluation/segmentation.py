@@ -21,6 +21,7 @@ __all__ = [
     "SegmentationMetrics",
     "build_error_map",
     "evaluate_segmentation",
+    "extract_surface_voxels",
 ]
 
 EmptyCaseStatus = Literal["non_empty", "both_empty", "pred_empty", "ref_empty"]
@@ -153,6 +154,28 @@ def _min_surface_distances(
         sq_dists = np.maximum(0.0, a_sq[:, None] + b_sq[None, :] - 2.0 * (a_chunk @ b_shifted.T))
         out[start:end] = np.sqrt(np.min(sq_dists, axis=1))
     return out
+
+
+def extract_surface_voxels(
+    mask: NDArray[np.bool_],
+    spacing_mm: tuple[float, float, float],
+) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
+    """Extract 6-connected boundary voxel indices and exposed physical face areas (mm^2).
+
+    Parameters
+    ----------
+    mask : numpy.ndarray
+        3D boolean mask in ``("slice", "row", "column")`` order.
+    spacing_mm : tuple[float, float, float]
+        Positive voxel spacing ``(slice_mm, row_mm, col_mm)``.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, numpy.ndarray]
+        Pair ``(coords, areas)`` where ``coords`` holds ``(z, y, x)`` surface voxel
+        indices and ``areas`` holds total exposed face area per voxel in mm^2.
+    """
+    return _extract_surface(mask, spacing_mm)
 
 
 def _inplane_contour_edge_lengths(
