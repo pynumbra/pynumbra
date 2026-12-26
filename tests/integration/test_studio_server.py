@@ -3064,6 +3064,45 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
         ]
 
 
+def test_studio_findings_banners_treat_critical_as_banner() -> None:
+    """Critical findings render as banners while info findings stay muted cards."""
+    from importlib import resources
+
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
+    assert 'f.severity === "warning" || f.severity === "error" || f.severity === "critical"' in html
+
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        return
+    start = html.index("function _renderFindingsBanners(")
+    end = html.index("function renderAnalytics(", start)
+    probe = (
+        'const esc = s => String(s ?? "");\n'
+        + html[start:end]
+        + "\nconst out = _renderFindingsBanners(["
+        + '{ severity: "info", code: "I", message: "i" }, '
+        + '{ severity: "warning", code: "W", message: "w" }, '
+        + '{ severity: "error", code: "E", message: "e" }, '
+        + '{ severity: "critical", code: "C", message: "c" }]);\n'
+        + 'console.log(JSON.stringify(out.split("</div>").filter(Boolean).map('
+        + 's => s.includes(\'class="banner"\') ? "banner" : "card-muted")));'
+    )
+    proc = subprocess.run(
+        ["node", "-e", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert json.loads(proc.stdout) == ["card-muted", "banner", "banner", "banner"]
+
+
 def test_studio_session_tabular_only_roundtrip_and_empty_rejection(tmp_path: Path) -> None:
     from pynumbra.errors import ContractViolationError, InputError
 

@@ -100,6 +100,10 @@ source-include = [
 ]
 source-exclude = [
     "**/__pycache__/**",
+    "**/.DS_Store",
+    "**/._*",
+    "**/*.pyc",
+    "**/*.pyo",
 ]
 
 [tool.ruff]

@@ -37,6 +37,7 @@ docs/_generated/
 
 # OS and editors
 .DS_Store
+._*
 .ipynb_checkpoints/
 .vscode/
 .idea/

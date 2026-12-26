@@ -3183,7 +3183,7 @@ serve_studio(ws, open_browser=True)</pre>
 
     function _renderFindingsBanners(findings) {
       return (findings || []).map(f => {
-        const cls = (f.severity === "warning" || f.severity === "error") ? "banner" : "card-muted";
+        const cls = (f.severity === "warning" || f.severity === "error" || f.severity === "critical") ? "banner" : "card-muted";
         return `<div class="${cls}" style="margin-bottom:8px;"><code>${esc(f.code)}</code>: ${esc(f.message)}</div>`;
       }).join("");
     }
