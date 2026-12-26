@@ -99,7 +99,7 @@ jobs:
         run: uv run --no-sync pytest --cov --cov-report=term-missing
 
   reference:
-    name: Reference parity (SimpleITK)
+    name: Reference parity
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -112,10 +112,10 @@ jobs:
           python-version: "3.11"
       - name: Install locked environment with reference group
         run: uv sync --locked --group reference --python 3.11
-      - name: Run SimpleITK reference parity tests
+      - name: Run reference parity tests
         env:
           PYNUMBRA_REQUIRE_REFERENCE: "1"
-        run: uv run pytest tests/reference
+        run: uv run pytest -rs tests/reference
 
   minimum-versions:
     name: Minimum supported dependency versions (Python 3.11)

@@ -32,7 +32,7 @@ PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference
   - `tests/scientific/` — Analytical/hand-computed expected geometry and Hounsfield Unit values.
   - `tests/contracts/` — Explicit rejections for malformed, inconsistent, or unsupported inputs.
   - `tests/integration/` — End-to-end CLI, reproducibility, and privacy-leak checks.
-  - `tests/reference/` — Cross-validation against SimpleITK (`PYNUMBRA_REQUIRE_REFERENCE=1`).
+  - `tests/reference/` — Cross-validation against third-party reference libraries (`SimpleITK`, `scikit-learn`, `lifelines`; `PYNUMBRA_REQUIRE_REFERENCE=1`).
 - **Method documentation:** New scientific algorithms require a method card under `docs/methods/` detailing assumptions, tolerances, and limitations.
 
 ## Privacy & Licensing

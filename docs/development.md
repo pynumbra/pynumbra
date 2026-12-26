@@ -8,7 +8,7 @@ cd pynumbra
 uv sync --group reference
 ```
 
-`uv sync` installs the core dependencies (`numpy`, `pydicom`) and the `dev` group (`pytest`, `pytest-cov`, `ruff`, `pyright`, `build`, `twine`). Adding `--group reference` installs `simpleitk` for reference-parity testing.
+`uv sync` installs the core dependencies (`numpy`, `pydicom`) and the `dev` group (`pytest`, `pytest-cov`, `ruff`, `pyright`, `build`, `twine`). Adding `--group reference` installs `simpleitk`, `nibabel`, `scikit-learn`, and `lifelines` for reference-parity testing.
 
 ## Standard Checks
 
@@ -28,7 +28,7 @@ PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference
 - `tests/scientific/` — Analytical, hand-computed expected values for anisotropic/oblique geometry, Hounsfield Unit rescaling, slice sorting, and phantom statistics.
 - `tests/contracts/` — Explicit rejections for missing tags, irregular/duplicate slices, gantry-tilt shear, mixed series, unsupported SOP classes, and corrupt files.
 - `tests/integration/` — End-to-end CLI tests, exit codes, reproducibility, and sentinel privacy checks.
-- `tests/reference/` — Cross-validation against `SimpleITK.ImageSeriesReader` (marked `reference`; fails if `PYNUMBRA_REQUIRE_REFERENCE=1` and SimpleITK is missing).
+- `tests/reference/` — Cross-validation against third-party reference libraries (`SimpleITK`, `scikit-learn`, `lifelines`; marked `reference`; fails if `PYNUMBRA_REQUIRE_REFERENCE=1` and any required reference library is missing).
 
 ## Multi-Python & Minimum-Version Testing
 
