@@ -40,6 +40,7 @@ _generated/notebooks/10_optional_sklearn_and_monai_adapters
 _generated/notebooks/11_dose_evaluation_and_longitudinal_qc
 _generated/notebooks/12_clinical_nlp_representation_and_failure_discovery
 _generated/notebooks/13_executed_graph_channel_ablation_and_studio
+_generated/notebooks/14_multi_instance_cohort_and_survival_audit
 ```
 
 ```{toctree}

@@ -19,6 +19,7 @@ Self-contained examples and Jupyter notebooks using deterministic synthetic DICO
 | **11** | [`notebooks/11_dose_evaluation_and_longitudinal_qc.ipynb`](notebooks/11_dose_evaluation_and_longitudinal_qc.ipynb) | Grid-locked 3D dose difference maps & DVH endpoint errors (`evaluate_dose_prediction`), deformation Jacobian determinants (`compute_displacement_jacobian`), landmark/ROI registration QC (`evaluate_registration_qc`), and QC-gated `evaluate_longitudinal_change`. |
 | **12** | [`notebooks/12_clinical_nlp_representation_and_failure_discovery.ipynb`](notebooks/12_clinical_nlp_representation_and_failure_discovery.ipynb) | Evidence-span grounded clinical NLP provenance (`ClinicalDocument`, `EvidenceSpan`, `evaluate_structured_extraction`), reference-fit PCA (`fit_reference_pca`), debiased `linear_cka` / `rbf_cka`, bootstrap-ARI `discover_failure_modes`, and `evaluate_external_validation`. |
 | **13** | [`notebooks/13_executed_graph_channel_ablation_and_studio.ipynb`](notebooks/13_executed_graph_channel_ablation_and_studio.ipynb) | Executed computation graph tracing (`trace_executed_graph` vs. static definition, unexecuted branches & reused modules), `diagnose_layer_channels` (dead & saturated units), `run_channel_ablation` with matched random controls, `compare_model_adapters`, and offline **PyNumbra Studio** (`StudioSession`, `pynumbra studio --demo`). |
+| **14** | [`notebooks/14_multi_instance_cohort_and_survival_audit.ipynb`](notebooks/14_multi_instance_cohort_and_survival_audit.ipynb) | Multi-instance 3D morphometry & size-stratified instance evaluation (`analyze_mask_instances`, `perturb_mask_mm`, `evaluate_instance_segmentation`, ADR-0025), declarative decision-flip & uncertainty abstention audit (`audit_decision_flips`), pre-modeling cohort/metadata/label integrity audit (`audit_cohort_integrity`, ADR-0026), and external survival recalibration, patient-clustered multi-site survival evaluation & Vickers survival DCA (`fit_survival_recalibrator`, `evaluate_site_survival`, `survival_decision_curve_analysis`, ADR-0027). |
 
 ## Standalone Python Script
 
@@ -72,4 +73,4 @@ All notebooks write temporary DICOM/NIfTI files into `tempfile.TemporaryDirector
 
 ## Automated Verification
 
-Every code cell in all thirteen notebooks is executed automatically during CI and local test runs via [`tests/integration/test_notebooks.py`](../tests/integration/test_notebooks.py).
+Every code cell in all fourteen notebooks is executed automatically during CI and local test runs via [`tests/integration/test_notebooks.py`](../tests/integration/test_notebooks.py).
