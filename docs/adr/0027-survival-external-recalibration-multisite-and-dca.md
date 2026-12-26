@@ -22,7 +22,8 @@ audited with the same external-validation parity.
      `"intercept" | "slope_intercept"`, positive `horizon_time`, symmetric probability
      clipping bound `clip_eps`, fitted parameters, and training provenance (`n_fit_samples`,
      `n_fit_events`, `n_fit_events_by_horizon`, `n_fit_censored_before_horizon`,
-     `observed_event_probability`, `converged`, `l2_penalty`).
+     `observed_event_probability`, `converged`, `l2_penalty`, and `input_source`
+     (`"risk_scores"` or `"predicted_survival"`)).
    - Use the complementary log-log proportional-hazards parameterization
      `S(t | x) = exp(-exp(alpha + beta * eta(x)))`, where `eta(x)` is the supplied risk
      score or `log(-log(clipped(S_raw(t | x))))` when `predicted_survival` is supplied.
@@ -36,6 +37,9 @@ audited with the same external-validation parity.
      finite inputs; reject degenerate or unidentifiable cases with `InputError`.
    - Use the existing Graf IPCW convention: events with `T_i <= horizon` receive weight
      `1 / G(T_i-)` and subjects with `T_i > horizon` receive weight `1 / G(horizon)`.
+   - `fit_survival_recalibrator` records which predictor scale supplied `eta` as
+     `input_source`; `apply_survival_recalibrator` requires the same mode and rejects a
+     mismatch with `ContractViolationError`.
    - `apply_survival_recalibrator` uses only the frozen parameters and held-out scores or
      predicted survival probabilities; it never reads target times, events, or labels and
      returns survival probabilities strictly in `(0, 1)` after clipping.
@@ -52,6 +56,9 @@ audited with the same external-validation parity.
      undefined (for example zero expected risk, degenerate observed risk, or constant
      predictions), and map non-finite values to `None` in `.to_dict()` for strict
      RFC-8259 JSON.
+   - Return `None` for the IPCW Brier score when no horizon outcome is observable (zero
+     events at or before `horizon_time` and zero survivors beyond it), and return `None`
+     for O/E at such unobservable horizons instead of reporting false `0.0` perfection.
 3. **Add multi-site survival evaluation in `pynumbra.evaluation.external`:**
    - Add frozen `slots=True` `SiteSurvivalSummary`, `SiteSurvivalResult`, and
      `evaluate_site_survival` mirroring `evaluate_site_classification`.
@@ -63,8 +70,12 @@ audited with the same external-validation parity.
      when `predicted_survival` is supplied).
    - Report sample-weighted within-site C-index, pooled-versus-within-site gap alias
      `simpson_gap`, worst finite site C-index, cross-site event-rate spread, and findings
-     `sparse_event_site`, `site_event_rate_heterogeneity`, and
-     `pooled_site_simpson_shift`.
+     `sparse_event_site`, `site_event_rate_heterogeneity`,
+     `pooled_site_simpson_shift`, and `site_insufficient_horizon_followup`.
+   - For a site with zero known horizon outcomes (no event at or before `horizon_time` and
+     no survivor beyond it), report horizon AUROC, Brier, and O/E as `None`; emit
+     `site_insufficient_horizon_followup` whenever a site's maximum follow-up is below
+     `horizon_time`.
 4. **Add survival-adapted Vickers DCA in `pynumbra.evaluation.decision`:**
    - Add frozen `slots=True` `SurvivalDecisionCurveResult` and
      `survival_decision_curve_analysis` with default thresholds `0.05` through `0.95`
@@ -75,8 +86,11 @@ audited with the same external-validation parity.
      treat-all `(1 - S_KM) - S_KM * p_t / (1 - p_t)` and treat-none `0`.
    - Return frozen arrays, net interventions avoided per 100 rows, the
      `positive_threshold_range` of evaluated thresholds with positive model net benefit,
-     and findings `high_censoring_before_horizon`, `model_fails_to_beat_treat_none`, and
-     `model_fails_to_beat_treat_all`.
+     and findings `high_censoring_before_horizon`, `model_fails_to_beat_treat_none`,
+     `model_fails_to_beat_treat_all`, and `subgroup_insufficient_horizon_followup`.
+   - Emit `subgroup_insufficient_horizon_followup` when one or more evaluated thresholds
+     select a non-empty screen-positive subgroup whose maximum follow-up is below
+     `horizon_time`, where Kaplan-Meier survival has no at-risk support at the horizon.
 5. **Preserve layering, determinism, and dependency isolation:**
    - Keep all new math pure NumPy with stdlib `math`/`statistics`; add zero required
      dependencies and no top-level optional imports. Re-export public symbols from

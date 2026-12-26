@@ -151,6 +151,9 @@ def compute_ipcw_brier_at_horizon(
     cens_times: NDArray[np.float64],
     g_vals: NDArray[np.float64],
 ) -> float | None:
+    known = ((times <= tau) & events) | (times > tau)
+    if not bool(np.any(known)):
+        return None
     total = 0.0
     n = len(times)
     g_tau: float | None = None
@@ -301,8 +304,9 @@ def evaluate_survival(
                 Finding(
                     code="ipcw_horizon_beyond_support",
                     message=(
-                        "Censoring survival G(t) dropped to zero for horizon(s) "
-                        f"{sorted(beyond_support)}; IPCW Brier set to None."
+                        "IPCW Brier is undefined at horizon(s) "
+                        f"{sorted(beyond_support)} because censoring survival reached zero "
+                        "or no known horizon outcome was observed; IPCW Brier set to None."
                     ),
                     severity="warning",
                 )
@@ -1190,7 +1194,9 @@ class SurvivalRecalibrator:
     ``S(t | x) = exp(-exp(intercept + slope * eta(x)))`` at ``horizon_time``,
     where ``eta`` is the supplied risk score or ``log(-log(S_raw(t | x)))`` when
     ``predicted_survival`` is transformed. ``intercept`` is the fitted baseline
-    log-cumulative-hazard offset. Apply only to held-out evaluation data.
+    log-cumulative-hazard offset. ``input_source`` records which predictor scale
+    was used at fit time and constrains application to the same mode. Apply only
+    to held-out evaluation data.
     """
 
     method: SurvivalRecalibrationMethod
@@ -1205,6 +1211,7 @@ class SurvivalRecalibrator:
     observed_event_probability: float
     converged: bool
     l2_penalty: float = 0.0
+    input_source: Literal["risk_scores", "predicted_survival"] = "risk_scores"
 
     def __post_init__(self) -> None:
         """Validate recalibrator method and numerical invariants."""
@@ -1220,6 +1227,8 @@ class SurvivalRecalibrator:
             raise InputError("Intercept-only survival recalibration requires slope == 1.0.")
         if not math.isfinite(self.l2_penalty) or self.l2_penalty < 0.0:
             raise InputError("SurvivalRecalibrator.l2_penalty must be finite and non-negative.")
+        if self.input_source not in ("risk_scores", "predicted_survival"):
+            raise InputError(f"Unsupported input_source: {self.input_source!r}.")
         if self.n_fit_samples < 2:
             raise InputError("SurvivalRecalibrator.n_fit_samples must be >= 2.")
         if not (0.0 <= self.observed_event_probability <= 1.0):
@@ -1261,6 +1270,7 @@ class SurvivalRecalibrator:
             "observed_event_probability": self.observed_event_probability,
             "converged": self.converged,
             "l2_penalty": self.l2_penalty,
+            "input_source": self.input_source,
         }
 
 
@@ -1302,7 +1312,9 @@ def fit_survival_recalibrator(
         Positive finite evaluation horizon in the same time unit as ``times``.
     predicted_survival : array_like | None, optional
         1D predicted survival probabilities at ``horizon_time`` in ``[0, 1]``.
-        When supplied, ``eta = log(-log(predicted_survival))`` is used.
+        When supplied, ``eta = log(-log(predicted_survival))`` is used and the
+        recorded ``input_source`` is ``"predicted_survival"``; otherwise it is
+        ``"risk_scores"``.
     method : {"intercept", "slope_intercept"}, optional
         Recalibration parameterization. Defaults to ``"intercept"``.
     clip_eps : float, optional
@@ -1324,8 +1336,10 @@ def fit_survival_recalibrator(
     if predicted_survival is not None:
         predicted = validate_survival_probabilities(predicted_survival, expected_size=n_samples)
         eta = _cloglog_eta_from_survival(predicted, eps)
+        input_source: Literal["risk_scores", "predicted_survival"] = "predicted_survival"
     else:
         eta = risks
+        input_source = "risk_scores"
     event_by_horizon = (times_arr <= tau) & events_arr
     followed_past = times_arr > tau
     n_events_by_horizon = int(np.count_nonzero(event_by_horizon))
@@ -1380,6 +1394,7 @@ def fit_survival_recalibrator(
         observed_event_probability=km_risk,
         converged=converged,
         l2_penalty=l2_used,
+        input_source=input_source,
     )
 
 
@@ -1403,7 +1418,9 @@ def apply_survival_recalibrator(
         1D finite continuous risk scores aligned with the held-out rows.
     predicted_survival : array_like | None, optional
         1D predicted survival probabilities in ``[0, 1]`` aligned with
-        ``risk_scores``. When supplied, ``eta = log(-log(S_raw))`` is used.
+        ``risk_scores``. When supplied, ``eta = log(-log(S_raw))`` is used. The
+        supplied input mode must match ``recalibrator.input_source`` or a
+        ``ContractViolationError`` is raised.
 
     Returns
     -------
@@ -1414,10 +1431,20 @@ def apply_survival_recalibrator(
     if not isinstance(raw_recalibrator, SurvivalRecalibrator):
         raise ContractViolationError("recalibrator must be a SurvivalRecalibrator instance.")
     risks = validate_survival_scores(risk_scores, name="risk_scores")
+    predicted: NDArray[np.float64] | None = None
     if predicted_survival is not None:
         predicted = validate_survival_probabilities(
             predicted_survival, expected_size=int(risks.size)
         )
+    if recalibrator.input_source == "predicted_survival" and predicted is None:
+        raise ContractViolationError(
+            "Recalibrator was fit with predicted_survival; supply predicted_survival when applying."
+        )
+    if recalibrator.input_source == "risk_scores" and predicted is not None:
+        raise ContractViolationError(
+            "Recalibrator was fit with risk_scores; omit predicted_survival when applying."
+        )
+    if predicted is not None:
         eta = _cloglog_eta_from_survival(predicted, recalibrator.clip_eps)
     else:
         eta = risks
@@ -1522,7 +1549,9 @@ def evaluate_horizon_survival_calibration(
     predicted event probability, O/E ratio, calibration-in-the-large difference
     and clamp-respecting cloglog intercept, IPCW-weighted cloglog calibration
     slope, Graf IPCW Brier score, and quantile risk bins comparing mean predicted
-    event probability with Kaplan-Meier observed event probability per bin.
+    event probability with Kaplan-Meier observed event probability per bin. When
+    no horizon outcome is known (zero events at or before ``horizon_time`` and
+    zero survivors beyond it), ``oe_ratio`` and the IPCW Brier score are ``None``.
 
     Parameters
     ----------
@@ -1553,10 +1582,14 @@ def evaluate_horizon_survival_calibration(
     n_samples = int(times_arr.size)
     predicted = validate_survival_probabilities(predicted_survival, expected_size=n_samples)
 
+    event_by_horizon = (times_arr <= tau) & events_arr
+    followed_past = times_arr > tau
+    n_events_by_horizon = int(np.count_nonzero(event_by_horizon))
+    n_known_horizon = n_events_by_horizon + int(np.count_nonzero(followed_past))
     observed = float(1.0 - compute_kaplan_meier_survival_at_horizon(times_arr, events_arr, tau))
     predicted_event = 1.0 - predicted
     mean_predicted = float(np.mean(predicted_event))
-    oe_ratio = compute_survival_oe_ratio(observed, mean_predicted)
+    oe_ratio = compute_survival_oe_ratio(observed, mean_predicted) if n_known_horizon > 0 else None
     calibration_difference = float(observed - mean_predicted)
     eta = _cloglog_eta_from_survival(predicted, 1e-6)
     calibration_intercept = _solve_cloglog_intercept(eta, observed)
@@ -1608,7 +1641,6 @@ def evaluate_horizon_survival_calibration(
         )
 
     n_events_total = int(np.count_nonzero(events_arr))
-    n_events_by_horizon = int(np.count_nonzero((times_arr <= tau) & events_arr))
     n_censored_before = int(np.count_nonzero((times_arr < tau) & ~events_arr))
     censoring_fraction = float(n_censored_before / n_samples)
     findings: list[Finding] = []

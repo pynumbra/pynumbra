@@ -24,6 +24,7 @@ from pynumbra import (
     decision_curve_analysis,
     evaluate_horizon_survival_calibration,
     evaluate_site_survival,
+    evaluate_survival,
     fit_survival_recalibrator,
     survival_decision_curve_analysis,
 )
@@ -37,6 +38,8 @@ from pynumbra.evaluation.survival import (
     _solve_cloglog_intercept,
     compute_harrell_c_index,
     compute_ipcw_auroc_at_horizon,
+    compute_ipcw_brier_at_horizon,
+    compute_kaplan_meier_censoring_jumps,
     compute_survival_oe_ratio,
 )
 
@@ -85,6 +88,7 @@ def _recalibrator_kwargs(**overrides: Any) -> dict[str, Any]:
         "observed_event_probability": 0.25,
         "converged": True,
         "l2_penalty": 0.0,
+        "input_source": "risk_scores",
     }
     kwargs.update(overrides)
     return kwargs
@@ -120,6 +124,7 @@ def test_track_b_public_exports_and_survival_recalibrator_properties() -> None:
     decoded = json.loads(json.dumps(recalibrator.to_dict(), allow_nan=False))
     assert decoded["method"] == "slope_intercept"
     assert decoded["slope"] == 0.5
+    assert decoded["input_source"] == "risk_scores"
     with pytest.raises(AttributeError):
         recalibrator.__setattr__("intercept", 2.0)
 
@@ -292,6 +297,7 @@ def test_external_ph_shift_recalibration_improves_oe_brier_and_preserves_c_index
         ({"n_fit_samples": 1}, InputError),
         ({"observed_event_probability": -0.1}, InputError),
         ({"observed_event_probability": 1.1}, InputError),
+        ({"input_source": "other"}, InputError),
     ],
 )
 def test_survival_recalibrator_validation(
@@ -1122,7 +1128,10 @@ def test_survival_decision_curve_censored_known_answer() -> None:
     assert result.positive_threshold_range == (0.5, 0.5)
     assert result.positive_threshold_min == 0.5
     assert result.positive_threshold_max == 0.5
-    assert {f.code for f in result.findings} == {"high_censoring_before_horizon"}
+    assert {f.code for f in result.findings} == {
+        "high_censoring_before_horizon",
+        "subgroup_insufficient_horizon_followup",
+    }
     decoded = json.loads(json.dumps(result.to_dict(), allow_nan=False))
     assert decoded["net_benefit_model"] == pytest.approx([0.5, -1.0 / 3.0])
 
@@ -1307,6 +1316,10 @@ def test_survival_helper_edge_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert empty_calibration.calibration_slope is None
     assert empty_calibration.observed_event_probability == pytest.approx(0.0)
+    assert empty_calibration.oe_ratio is None
+    assert empty_calibration.ipcw_brier_score is None
+    assert "survival_miscalibration_oe" not in {f.code for f in empty_calibration.findings}
+    json.dumps(empty_calibration.to_dict(), allow_nan=False)
 
     monkeypatch.setattr(survival_module, "_solve_cloglog_intercept", lambda *a, **k: None)
     with pytest.raises(InputError):
@@ -1421,3 +1434,184 @@ def test_survival_decision_curve_input_validation() -> None:
             [0.8, 0.2],
             horizon_time=2.5,
         )
+
+
+def test_ipcw_brier_and_horizon_calibration_return_none_without_known_outcomes() -> None:
+    times = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+    events = np.array([False, False, False], dtype=np.bool_)
+    probs = np.array([0.8, 0.7, 0.6], dtype=np.float64)
+    cens_times, g_vals = compute_kaplan_meier_censoring_jumps(times, events)
+    assert compute_ipcw_brier_at_horizon(times, events, probs, 5.0, cens_times, g_vals) is None
+
+    exact_times = np.array([1.0, 2.0], dtype=np.float64)
+    exact_events = np.array([False, False], dtype=np.bool_)
+    exact_cens, exact_g = compute_kaplan_meier_censoring_jumps(exact_times, exact_events)
+    assert (
+        compute_ipcw_brier_at_horizon(
+            exact_times,
+            exact_events,
+            np.array([0.8, 0.7], dtype=np.float64),
+            2.0,
+            exact_cens,
+            exact_g,
+        )
+        is None
+    )
+
+    calibration = evaluate_horizon_survival_calibration(
+        times, events, probs, horizon_time=5.0, n_bins=2
+    )
+    assert calibration.observed_event_probability == pytest.approx(0.0)
+    assert calibration.oe_ratio is None
+    assert calibration.ipcw_brier_score is None
+    assert "survival_miscalibration_oe" not in {f.code for f in calibration.findings}
+    decoded = json.loads(json.dumps(calibration.to_dict(), allow_nan=False))
+    assert decoded["oe_ratio"] is None
+    assert decoded["ipcw_brier_score"] is None
+
+    survival = evaluate_survival(
+        [1.0, 2.0, 3.0],
+        [0, 0, 0],
+        [0.9, 0.8, 0.7],
+        survival_probs_by_horizon={5.0: [0.8, 0.7, 0.6]},
+    )
+    assert survival.ipcw_brier_by_horizon[5.0] is None
+    warning = next(
+        finding for finding in survival.findings if finding.code == "ipcw_horizon_beyond_support"
+    )
+    assert "no known horizon outcome" in warning.message
+    json.dumps(survival.to_dict(), allow_nan=False)
+
+
+def test_evaluate_site_survival_zero_known_outcomes_and_site_followup_warning() -> None:
+    times = [0.5, 0.8, 1.0, 1.0, 3.0, 3.5]
+    events = [0, 0, 0, 1, 1, 0]
+    risks = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
+    sites = ["SiteA", "SiteA", "SiteA", "SiteB", "SiteB", "SiteB"]
+    predicted = [0.7, 0.6, 0.5, 0.7, 0.6, 0.5]
+    result = evaluate_site_survival(
+        times,
+        events,
+        risks,
+        sites,
+        patient_ids=["PAT_1", "PAT_2", "PAT_3", "PAT_4", "PAT_4", "PAT_5"],
+        predicted_survival=predicted,
+        horizon_time=2.5,
+        n_bootstrap=10,
+        seed=1,
+        min_site_events=0,
+    )
+    site_a = next(summary for summary in result.site_summaries if summary.site_id == "SiteA")
+    assert site_a.ipcw_auroc is None
+    assert site_a.ipcw_brier_score is None
+    assert site_a.oe_ratio is None
+    warnings = [
+        finding
+        for finding in result.findings
+        if finding.code == "site_insufficient_horizon_followup"
+    ]
+    assert len(warnings) == 1
+    assert "SiteA" in warnings[0].message
+    assert "2.5" in warnings[0].message
+    assert "PAT_" not in warnings[0].message
+    payload = json.dumps(result.to_dict(), allow_nan=False)
+    assert "PAT_" not in payload
+    decoded_a = next(
+        row for row in json.loads(payload)["site_summaries"] if row["site_id"] == "SiteA"
+    )
+    assert decoded_a["ipcw_auroc"] is None
+    assert decoded_a["ipcw_brier_score"] is None
+    assert decoded_a["oe_ratio"] is None
+
+    without_predictions = evaluate_site_survival(
+        times,
+        events,
+        risks,
+        sites,
+        horizon_time=2.5,
+        n_bootstrap=10,
+        seed=1,
+        min_site_events=0,
+    )
+    site_a_no_pred = next(
+        summary for summary in without_predictions.site_summaries if summary.site_id == "SiteA"
+    )
+    assert site_a_no_pred.ipcw_auroc is None
+    assert site_a_no_pred.ipcw_brier_score is None
+    assert site_a_no_pred.oe_ratio is None
+    assert "site_insufficient_horizon_followup" in {
+        finding.code for finding in without_predictions.findings
+    }
+
+
+def test_evaluate_site_survival_early_events_still_warns_on_short_followup() -> None:
+    result = evaluate_site_survival(
+        [0.5, 0.8, 1.0, 3.0, 4.0],
+        [1, 1, 1, 1, 0],
+        [0.9, 0.8, 0.7, 0.6, 0.5],
+        ["SiteA", "SiteA", "SiteB", "SiteB", "SiteB"],
+        horizon_time=2.5,
+        n_bootstrap=10,
+        seed=2,
+        min_site_events=0,
+    )
+    warnings = [
+        finding
+        for finding in result.findings
+        if finding.code == "site_insufficient_horizon_followup"
+    ]
+    assert len(warnings) == 1
+    assert "SiteA" in warnings[0].message
+    site_a = next(summary for summary in result.site_summaries if summary.site_id == "SiteA")
+    assert site_a.n_events == 2
+    assert site_a.ipcw_auroc is None
+
+
+def test_survival_decision_curve_warns_on_short_followup_screen_positive_subgroup() -> None:
+    result = survival_decision_curve_analysis(
+        [0.5, 0.8, 1.0, 3.0, 3.2, 3.5, 4.0, 4.2],
+        [0, 0, 1, 1, 1, 1, 1, 1],
+        [0.95, 0.95, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1],
+        horizon_time=2.0,
+        thresholds=[0.5, 0.9],
+    )
+    assert result.censoring_fraction_before_horizon == pytest.approx(0.25)
+    codes = [finding.code for finding in result.findings]
+    assert "high_censoring_before_horizon" not in codes
+    warnings = [
+        finding
+        for finding in result.findings
+        if finding.code == "subgroup_insufficient_horizon_followup"
+    ]
+    assert len(warnings) == 1
+    assert "at 2 evaluated threshold(s)" in warnings[0].message
+    json.dumps(result.to_dict(), allow_nan=False)
+
+
+def test_recalibrator_input_source_guard() -> None:
+    times = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    events = [1, 0, 1, 1, 0, 0]
+    scores = [1.5, 1.0, 0.5, 0.0, -0.5, -1.0]
+    probs = np.linspace(0.2, 0.8, 6)
+    risk_fit = fit_survival_recalibrator(times, events, scores, horizon_time=3.5)
+    pred_fit = fit_survival_recalibrator(
+        times, events, scores, horizon_time=3.5, predicted_survival=probs
+    )
+    assert risk_fit.input_source == "risk_scores"
+    assert pred_fit.input_source == "predicted_survival"
+    assert json.loads(json.dumps(risk_fit.to_dict(), allow_nan=False))["input_source"] == (
+        "risk_scores"
+    )
+    assert json.loads(json.dumps(pred_fit.to_dict(), allow_nan=False))["input_source"] == (
+        "predicted_survival"
+    )
+    with pytest.raises(ContractViolationError):
+        apply_survival_recalibrator(pred_fit, scores)
+    with pytest.raises(ContractViolationError):
+        apply_survival_recalibrator(risk_fit, scores, predicted_survival=probs)
+    both_fit = fit_survival_recalibrator(
+        times, events, scores, horizon_time=3.5, predicted_survival=probs
+    )
+    assert both_fit.input_source == "predicted_survival"
+    applied = apply_survival_recalibrator(both_fit, scores, predicted_survival=probs)
+    assert applied.shape == probs.shape

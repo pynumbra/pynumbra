@@ -768,10 +768,14 @@ def _horizon_survival_metrics(
 ) -> tuple[float | None, float | None, float | None, float, float | None]:
     """Compute horizon IPCW AUROC, Brier, O/E, and observed/expected event risks."""
     cens_times, g_vals = compute_kaplan_meier_censoring_jumps(times, events)
-    auroc = compute_ipcw_auroc_at_horizon(times, events, risks, horizon_time, cens_times, g_vals)
     observed_probability = float(
         1.0 - compute_kaplan_meier_survival_at_horizon(times, events, horizon_time)
     )
+    known = ((times <= horizon_time) & events) | (times > horizon_time)
+    if not bool(np.any(known)):
+        mean_predicted = None if predicted is None else float(np.mean(1.0 - predicted))
+        return None, None, None, observed_probability, mean_predicted
+    auroc = compute_ipcw_auroc_at_horizon(times, events, risks, horizon_time, cens_times, g_vals)
     if predicted is None:
         return auroc, None, None, observed_probability, None
     brier = compute_ipcw_brier_at_horizon(
@@ -806,7 +810,10 @@ def evaluate_site_survival(
     horizon IPCW time-dependent AUROC, Graf IPCW Brier score, and O/E event-risk
     ratio. When ``patient_ids`` is omitted, each row is treated as its own
     independent cluster for bootstrap resampling; when supplied, all rows from
-    the same patient are resampled together.
+    the same patient are resampled together. When ``horizon_time`` is supplied,
+    sites with zero known horizon outcomes report ``None`` for horizon AUROC,
+    Brier, and O/E; any site whose maximum follow-up is below ``horizon_time``
+    emits a ``site_insufficient_horizon_followup`` warning.
 
     Parameters
     ----------
@@ -983,6 +990,7 @@ def evaluate_site_survival(
         site_n = int(site_times.size)
         site_n_events = int(np.count_nonzero(site_events))
         site_event_rate = float(site_n_events / site_n)
+        site_max_followup = float(np.max(site_times))
         _site_comparable, site_c = compute_harrell_c_index(site_times, site_events, site_risks)
         if site_c is None:
             site_ci_low: float | None = None
@@ -1038,6 +1046,18 @@ def evaluate_site_survival(
                     message=(
                         f"Site {site!r} has {site_n_events} observed event(s), below "
                         f"the sparse-event threshold of {min_events_int}."
+                    ),
+                )
+            )
+        if tau is not None and site_max_followup < tau:
+            findings.append(
+                Finding(
+                    code="site_insufficient_horizon_followup",
+                    severity="warning",
+                    message=(
+                        f"Site {site!r} has maximum follow-up {site_max_followup:.3f}, "
+                        f"below horizon_time {tau:.3f}; horizon survival estimates have "
+                        "no at-risk support at horizon_time."
                     ),
                 )
             )

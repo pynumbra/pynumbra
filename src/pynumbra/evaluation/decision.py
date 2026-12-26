@@ -280,7 +280,10 @@ def survival_decision_curve_analysis(
         - S_+ \frac{p_t}{1 - p_t}\right]
 
     with treat-all net benefit ``(1 - S_{\text{KM}}) - S_{\text{KM}} p_t/(1-p_t)``
-    and treat-none net benefit ``0``.
+    and treat-none net benefit ``0``. Findings warn on high censoring before the
+    horizon, failure to beat treat-none or treat-all, and screen-positive
+    subgroups whose maximum follow-up is below ``horizon_time``
+    (``subgroup_insufficient_horizon_followup``).
 
     Parameters
     ----------
@@ -359,6 +362,7 @@ def survival_decision_curve_analysis(
     nb_all = np.empty_like(threshold_array)
     nb_none = np.zeros_like(threshold_array)
     avoided = np.empty_like(threshold_array)
+    n_subgroup_short_followup = 0
     for index, raw_threshold in enumerate(threshold_array.tolist()):
         pt = float(raw_threshold)
         odds = pt / (1.0 - pt)
@@ -367,8 +371,11 @@ def survival_decision_curve_analysis(
         if n_positive == 0:
             nb_m = 0.0
         else:
+            positive_times = np.asarray(times_arr[positive_mask], dtype=np.float64)
+            if float(np.max(positive_times)) < tau:
+                n_subgroup_short_followup += 1
             positive_survival = compute_kaplan_meier_survival_at_horizon(
-                np.asarray(times_arr[positive_mask], dtype=np.float64),
+                positive_times,
                 np.asarray(events_arr[positive_mask], dtype=np.bool_),
                 tau,
             )
@@ -396,6 +403,18 @@ def survival_decision_curve_analysis(
                 message=(
                     f"Censoring before horizon_time is {censoring_fraction:.3f} of rows; "
                     "survival net benefit assumes independent censoring."
+                ),
+            )
+        )
+    if n_subgroup_short_followup > 0:
+        findings.append(
+            Finding(
+                code="subgroup_insufficient_horizon_followup",
+                severity="warning",
+                message=(
+                    "Screen-positive subgroup maximum follow-up is below horizon_time at "
+                    f"{n_subgroup_short_followup} evaluated threshold(s); subgroup "
+                    "Kaplan-Meier survival has no at-risk support at horizon_time."
                 ),
             )
         )
