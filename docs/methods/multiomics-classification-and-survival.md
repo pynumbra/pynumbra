@@ -2,7 +2,7 @@
 
 ## 1. Purpose & Scope
 
-Provide leakage-free multi-omic/tabular data contracts (`FeatureTable`, `MultimodalCase`), analytical binary classification discrimination, threshold metrics, tie-aware ROC/PR curves, and stratified bootstrap CIs (`evaluate_classification`, `compute_classification_curves`, `bootstrap_classification_ci`), right-censored survival discrimination, calibration, and Kaplan–Meier step curves with Greenwood pointwise CIs (`evaluate_survival`, `compute_kaplan_meier`), and controlled leave-one-modality-out ablations (`run_modality_ablation`) in pure NumPy.
+Provide leakage-free multi-omic/tabular data contracts (`FeatureTable`, `MultimodalCase`), analytical binary classification discrimination, threshold metrics, tie-aware ROC/PR curves, and stratified bootstrap CIs (`evaluate_classification`, `compute_classification_curves`, `bootstrap_classification_ci`), right-censored survival discrimination, calibration, Kaplan–Meier step curves with Greenwood pointwise CIs (`evaluate_survival`, `compute_kaplan_meier`), leak-free external survival recalibration and horizon calibration (`fit_survival_recalibrator`, `apply_survival_recalibrator`, `evaluate_horizon_survival_calibration`), multi-site survival evaluation with patient-clustered bootstrap CIs (`evaluate_site_survival`), Vickers survival Decision Curve Analysis (`survival_decision_curve_analysis`), and controlled leave-one-modality-out ablations (`run_modality_ablation`) in pure NumPy.
 
 ## 2. Algorithms & Equations
 
@@ -33,6 +33,27 @@ Applied to all rows with missing entries kept explicitly as `np.nan` and constan
 - **Graf IPCW Brier Score at horizon $\tau > 0$:** Uses Kaplan–Meier censoring survival $\hat{G}(t) = \hat{P}(C > t)$:
   $$\widehat{\text{BS}}_{\text{IPCW}}(\tau) = \frac{1}{N} \sum_{i=1}^N \left[ \frac{\mathbb{I}(T_i \le \tau \land E_i = 1)}{\hat{G}(T_i^-)} (0 - \hat{S}_i(\tau))^2 + \frac{\mathbb{I}(T_i > \tau)}{\hat{G}(\tau)} (1 - \hat{S}_i(\tau))^2 \right]$$
 
+### External Survival Recalibration & Horizon Calibration
+
+- **Complementary log-log proportional-hazards recalibration (`fit_survival_recalibrator`, `apply_survival_recalibrator`):** Uses $S(t \mid x) = \exp(-\exp(\alpha + \beta \eta(x)))$ at a positive horizon $\tau$, where $\eta(x)$ is the supplied risk score (higher means higher hazard) or $\eta = \log(-\log(S_{\text{raw}}(\tau \mid x)))$ when `predicted_survival` is supplied. `method="intercept"` fixes $\beta = 1$ and solves $\alpha$ by damped Newton/bisection so mean predicted event risk equals Kaplan–Meier observed event risk at $\tau$; `method="slope_intercept"` fits $(\alpha, \beta)$ by damped Newton–Raphson on the IPCW-weighted Bernoulli cloglog likelihood at $\tau$ with L2-penalty fallback $(10^{-8}, 10^{-4}, 10^{-2})$, requiring nonconstant $\eta$ and a finite positive fitted slope. IPCW weights follow the Graf convention: events with $T_i \le \tau$ receive weight $1/\hat{G}(T_i^-)$ and subjects with $T_i > \tau$ receive weight $1/\hat{G}(\tau)$. Fitting strictly on a calibration split and applying to held-out scores or survival probabilities uses no target labels or events in `apply_survival_recalibrator` and returns clipped survival probabilities strictly in $(0, 1)$.
+- **Horizon calibration assessment (`evaluate_horizon_survival_calibration`):** Reports Kaplan–Meier observed event probability at $\tau$, mean predicted event probability, observed/expected event-risk ratio $\text{O/E} = \hat{p}_{\text{KM}} / \bar{p}_{\text{pred}}$, calibration-in-the-large difference $\hat{p}_{\text{KM}} - \bar{p}_{\text{pred}}$ plus cloglog intercept solving for equal mean event risk, IPCW-weighted cloglog calibration slope, Graf IPCW Brier score at $\tau$, and quantile risk bins comparing mean predicted event risk with within-bin Kaplan–Meier observed event risk. Findings warn on O/E outside $[0.80, 1.25]$ (`survival_miscalibration_oe`), calibration slope outside $[0.70, 1.30]$ (`survival_calibration_slope_extreme`), and censoring-before-horizon fraction $> 0.25$ (`high_censoring_before_horizon`). Undefined ratios/slopes/intercepts return `None` and serialize as JSON `null`.
+
+### Multi-Site Survival Evaluation (`evaluate_site_survival`)
+
+Mirrors site-stratified classification evaluation with pooled and per-site sample counts, observed events, crude event rates, and Harrell C-index plus deterministic patient-clustered percentile bootstrap confidence intervals (`patient_ids` clusters resample all rows from the same patient together; when omitted, each row is its own cluster). When `horizon_time` is supplied, reports pooled and per-site IPCW time-dependent cumulative/dynamic AUROC at $\tau$:
+
+$$\widehat{\text{AUC}}_{\text{IPCW}}(\tau) = \frac{\sum_{i: T_i \le \tau, E_i=1} \sum_{j: T_j > \tau} \frac{1}{\hat{G}(T_i^-)} \frac{1}{\hat{G}(\tau)} \left[\mathbb{I}(r_i > r_j) + \frac{1}{2}\mathbb{I}(r_i = r_j)\right]}{\left(\sum_{i: T_i \le \tau, E_i=1} \frac{1}{\hat{G}(T_i^-)}\right)\left(\sum_{j: T_j > \tau} \frac{1}{\hat{G}(\tau)}\right)}$$
+
+alongside Graf IPCW Brier score and O/E ratio when `predicted_survival` is provided. Cross-site summaries include the sample-weighted within-site C-index, pooled-versus-within-site gap (`simpson_gap`), worst finite site C-index, and event-rate spread, with findings `sparse_event_site` (per-site events below `min_site_events`, default `5`), `site_event_rate_heterogeneity` (spread $\ge$ threshold, default `0.15`), and `pooled_site_simpson_shift` (weighted-within minus pooled C-index gap $\ge$ threshold, default `0.05`).
+
+### Survival Decision Curve Analysis (`survival_decision_curve_analysis`)
+
+Implements Vickers survival net benefit at $\tau$ for probability thresholds $p_t \in (0, 1)$ (default 19 evenly spaced thresholds `0.05` through `0.95`) using Kaplan–Meier event probability among screen-positive rows $\hat{p}_+ = 1 - \hat{S}_{\text{KM}}(\tau \mid \hat{p} \ge p_t)$ and overall $\hat{p} = 1 - \hat{S}_{\text{KM}}(\tau)$:
+
+$$\text{NB}(p_t) = P(\hat{p} \ge p_t)\left[(1 - \hat{S}_{\text{KM}}(\tau \mid \hat{p} \ge p_t)) - \hat{S}_{\text{KM}}(\tau \mid \hat{p} \ge p_t)\frac{p_t}{1-p_t}\right]$$
+
+compared with treat-all net benefit $(1 - \hat{S}_{\text{KM}}(\tau)) - \hat{S}_{\text{KM}}(\tau)\frac{p_t}{1-p_t}$ and treat-none $0$. Returns frozen arrays for model/treat-all/treat-none net benefit and net interventions avoided per 100 rows, the positive-net-benefit threshold range, and findings `high_censoring_before_horizon`, `model_fails_to_beat_treat_none`, and `model_fails_to_beat_treat_all`.
+
 ### Controlled Modality Ablation (`run_modality_ablation`)
 
 Drops one present modality at a time via `MultimodalCase.with_ablated_modalities` and reports $\Delta = f(x \setminus \{m\}) - f(x)$, while marking initially absent modalities as `"already_missing"` with `None` delta.
@@ -47,16 +68,21 @@ Drops one present modality at a time via `MultimodalCase.with_ablated_modalities
 
 ## 3. Known Limitations
 
-- IPCW Brier relies on non-informative (independent) censoring given the marginal cohort; covariate-dependent censoring is not yet adjusted.
+- IPCW Brier, IPCW cloglog recalibration, IPCW AUROC, and Kaplan–Meier survival decision curves rely on non-informative (independent) censoring given the marginal cohort; covariate-dependent censoring is not yet adjusted.
+- Survival recalibration is horizon-specific and models the complementary log-log proportional-hazards link at the stated horizon; it does not replace a full time-varying or parametric baseline-hazard model across all follow-up times.
+- Multi-site bootstrap confidence intervals use patient-cluster resampling and remain sensitive to very small numbers of clusters or sparse events; sparse sites are retained and flagged rather than silently dropped.
 - Single-modality removal evaluates predictive sensitivity under explicit missingness rather than biological causality or conditional expectation over omitted modalities.
 
 ## 4. Validation Evidence & References
 
 - `tests/unit/test_tabular_and_multimodal.py`: leakage isolation, NaN preservation, zero-variance features, and first-class missing modalities.
 - `tests/scientific/test_classification_survival_ablation.py`: closed-form hand-derived AUROC ties, AUPRC, ROC/PR curve integrals, deterministic stratified bootstrap CIs, Kaplan–Meier events-before-censoring ties, Greenwood pointwise CIs (including zero-survival and all-censored edge cases), Harrell C, Graf IPCW Brier (including identity with ordinary Brier when uncensored), and additive multi-omic oracle ablation.
+- `tests/unit/test_survival_external_and_dca.py`: synthetic exponential proportional-hazards external shift (baseline hazard plus calibration slope) improving out-of-sample O/E and IPCW Brier with C-index invariance under monotonic recalibration; horizon calibration known-answer metrics, quantile bins, findings, degenerate targets, strict RFC-8259 JSON; multi-site survival Simpson-shift/sparse-site fixture with repeated patient IDs and deterministic patient-clustered bootstrap CIs; zero-censoring parity between survival DCA and binary DCA within `1e-12`; censored Kaplan–Meier DCA known-answer net benefit and failure warnings; and validation-edge coverage.
 - `tests/scientific/test_multimodality_dicom_seg_and_datasets.py`: `load_cohort_csv` NaN preservation, sequential pseudonymization, `ProcessingStep` lineage, and strict rejection of malformed CSV headers/rows, non-numeric features, all-NaN tables, and invalid binary/survival/score columns.
 - `tests/integration/test_studio_server.py`: tabular-only `StudioSession` zero-`.npz` round-trip, real `hnsc_tcga_sample.json` CLI/HTTP loading with zero TCGA/path leakage assertions, and CSV curve/missingness/subgroup verification.
 - References:
   - Harrell, F. E., Califf, R. M., Pryor, D. B., Lee, K. L., & Rosati, R. A. (1982). *Evaluating the yield of medical tests.* JAMA.
   - Graf, E., Schmoor, C., Sauerbrei, W., & Schumacher, M. (1999). *Assessment and comparison of prognostic classification schemes for survival data.* Statistics in Medicine.
+  - Vickers, A. J., & Elkin, E. B. (2006). *Decision curve analysis: a novel method for evaluating prediction models.* Medical Decision Making.
+  - Vickers, A. J., Cronin, A. M., Elkin, E. B., & Gonen, M. (2008). *Extensions to decision curve analysis, a novel method for evaluating diagnostic tests, prediction models and molecular markers.* BMC Medical Informatics and Decision Making.
   - Zwanenburg, A., et al. (2020). *The Image Biomarker Standardization Initiative: Standardized Quantitative Radiomics for High-Throughput Image-based Phenotyping.* Radiology.

@@ -17,7 +17,12 @@ from pynumbra.evaluation.cohort import (
     MetricSummary,
     aggregate_cohort_metrics,
 )
-from pynumbra.evaluation.decision import DecisionCurveResult, decision_curve_analysis
+from pynumbra.evaluation.decision import (
+    DecisionCurveResult,
+    SurvivalDecisionCurveResult,
+    decision_curve_analysis,
+    survival_decision_curve_analysis,
+)
 from pynumbra.evaluation.dose import (
     DoseEvaluationResult,
     GammaResult,
@@ -31,8 +36,11 @@ from pynumbra.evaluation.external import (
     SiteClassificationSummary,
     SiteGeneralizationReport,
     SiteMetricComparison,
+    SiteSurvivalResult,
+    SiteSurvivalSummary,
     evaluate_external_validation,
     evaluate_site_classification,
+    evaluate_site_survival,
 )
 from pynumbra.evaluation.extraction import (
     ExtractionAuditResult,
@@ -66,10 +74,17 @@ from pynumbra.evaluation.segmentation import (
 from pynumbra.evaluation.survival import (
     CompetingRisksResult,
     KaplanMeierResult,
+    SurvivalCalibrationBin,
+    SurvivalCalibrationResult,
     SurvivalMetrics,
+    SurvivalRecalibrationMethod,
+    SurvivalRecalibrator,
+    apply_survival_recalibrator,
     compute_kaplan_meier,
     evaluate_competing_risks,
+    evaluate_horizon_survival_calibration,
     evaluate_survival,
+    fit_survival_recalibrator,
 )
 
 __all__ = [
@@ -100,11 +115,19 @@ __all__ = [
     "SiteClassificationSummary",
     "SiteGeneralizationReport",
     "SiteMetricComparison",
+    "SiteSurvivalResult",
+    "SiteSurvivalSummary",
     "SizeBinInstanceMetrics",
     "SizeMetric",
+    "SurvivalCalibrationBin",
+    "SurvivalCalibrationResult",
+    "SurvivalDecisionCurveResult",
     "SurvivalMetrics",
+    "SurvivalRecalibrationMethod",
+    "SurvivalRecalibrator",
     "aggregate_cohort_instance_segmentation",
     "aggregate_cohort_metrics",
+    "apply_survival_recalibrator",
     "bootstrap_classification_ci",
     "build_dose_difference_map",
     "build_error_map",
@@ -117,11 +140,15 @@ __all__ = [
     "evaluate_competing_risks",
     "evaluate_dose_prediction",
     "evaluate_external_validation",
+    "evaluate_horizon_survival_calibration",
     "evaluate_instance_segmentation",
     "evaluate_longitudinal_change",
     "evaluate_segmentation",
     "evaluate_site_classification",
+    "evaluate_site_survival",
     "evaluate_structured_extraction",
     "evaluate_survival",
     "extract_surface_voxels",
+    "fit_survival_recalibrator",
+    "survival_decision_curve_analysis",
 ]
