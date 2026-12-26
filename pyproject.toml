@@ -148,7 +148,7 @@ filterwarnings = [
     "ignore:'collections\\.abc\\.ByteString' is deprecated:DeprecationWarning:pydicom\\..*",
 ]
 markers = [
-    "reference: cross-validation tests against third-party reference libraries (SimpleITK, scikit-learn, lifelines)",
+    "reference: cross-validation tests against third-party reference libraries (SimpleITK, nibabel, scikit-learn, lifelines)",
 ]
 
 [tool.coverage.run]

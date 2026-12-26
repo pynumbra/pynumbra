@@ -18,7 +18,7 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
   - `tcia`: `tcia-data-retriever>=0.1` (`0.1.0`: `Apache-2.0`, zero Python dependencies, ~91 MB platform wheels, lazy import in `imaging/tcia.py`, ADR-0012).
   - `torch`: `torch>=2.4` (`2.15.0`: `Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib`, lazy import in `models/pytorch.py`, ADR-0014).
   - `viz`: `matplotlib>=3.8` (`PSF-2.0` / Matplotlib License, lazy import in `viz/plotting.py`, ADR-0021).
-- **Reference test group (`reference`):** `simpleitk>=2.5` (`2.5.8`: `Apache-2.0`), `nibabel>=5.0` (`5.5.0`: `MIT`), `scikit-learn>=1.5` (`1.9.1` on py3.11 / `1.10.0` on py>=3.12: `BSD-3-Clause`), `lifelines>=0.30` (`0.30.3`: `MIT`). These test-only libraries are never part of runtime distributions; GPL `scikit-survival` is not included.
+- **Reference test group (`reference`):** `simpleitk>=2.5` (`2.5.8`: `Apache-2.0`), `nibabel>=5.0` (`5.5.0`: `MIT`), `scikit-learn>=1.5` (`1.9.1` on py3.11 / `1.10.0` on py>=3.12: `BSD-3-Clause`), `lifelines>=0.30` (`0.30.3`: `MIT`). These are test-only and never required runtime dependencies (`nibabel` and `scikit-learn` remain opt-in optional extras); GPL `scikit-survival` is not included.
 - **Dev transitive note:** `twine` -> `keyring` -> `importlib-metadata 10.2.0` pulls `lazy-importer 0.1.0` (`Apache-2.0`, verified from PyPI and installed metadata). It is dev-only and not part of runtime distributions.
 
 ## Open-Source Candidate Assessment (2026-12-11)

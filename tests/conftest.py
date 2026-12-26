@@ -9,6 +9,7 @@ import pytest
 
 import pynumbra
 
+# Keep in sync with [dependency-groups].reference in pyproject.toml.
 # Import names used by tests/reference/ (scikit-learn is imported as sklearn.linear_model).
 _REFERENCE_REQUIREMENTS: tuple[tuple[str, str], ...] = (
     ("SimpleITK", "SimpleITK"),

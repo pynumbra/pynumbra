@@ -266,8 +266,11 @@ def test_ipcw_metrics_parity_hand_derived_tie_fixture() -> None:
     and the control weight is ``1/G(2)=6/5``. The textbook Brier score is
     ``0.64 + 0.3 + (0.09 + 0.49 + 0.36) * 6/5 = 2.068``, so ``2.068 / 6 = 517/1500``.
     The IPCW AUROC is ``49/66`` because the tied risk score ``0.9`` contributes
-    ``0.5``. Events at exactly ``horizon`` are cases, event rows use ``G(T_i-)``
-    while subjects with ``T_i > horizon`` use post-jump ``G(horizon)``, and the
+    ``0.5``. At the censoring-time horizon ``tau=3.0``, post-jump ``G(3)=5/9``
+    gives Brier ``247/600`` (``(0.64 + 0.3 + (0.49 + 0.36) * 9/5) / 6``) while the
+    censored row at ``t=3`` is neither a case nor a control, so AUROC is ``1.0``.
+    Events at exactly ``horizon`` are cases, event rows use ``G(T_i-)`` while
+    subjects with ``T_i > horizon`` use post-jump ``G(horizon)``, and the
     event/censoring tie at ``t=1`` follows events-before-censoring ordering.
     """
     times = np.array([1.0, 1.0, 2.0, 3.0, 4.0, 4.0], dtype=np.float64)
@@ -286,6 +289,17 @@ def test_ipcw_metrics_parity_hand_derived_tie_fixture() -> None:
     np.testing.assert_allclose(brier, 517.0 / 1500.0, atol=_ATOL, rtol=0.0)
     np.testing.assert_allclose(auroc, 49.0 / 66.0, atol=_ATOL, rtol=0.0)
 
+    brier_at_censoring = compute_ipcw_brier_at_horizon(
+        times, events, survival_probs, 3.0, cens_times, g_vals
+    )
+    auroc_at_censoring = compute_ipcw_auroc_at_horizon(
+        times, events, risks, 3.0, cens_times, g_vals
+    )
+    assert brier_at_censoring is not None
+    assert auroc_at_censoring is not None
+    np.testing.assert_allclose(brier_at_censoring, 247.0 / 600.0, atol=_ATOL, rtol=0.0)
+    np.testing.assert_allclose(auroc_at_censoring, 1.0, atol=_ATOL, rtol=0.0)
+
     grid_t, grid_g = _censoring_km_grid(times, events)
     _assert_parity(
         brier,
@@ -294,6 +308,14 @@ def test_ipcw_metrics_parity_hand_derived_tie_fixture() -> None:
     _assert_parity(
         auroc,
         _reference_ipcw_auroc(times, events, risks, horizon, grid_t, grid_g),
+    )
+    _assert_parity(
+        brier_at_censoring,
+        _reference_ipcw_brier(times, events, survival_probs, 3.0, grid_t, grid_g),
+    )
+    _assert_parity(
+        auroc_at_censoring,
+        _reference_ipcw_auroc(times, events, risks, 3.0, grid_t, grid_g),
     )
 
 
