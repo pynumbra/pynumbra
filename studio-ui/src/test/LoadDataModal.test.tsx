@@ -1,0 +1,211 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LoadDataModal } from "@/components/LoadDataModal";
+import type { InspectCsvResponse, WorkspaceStatusPayload } from "@/lib/types";
+
+const BASE_STATUS: WorkspaceStatusPayload = {
+  preset_key: "rt_demo",
+  session_mode: "imaging",
+  has_imaging: true,
+  available_presets: [
+    { key: "rt_demo", label: "RT Thoracic Phantom", description: "Synthetic CT" },
+    { key: "brain_rn_multimodal", label: "Brain SRS Multimodal", description: "Synthetic MR" },
+  ],
+  active_model_key: "pytorch_3d_cnn",
+  active_model_compatible: true,
+  available_models: [],
+  can_scan_dicom: true,
+  can_export_slicer: true,
+  can_load_tabular: true,
+  can_inspect_csv: true,
+  has_torch: true,
+  local_data_hints: [],
+  local_tabular_hints: [],
+};
+
+const INSPECT_RESPONSE: InspectCsvResponse = {
+  headers: ["patient_id", "os_months", "os_event", "site_id", "age"],
+  preview_rows: [
+    ["P01", "12.5", "1", "SITE_A", "64"],
+    ["P02", "24.0", "0", "SITE_B", "58"],
+  ],
+  row_count_capped: true,
+  suggested_mapping: {
+    patient_col: "patient_id",
+    time_col: "os_months",
+    event_col: "os_event",
+    label_col: null,
+    score_col: null,
+    subgroup_col: null,
+    site_col: "site_id",
+  },
+};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("LoadDataModal", () => {
+  it("inspects CSV headers, populates dropdowns, previews rows, validates horizon, and sends null for blank fields", async () => {
+    const user = userEvent.setup();
+    const onUpdated = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    let capturedLoadBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/workspace/inspect-csv") {
+        return new Response(JSON.stringify(INSPECT_RESPONSE), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/workspace/load-tabular") {
+        capturedLoadBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            title: "CSV Cohort",
+            is_synthetic_demo: false,
+            n_cases: 0,
+            has_tabular: true,
+            n_tabular_samples: 2,
+            cases: [],
+            model_spec: null,
+            has_cohort: false,
+            has_graph: false,
+            has_channels: false,
+            has_comparison: false,
+            has_analytics: false,
+            has_interventions: false,
+            has_discovery: false,
+            has_nlp: false,
+            n_manifests: 1,
+            n_case_manifests: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    });
+
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={onClose}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={onUpdated}
+        initialTab="csv"
+      />,
+    );
+
+    await user.type(screen.getByLabelText(/Local CSV \/ cBioPortal JSON Path/i), "/tmp/cohort.csv");
+    await user.click(screen.getByTestId("btn-inspect-csv"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Preview capped (first 5 rows)")).toBeInTheDocument();
+    });
+
+    // Suggested mappings pre-selected in dropdowns
+    expect(screen.getByLabelText("Patient ID")).toHaveValue("patient_id");
+    expect(screen.getByLabelText("Survival Time")).toHaveValue("os_months");
+    expect(screen.getByLabelText("Event Indicator")).toHaveValue("os_event");
+    expect(screen.getByLabelText("Site / Institution")).toHaveValue("site_id");
+    expect(screen.getByLabelText("Binary Label")).toHaveValue("");
+
+    // Preview table rows rendered
+    expect(screen.getByText("P01")).toBeInTheDocument();
+    expect(screen.getByText("SITE_B")).toBeInTheDocument();
+
+    // Invalid non-numeric survival horizon blocks submission
+    await user.type(screen.getByLabelText(/Survival Horizon/i), "abc");
+    await user.click(screen.getByTestId("btn-load-csv"));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Survival horizon must be a finite positive number/i,
+    );
+    expect(capturedLoadBody).toBeNull();
+
+    // Negative horizon also blocked
+    await user.clear(screen.getByLabelText(/Survival Horizon/i));
+    await user.type(screen.getByLabelText(/Survival Horizon/i), "-5");
+    await user.click(screen.getByTestId("btn-load-csv"));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Survival horizon must be a finite positive number/i,
+    );
+    expect(capturedLoadBody).toBeNull();
+
+    // Clear optional horizon -> sends null, blank mapping columns send null
+    await user.clear(screen.getByLabelText(/Survival Horizon/i));
+    await user.click(screen.getByTestId("btn-load-csv"));
+
+    await waitFor(() => {
+      expect(onUpdated).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedLoadBody).toMatchObject({
+      path: "/tmp/cohort.csv",
+      patient_col: "patient_id",
+      time_col: "os_months",
+      event_col: "os_event",
+      label_col: null,
+      score_col: null,
+      subgroup_col: null,
+      site_col: "site_id",
+      survival_horizon: null,
+    });
+  });
+
+  it("handles DICOM scan with null dimensions and saves session showing basename only", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/workspace/scan-dicom") {
+        return new Response(
+          JSON.stringify({
+            directory: "/secret/host/path/patient_ct_dir",
+            ct_series: [{ series_key: "S1", modality: "CT", num_instances: 42, rows: null, columns: null }],
+            rtstruct_series: [],
+            rtdose_series: [],
+            seg_series: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/workspace/save-session") {
+        return new Response(
+          JSON.stringify({ saved_path: "/secret/host/path/saved_bundle" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    });
+
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={() => undefined}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="dicom"
+      />,
+    );
+
+    await user.type(screen.getByLabelText("DICOM Folder Path"), "/secret/host/path/patient_ct_dir");
+    await user.click(screen.getByRole("button", { name: "Scan" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/patient_ct_dir/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/\/secret\/host\/path\//)).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /CT · S1 · — · 42 slices/ })).toBeInTheDocument();
+
+    // Switch to Session tab and save
+    await user.click(screen.getByRole("tab", { name: /Session Save\/Load/i }));
+    await user.type(screen.getByLabelText(/Session Directory/i), "/secret/host/path/saved_bundle");
+    await user.click(screen.getByRole("button", { name: /Save Session/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Session saved to folder "saved_bundle"\./)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/\/secret\/host\/path\/saved_bundle/)).not.toBeInTheDocument();
+  });
+});

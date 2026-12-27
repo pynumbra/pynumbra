@@ -3,12 +3,18 @@
 
 from __future__ import annotations
 
+import codecs
+import csv
 import hashlib
 import importlib
 import importlib.util
+import io
 import json
 import math
 import numbers
+import os
+import re
+import stat
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -82,7 +88,253 @@ __all__ = [
     "StudioWorkspace",
     "TabularLoadFn",
     "build_brain_multimodal_session",
+    "inspect_csv_header",
 ]
+
+_CSV_MAX_INSPECT_BYTES = 65_536
+_CSV_MAX_PREVIEW_ROWS = 5
+_CSV_COLUMN_PATTERNS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        "patient_col",
+        ("patient_id", "patient", "subject_id", "subject", "case_id", "sample_id", "pid", "mrn"),
+        ("patient", "subject", "sample_id", "case_id"),
+    ),
+    (
+        "time_col",
+        (
+            "time",
+            "os_months",
+            "os_time",
+            "os_days",
+            "pfs_months",
+            "pfs_time",
+            "survival_time",
+            "followup_time",
+            "follow_up_time",
+            "duration",
+            "months",
+            "days",
+            "years",
+        ),
+        ("time", "month", "duration", "survival", "followup", "follow_up"),
+    ),
+    (
+        "event_col",
+        (
+            "event",
+            "os_event",
+            "os_status",
+            "pfs_event",
+            "pfs_status",
+            "status",
+            "censored",
+            "censor",
+            "death",
+            "deceased",
+            "relapse",
+            "outcome_event",
+        ),
+        ("event", "status", "censor", "death", "vital", "dead"),
+    ),
+    (
+        "label_col",
+        (
+            "label",
+            "target",
+            "y",
+            "y_true",
+            "ground_truth",
+            "class",
+            "outcome",
+            "response",
+            "binary_label",
+        ),
+        ("label", "target", "ground_truth", "truth", "response"),
+    ),
+    (
+        "score_col",
+        (
+            "score",
+            "pred",
+            "prediction",
+            "prob",
+            "probability",
+            "risk",
+            "risk_score",
+            "y_pred",
+            "y_score",
+            "logit",
+        ),
+        ("score", "prob", "pred", "risk", "hazard", "logit"),
+    ),
+    (
+        "site_col",
+        (
+            "site",
+            "site_id",
+            "institution",
+            "center",
+            "centre",
+            "hospital",
+            "cohort_site",
+            "study_site",
+            "source_site",
+        ),
+        ("site", "center", "centre", "hospital", "institution", "clinic"),
+    ),
+    (
+        "subgroup_col",
+        (
+            "subgroup",
+            "group",
+            "stage",
+            "sex",
+            "gender",
+            "arm",
+            "stratum",
+            "strata",
+            "cohort",
+            "subtype",
+            "histology",
+            "grade",
+            "hpv_status",
+            "risk_group",
+        ),
+        ("subgroup", "group", "stratum", "strata", "stage", "subtype", "histology", "sex", "arm"),
+    ),
+)
+
+
+def _normalize_csv_col_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
+
+
+def _suggest_csv_mapping(headers: Sequence[str]) -> dict[str, str | None]:
+    normalized = [_normalize_csv_col_name(h) for h in headers]
+    used: set[int] = set()
+    mapping: dict[str, str | None] = {}
+    for field_name, exact_terms, token_terms in _CSV_COLUMN_PATTERNS:
+        matched_idx: int | None = None
+        for idx, norm in enumerate(normalized):
+            if idx in used or not norm:
+                continue
+            if norm in exact_terms:
+                matched_idx = idx
+                break
+        if matched_idx is None:
+            for idx, norm in enumerate(normalized):
+                if idx in used or not norm:
+                    continue
+                if field_name == "time_col" and ("timestamp" in norm or "timepoint" in norm):
+                    continue
+                tokens = set(norm.split("_"))
+                if any(term in tokens or (len(term) >= 4 and term in norm) for term in token_terms):
+                    matched_idx = idx
+                    break
+        if matched_idx is not None:
+            used.add(matched_idx)
+            mapping[field_name] = headers[matched_idx]
+        else:
+            mapping[field_name] = None
+    return mapping
+
+
+def inspect_csv_header(
+    path: str,
+    *,
+    max_preview_rows: int = _CSV_MAX_PREVIEW_ROWS,
+    max_bytes: int = _CSV_MAX_INSPECT_BYTES,
+) -> dict[str, Any]:
+    """Read-only CSV header and bounded row preview using stdlib ``csv``.
+
+    Parameters
+    ----------
+    path : str
+        Local filesystem path to a ``.csv`` file.
+    max_preview_rows : int, optional
+        Maximum number of data rows to include in ``preview_rows``. Defaults to ``5``.
+    max_bytes : int, optional
+        Maximum number of bytes read from the start of the file. Defaults to ``65536`` (64 KiB).
+
+    Returns
+    -------
+    dict[str, Any]
+        Path-free dictionary with ``headers``, ``preview_rows``, ``row_count_capped``, and
+        ``suggested_mapping``.
+    """
+    if type(path) is not str or not path.strip():
+        raise InputError("Field 'path' must be a non-empty string.")
+    if "\x00" in path:
+        raise InputError("Field 'path' contains an invalid null byte.")
+    if max_preview_rows < 1 or max_preview_rows > 50:
+        raise InputError("max_preview_rows must be between 1 and 50.")
+    if max_bytes < 1024 or max_bytes > 1024 * 1024:
+        raise InputError("max_bytes must be between 1024 and 1048576.")
+
+    try:
+        resolved = Path(path.strip()).expanduser().resolve(strict=False)
+        st = os.stat(resolved)
+    except OSError as exc:
+        raise InputError("CSV path does not exist or is not accessible.") from exc
+
+    if not stat.S_ISREG(st.st_mode):
+        raise InputError("CSV path must refer to a regular file.")
+    if resolved.suffix.lower() != ".csv":
+        raise InputError("Only '.csv' files can be inspected.")
+
+    try:
+        with resolved.open("rb") as fh:
+            raw = fh.read(max_bytes + 1)
+    except OSError as exc:
+        raise InputError("Failed to read CSV file.") from exc
+
+    truncated_by_bytes = len(raw) > max_bytes
+    if truncated_by_bytes:
+        raw = raw[:max_bytes]
+
+    if not raw:
+        raise InputError("CSV file is empty.")
+
+    decoder = codecs.getincrementaldecoder("utf-8-sig")()
+    try:
+        text = decoder.decode(raw, final=not truncated_by_bytes)
+    except UnicodeDecodeError as exc:
+        raise InputError("CSV file is not valid UTF-8 text.") from exc
+
+    if truncated_by_bytes and text and not text.endswith(("\n", "\r")):
+        last_nl = max(text.rfind("\n"), text.rfind("\r"))
+        if last_nl == -1:
+            raise InputError("CSV header line exceeds the byte inspection limit.")
+        text = text[: last_nl + 1]
+
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""))
+        headers = next(reader, None)
+        if headers is None or not headers or all(not h.strip() for h in headers):
+            raise InputError("CSV file has no valid header row.")
+        n_cols = len(headers)
+        preview_rows: list[list[str]] = []
+        has_more_rows = False
+        for row in reader:
+            if not row and not preview_rows:
+                continue
+            if len(preview_rows) >= max_preview_rows:
+                has_more_rows = True
+                break
+            padded = list(row[:n_cols])
+            if len(padded) < n_cols:
+                padded.extend([""] * (n_cols - len(padded)))
+            preview_rows.append(padded)
+    except csv.Error as exc:
+        raise InputError(f"Malformed CSV content: {exc}") from exc
+
+    return {
+        "headers": headers,
+        "preview_rows": preview_rows,
+        "row_count_capped": bool(truncated_by_bytes or has_more_rows),
+        "suggested_mapping": _suggest_csv_mapping(headers),
+    }
+
 
 DicomScanFn = Callable[[str, bool], dict[str, Any]]
 
@@ -1247,8 +1499,20 @@ class StudioWorkspace:
                     and p.suffix.lower() in {".json", ".csv"}
                     and not p.name.startswith(".")
                 )[:8]
+            has_imaging = bool(self._session.cases)
+            has_tabular = self._session.tabular_payload() is not None
+            if has_imaging and has_tabular:
+                session_mode = "imaging_tabular"
+            elif has_imaging:
+                session_mode = "imaging"
+            elif has_tabular:
+                session_mode = "tabular"
+            else:
+                session_mode = "empty"
             return {
                 "preset_key": self._preset_key,
+                "session_mode": session_mode,
+                "has_imaging": has_imaging,
                 "available_presets": [
                     {
                         "key": "rt_demo",
@@ -1263,7 +1527,8 @@ class StudioWorkspace:
                         "description": "Synthetic T1c/FLAIR/rCBV/Clinical fusion + dual heads",
                     },
                 ],
-                "active_model_key": self._active_model_key,
+                "active_model_key": self._active_model_key if has_imaging else None,
+                "active_model_compatible": has_imaging,
                 "available_models": [
                     {
                         "key": k,
@@ -1274,6 +1539,7 @@ class StudioWorkspace:
                         "weights_status": meta[1],
                         "checkpoint_sha256": adp.spec.checkpoint_sha256,
                         "is_multimodal": _is_brain_fusion_adapter(adp),
+                        "compatible_with_session": has_imaging,
                         "output_names": list(adp.spec.output_names),
                     }
                     for k, adp in sorted(self._adapters.items())
@@ -1283,6 +1549,7 @@ class StudioWorkspace:
                 and self._dicom_loader is not None,
                 "can_export_slicer": self._slicer_exporter is not None,
                 "can_load_tabular": self._tabular_loader is not None,
+                "can_inspect_csv": True,
                 "has_torch": self._has_torch,
                 "local_data_hints": data_hints,
                 "local_tabular_hints": tabular_hints,

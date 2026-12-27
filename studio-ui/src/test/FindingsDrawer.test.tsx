@@ -1,0 +1,65 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { FindingsDrawer } from "@/components/FindingsDrawer";
+import { TopBar } from "@/components/TopBar";
+import type { FindingItem } from "@/lib/types";
+
+describe("FindingsDrawer and TopBar pill", () => {
+  it("renders severity badges accurately and supports closing via Escape", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const findings: FindingItem[] = [
+      { code: "crit_check", severity: "critical", message: "Critical leakage found.", source: "Audit" },
+      { code: "err_check", severity: "error", message: "Missing label column.", source: "Loader" },
+      { code: "warn_check", severity: "warning", message: "Low event count.", source: "Analytics" },
+      { code: "info_check", severity: "info", message: "Subsampled for preview.", source: "Workspace" },
+    ];
+
+    render(<FindingsDrawer open={true} onClose={onClose} findings={findings} />);
+
+    const dialog = screen.getByRole("dialog", { name: "Session Findings" });
+    expect(within(dialog).getByText("Critical: 1")).toBeInTheDocument();
+    expect(within(dialog).getByText("Error: 1")).toBeInTheDocument();
+    expect(within(dialog).getByText("Warning: 1")).toBeInTheDocument();
+    expect(within(dialog).getByText("Info: 1")).toBeInTheDocument();
+
+    expect(within(dialog).getByText("CRITICAL")).toBeInTheDocument();
+    expect(within(dialog).getByText("ERROR")).toBeInTheDocument();
+    expect(within(dialog).getByText("WARNING")).toBeInTheDocument();
+    expect(within(dialog).getByText("INFO")).toBeInTheDocument();
+
+    expect(within(dialog).getByText("Critical leakage found.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Low event count.")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows empty state cleanly when no findings exist", () => {
+    render(<FindingsDrawer open={true} onClose={() => undefined} findings={[]} />);
+    expect(screen.getByText("No findings reported")).toBeInTheDocument();
+  });
+
+  it("triggers drawer from single Findings Pill in TopBar", async () => {
+    const user = userEvent.setup();
+    const onOpenFindings = vi.fn();
+    render(
+      <TopBar
+        activeSection="overview"
+        hasImaging={false}
+        status={null}
+        findings={[{ code: "w1", severity: "warning", message: "Warn" }]}
+        theme="dark"
+        onToggleTheme={() => undefined}
+        onOpenFindings={onOpenFindings}
+        onOpenLoadData={() => undefined}
+      />,
+    );
+
+    const pill = screen.getByTestId("findings-pill");
+    expect(pill).toHaveTextContent("1 finding");
+    await user.click(pill);
+    expect(onOpenFindings).toHaveBeenCalledTimes(1);
+  });
+});

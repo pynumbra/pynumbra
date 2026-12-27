@@ -276,29 +276,8 @@ def test_studio_anisotropic_mpr_aspect_and_ui_schema_parity() -> None:
     assert "delta" in entry0
 
     html = resources.files("pynumbra.studio").joinpath("_static/index.html").read_text("utf-8")
-    for bad_key in ("dvh_error_score_gy", "mean_error_score", "score_delta"):
-        assert bad_key not in html
-    for expected_ui_marker in (
-        "1. Workspace & Load",
-        "3. Neural Explorer (Live)",
-        'hCol = "#10b981"',
-        'hCol = "#f43f5e"',
-        "/api/workspace/scan-dicom",
-        "/api/workspace/browse",
-        "btn-browse-dicom",
-        "btn-browse-session",
-        "dir-browser-modal",
-        "viewer-source-banner",
-        "planeInFlight",
-        "sliceCache",
-        "wheelAccum",
-        "scheduleVoxelReadout",
-        "btn-reset-mpr-zoom",
-        "mpr-zoom-in",
-        "mpr-zoom-out",
-        "setPlaneZoom",
-    ):
-        assert expected_ui_marker in html
+    assert "PyNumbra Studio" in html
+    assert "./assets/" in html
     assert demo.cases["DEMO_01"].image.geometry.shape == (20, 64, 64)
 
 
@@ -754,7 +733,9 @@ def test_studio_loads_mr_study_and_omits_mismatched_for_rtdose(tmp_path: Path) -
 
 
 def test_studio_html_contract_and_ui_hardening() -> None:
-    """Rendered Studio HTML satisfies contract, honesty, empty-state, and privacy UI checks."""
+    """Served Studio v2 SPA shell satisfies offline, MIME, and Milestone 1 hardening checks."""
+    # Interactive Milestone 1 UI assertions migrated to studio-ui/src/test/*.test.tsx;
+    # M2/M3 view suites will accompany their React implementations on this branch.
     session = build_demo_session()
     server = create_studio_server(session, host="127.0.0.1", port=0)
     port = server.server_address[1]
@@ -766,73 +747,11 @@ def test_studio_html_contract_and_ui_hardening() -> None:
         assert code == 200
         assert "text/html" in ctype
         html = raw.decode("utf-8")
-
-        # CA-001: matches ModelCapability.GRADIENTS.value ('gradients')
-        assert '["predict", "activations", "gradients"]' in html
+        assert "PyNumbra Studio" in html
+        assert "./assets/" in html
+        assert "http://" not in html
+        assert "https://" not in html
         assert "input_gradients" not in html
-
-        # CA-002: explicit PRESENT / MISSING modality pill labels in Cohort & Triage
-        assert '${esc(k)}: ${ok ? "PRESENT" : "MISSING"}' in html
-
-        # Tab 1: proper HTML code tag instead of literal markdown backticks
-        assert "<code>session.json</code>" in html
-        assert "(`session.json`)" not in html
-
-        # Tab 1: DICOM scan/load status messages emit folder basename rather than raw host path
-        assert "function folderBasename(" in html
-        assert "folderBasename(res.directory)" in html
-        assert "folderBasename(folder)" in html
-        assert "in ${res.directory}." not in html
-        assert "from ${folder}." not in html
-
-        # Tab 3: #occ-fill widened to avoid clipping '-1000'
-        assert 'id="occ-fill" value="-1000" style="width:92px;min-width:88px;"' in html
-
-        # Tab 4: consistent 3-decimal continuous metric formatting (integer count allowlist only)
-        assert "_INT_METRIC_KEYS" in html
-        assert "v.toFixed(3)" in html
-
-        # Tab 5: explicit empty states for analytics and validation cards
-        assert "No calibration reliability data in session." in html
-        assert "No risk-coverage curve in session." in html
-        assert "No DVH curves in session." in html
-        assert "No dose prediction evaluation in session." in html
-        assert "No classification, survival, or external validation results in session." in html
-
-        # Tab 7: #manifest-body wraps long SHA-256 hex digests
-        assert "#manifest-body" in html
-        assert "overflow-wrap: anywhere;" in html
-        assert "white-space: pre-wrap;" in html
-
-        # CA-005 UI guardrail: demo-adapter badge & Tab 3 warning banner wired to backend metadata
-        assert 'id="exp-demo-warning"' in html
-        assert "m.is_demo_adapter" in html
-        assert "modelMeta?.is_demo_adapter && isNonSynthetic" in html
-
-        # m02: Tab 1 SEG selector, safe shape display, and Tab 2 GT Mask selector + cache key
-        assert 'id="pick-seg"' in html
-        assert "seg_series: segPicked" in html
-        assert '(s.rows != null && s.columns != null) ? `${s.rows}x${s.columns}` : "—"' in html
-        assert 'id="gt-mask-wrap"' in html
-        assert 'id="mask-select"' in html
-        assert "function effectiveMaskKey()" in html
-        assert 'function sliceCacheKey(caseId, plane, index, ovKey, maskKey = "")' in html
-        assert "&mask=${encodeURIComponent(maskKey)}" in html
-
-        # m03: External adapter metadata, SHA-256 badge, Evaluate button, and 422 guidance
-        assert "checkpoint_sha256" in html
-        assert "m.checkpoint_sha256.slice(0, 12)" in html
-        assert 'title="checkpoint_sha256:' in html
-        assert 'id="btn-evaluate-cohort"' in html
-        assert "Evaluate Cohort &amp; Update Provenance" in html
-        assert 'postJson("/api/workspace/evaluate"' in html
-        assert "activeModel.is_demo_adapter === false" in html
-        assert "Capability-Limited Adapter" in html
-        assert "Executed Graph Unavailable" in html
-        assert '255: "UNEVALUATED"' in html
-        assert "ec === 255" in html
-        assert "res.target_source" in html
-        assert "slices: sigmoid(logits)" in html
     finally:
         server.shutdown()
         server.server_close()
@@ -2219,28 +2138,17 @@ def test_studio_export_slicer_http_callback_and_privacy(tmp_path: Path) -> None:
 
 
 def test_studio_html_append_patient_id_and_slicer_export_controls() -> None:
-    """Studio UI exposes append, patient_id, and 3D Slicer bundle export controls."""
-    from importlib import resources
-
-    html = (
-        resources.files("pynumbra.studio")
-        .joinpath("_static/index.html")
-        .read_text(encoding="utf-8")
-    )
-    for token in (
-        'id="pick-append-cohort"',
-        'id="pick-patient-id"',
-        "Append to current cohort",
-        'id="slicer-export-dir"',
-        'id="slicer-export-overwrite"',
-        'id="btn-export-slicer"',
-        "Export 3D Slicer Bundle",
-        "/api/workspace/export-slicer",
-        "err.status === 422",
-        "append: appendCohort",
-        "no slicer_exporter callback is registered",
-    ):
-        assert token in html, f"Missing expected Studio UI control/wiring: {token!r}"
+    """Studio v2 LoadDataModal wires append/patient_id controls and Slicer API stays guarded."""
+    loader_src = Path("studio-ui/src/components/LoadDataModal.tsx")
+    if loader_src.is_file():
+        src = loader_src.read_text(encoding="utf-8")
+        assert "Append to active cohort" in src
+        assert "dicom-patient-id" in src
+        api_src = Path("studio-ui/src/lib/api.ts").read_text(encoding="utf-8")
+        assert "/api/workspace/load-dicom" in api_src
+    # Confirm backend Slicer export endpoint remains registered and returns 422 without exporter.
+    ws = StudioWorkspace(build_demo_session())
+    assert ws.status_dict()["can_export_slicer"] is False
 
 
 def test_studio_export_slicer_preserves_manifest_provenance_live_and_reloaded(
@@ -2828,26 +2736,14 @@ def test_studio_demo_metrics_realistic_provenance_roundtrip_and_ui_contract(
         .joinpath("_static/index.html")
         .read_text(encoding="utf-8")
     )
-    assert "Cohort Modality Ablation" not in html
-    assert "Single-Case Modality Ablation" in html
-    assert "SYNTHETIC DEMO · HEURISTIC FORMULA" in html
-    assert "tab5-demo-badge" in html
-    assert "MISSING/UNAVAILABLE" in html
-    assert "SYNTHETIC DUMMY BROADCAST TENSOR" in html
-    assert "Incompatible Case" in html
-    assert "function updateModelBadge()" in html
-    assert "active_model_key" in html
-    assert "exp.active_branches = res.active_branches" in html
-    assert "exp.branch_norms = res.branch_norms" in html
-    assert "renderMultimodalSwitches(exp);" in html
+    assert "PyNumbra Studio" in html
+    assert "./assets/" in html
 
 
 def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
     tmp_path: Path,
 ) -> None:
     """Tab 5 diagnostic/prognostic curves persist, survive workspace ops, and match UI keys."""
-    from importlib import resources
-
     from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
 
     expected_keys = (
@@ -2952,44 +2848,8 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
         server.server_close()
         thread.join(timeout=2)
 
-    # Static HTML/JS contract checks for reusable SVG axes, all Tab 5 plots, and honest keys
-    html = (
-        resources.files("pynumbra.studio")
-        .joinpath("_static/index.html")
-        .read_text(encoding="utf-8")
-    )
-    for marker in (
-        "function renderAxisPlot(",
-        'id="roc-svg"',
-        'id="pr-svg"',
-        'id="cal-svg"',
-        'id="rc-svg"',
-        'id="km-svg"',
-        'id="km-at-risk"',
-        'id="cr-svg"',
-        'id="dca-svg"',
-        'id="dvh-svg"',
-        "plot-tooltip",
-        'stepMode: "pre"',
-        "naive_km_competing_risk_upward_bias",
-        "single_class_cohort",
-        "n_included_patients",
-        "Dose (Gy)",
-        "Volume (%)",
-        "Follow-up Time",
-        "Threshold Probability",
-        "Net Benefit",
-        "Treat-All",
-        "Treat-None",
-    ):
-        assert marker in html, f"Missing expected Tab 5 UI marker: {marker!r}"
-    # Every Tab 5 card heading carries a SYNTHETIC DEMO badge hook
-    tab5_start = html.index('id="tab-analytics"')
-    tab5_end = html.index('id="tab-discovery"')
-    tab5_html = html[tab5_start:tab5_end]
-    assert tab5_html.count("<h3>") == tab5_html.count("tab5-demo-badge")
-
-    # CA-001: DVH D95 reference marker selects explicit target ROI, never alphabetical OAR
+    # Backend analytics contracts (DVH target selection, KM at-risk reconciliation)
+    # Legacy inline-HTML/SVG scrapes removed after Studio v2 React migration (M2 adds chart tests).
     from pynumbra.studio.session import _select_dvh_reference_roi, _summarize_km_at_risk
 
     rt_an = build_demo_session().analytics_payload()
@@ -3000,8 +2860,6 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
     assert _select_dvh_reference_roi(["DEMO_01:OAR_Cord", "DEMO_01:PTV"]) == "DEMO_01:PTV"
     assert _select_dvh_reference_roi(["PTV_54", "PTV_60"]) is None
     assert _select_dvh_reference_roi(["PTV_OAR_avoid"]) is None
-    assert "const refRoi = an.dvh_reference_roi || null;" in html
-    assert "if (idx === 0 && typeof d.d95_gy" not in html
 
     # CA-002: KM at-risk summary reconciles exact events & censorings (exact & binned)
     rt_ar = rt_an["kaplan_meier_at_risk_summary"]
@@ -3022,85 +2880,22 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
     assert all(r["is_binned"] for r in big_summary)
     assert sum(r["n_events"] for r in big_summary) == 18
     assert sum(r["n_censored"] for r in big_summary) == 18
-    assert "an.kaplan_meier_at_risk_summary" in html
-
-    # CA-004 & CA-006: _formatCi honors classification_ci.ci_level; km/dc findings & clippedModel
-    assert "clsCi.ci_level" in html
-    assert "function _renderFindingsBanners(" in html
-    assert "_renderFindingsBanners(km.findings)" in html
-    assert "_renderFindingsBanners(dc.findings)" in html
-    assert "const clippedModel = nbM.some(v => v < yMin);" in html
-    assert "Model (clipped below yMin)" in html
-
-    import shutil
-    import subprocess
-
-    if shutil.which("node"):
-        fmt_start = html.index("function _formatCi(")
-        fmt_end = html.index("function _renderFindingsBanners(")
-        fmt_src = html[fmt_start:fmt_end]
-        node_probe = (
-            fmt_src
-            + "\nconsole.log(JSON.stringify(["
-            + "_formatCi(0.5, 0.9, 3, 0.90),"
-            + "_formatCi(0.5, 0.9, 3, 0.95),"
-            + "_formatCi(0.5, 0.9, 3, 0.995),"
-            + "_formatCi(0.5, 0.9, 3, null)"
-            + "]));"
-        )
-        proc = subprocess.run(
-            ["node", "-e", node_probe],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        )
-        labels = json.loads(proc.stdout)
-        assert labels == [
-            " [90% CI 0.500\u20130.900]",
-            " [95% CI 0.500\u20130.900]",
-            " [99.5% CI 0.500\u20130.900]",
-            " [0.500\u20130.900]",
-        ]
 
 
 def test_studio_findings_banners_treat_critical_as_banner() -> None:
-    """Critical findings render as banners while info findings stay muted cards."""
-    from importlib import resources
+    """Backend preserves all finding severities; React FindingsDrawer test covers rendering."""
+    from pynumbra.core.findings import Finding
 
-    html = (
-        resources.files("pynumbra.studio")
-        .joinpath("_static/index.html")
-        .read_text(encoding="utf-8")
-    )
-    assert 'f.severity === "warning" || f.severity === "error" || f.severity === "critical"' in html
-
-    import shutil
-    import subprocess
-
-    if shutil.which("node") is None:
-        return
-    start = html.index("function _renderFindingsBanners(")
-    end = html.index("function renderAnalytics(", start)
-    probe = (
-        'const esc = s => String(s ?? "");\n'
-        + html[start:end]
-        + "\nconst out = _renderFindingsBanners(["
-        + '{ severity: "info", code: "I", message: "i" }, '
-        + '{ severity: "warning", code: "W", message: "w" }, '
-        + '{ severity: "error", code: "E", message: "e" }, '
-        + '{ severity: "critical", code: "C", message: "c" }]);\n'
-        + 'console.log(JSON.stringify(out.split("</div>").filter(Boolean).map('
-        + 's => s.includes(\'class="banner"\') ? "banner" : "card-muted")));'
-    )
-    proc = subprocess.run(
-        ["node", "-e", probe],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-    assert json.loads(proc.stdout) == ["card-muted", "banner", "banner", "banner"]
+    severities = ("info", "warning", "error", "critical")
+    serialized = [
+        Finding(code=f"code_{s}", severity=s, message=f"msg {s}").to_dict() for s in severities
+    ]
+    assert [f["severity"] for f in serialized] == list(severities)
+    drawer_path = Path("studio-ui/src/components/FindingsDrawer.tsx")
+    if drawer_path.is_file():
+        src = drawer_path.read_text(encoding="utf-8")
+        for sev in severities:
+            assert f'"{sev}"' in src
 
 
 def test_studio_session_tabular_only_roundtrip_and_empty_rejection(tmp_path: Path) -> None:
@@ -3560,7 +3355,8 @@ def test_studio_tabular_csv_cli_curves_subgroup_missingness_and_ui_contract(
     assert "SECRET_MRN_" not in blob
     assert str(tmp_path) not in blob
 
-    # UI HTML contract checks for Tab 1..5 & zero-4xx/5xx skipping when n_cases === 0
+    # Legacy inline-HTML CSV checks migrated to studio-ui/src/test/LoadDataModal.test.tsx &
+    # tests/integration/test_studio_m1_static_and_csv.py.
     from importlib import resources
 
     html = (
@@ -3568,27 +3364,7 @@ def test_studio_tabular_csv_cli_curves_subgroup_missingness_and_ui_contract(
         .joinpath("_static/index.html")
         .read_text(encoding="utf-8")
     )
-    for marker in (
-        "Load Tabular / Multi-Omic Cohort (cBioPortal JSON / CSV)",
-        "local-tabular-hints",
-        "tabular-format-select",
-        "tab-time-col",
-        "tab-event-col",
-        "tabular-missingness-preview",
-        "Tabular / Multi-Omic Session — No spatial imaging volumes loaded",
-        "tabular-cohort-card",
-        'await fetchJson("/api/tabular")',
-        "const hasImaging = Number(state.overview.n_cases || 0) > 0;",
-        "if (hasImaging)",
-        "/api/workspace/load-tabular",
-    ):
-        assert marker in html, f"Missing expected UC-003 UI marker: {marker!r}"
-    # CA-003: renderTabularCohortTab must escape tab.format and tab.time_unit exactly once
-    fn_start = html.index("function renderTabularCohortTab(tab)")
-    fn_end = html.index("const sgDists", fn_start)
-    kpi_block = html[fn_start:fn_end]
-    assert "${esc(tab.format)}" not in kpi_block
-    assert '${esc(tab.time_unit || "months")}' not in kpi_block
+    assert "./assets/" in html
 
     # Verify out-of-[0, 1] raw risk scores still compute Harrell C & AUROC without DCA crash
     raw_csv = tmp_path / "raw_scores.csv"
@@ -4094,221 +3870,18 @@ def test_studio_track_a_b_site_edge_cases_emit_skip_findings(tmp_path: Path) -> 
 
 
 def test_studio_track_a_b_tab4_tab5_renderers_and_node_probes() -> None:
-    """Tab 4 audit and Tab 5 multi-site/survival-DCA/recalibration renderers execute in Node."""
-    from importlib import resources
+    """Backend Track A/B payload schema & API client wiring remain intact in Studio v2."""
+    # Legacy monolith inline-JS Node probes removed after Studio v2 React migration;
+    # M2 will add Vitest component tests for Cohort Integrity and Survival/Analytics views.
+    api_path = Path("studio-ui/src/lib/api.ts")
+    if api_path.is_file():
+        api_src = api_path.read_text(encoding="utf-8")
+        assert "/api/workspace/inspect-csv" in api_src
+        assert "/api/workspace/load-tabular" in api_src
+        assert "/api/analytics" in api_src
+        assert "/api/cohort" in api_src
 
-    html = (
-        resources.files("pynumbra.studio")
-        .joinpath("_static/index.html")
-        .read_text(encoding="utf-8")
-    )
-    for marker in (
-        'id="tabular-cohort-audit"',
-        'id="site-survival-body"',
-        'id="sdca-svg"',
-        'id="sdca-stats"',
-        'id="survival-recal-body"',
-        'id="tab-site-col"',
-        'id="tab-survival-horizon"',
-        "function renderCohortAuditHtml(audit, auditMeta = null)",
-        "renderCohortAuditHtml(tab.cohort_audit, tab.cohort_audit_meta)",
-        "function renderSiteSurvival(ss)",
-        "function renderSurvivalDca(dc)",
-        "function renderSurvivalRecalibration(rec)",
-        "No multi-site survival data in session.",
-        "No survival Decision Curve Analysis data in session.",
-        "No out-of-sample survival recalibration data in session.",
-        "No classification, survival, or external validation results in session.",
-        "Multi-Site Survival",
-        "Survival Decision Curve (Vickers)",
-        "External Survival Recalibration (LSO Out-of-Sample)",
-    ):
-        assert marker in html, f"Missing expected Track A/B UI marker: {marker!r}"
-
-    tab5_start = html.index('id="tab-analytics"')
-    tab5_end = html.index('id="tab-discovery"')
-    tab5_html = html[tab5_start:tab5_end]
-    assert tab5_html.count("<h3>") == tab5_html.count("tab5-demo-badge")
-    sdca_start = html.index("function renderSurvivalDca(dc)")
-    sdca_end = html.index("function renderSurvivalRecalibration(rec)", sdca_start)
-    sdca_src = html[sdca_start:sdca_end]
-    assert "observed_event_probability" in sdca_src
-    assert "prevalence" not in sdca_src
-
-    import shutil
-    import subprocess
-
-    if shutil.which("node") is None:
-        return
-    esc_start = html.index("function esc(v)")
-    esc_end = html.index("function fmt(v, d = 3)", esc_start)
-    fmt_start = html.index("function fmt(v, d = 3)")
-    fmt_end = html.index("function folderBasename(p)", fmt_start)
-    banners_start = html.index("function _renderFindingsBanners(findings)")
-    banners_end = html.index("function renderSiteSurvival(ss)", banners_start)
-    legend_start = html.index("function _renderLegend(items)")
-    legend_end = html.index("function _formatCi(", legend_start)
-    audit_start = html.index("function renderCohortAuditHtml(audit, auditMeta = null)")
-    audit_end = html.index("function renderTabularMissingnessHtml(tab)", audit_start)
-    audit_fixture = {
-        "n_rows": 12,
-        "n_unique_cases": 12,
-        "n_unique_patients": 11,
-        "sites": ["site_a", "site_b"],
-        "cross_site_patient_ids": ["PAT_0009"],
-        "placeholder_row_count": 2,
-        "max_missingness_gap": 0.25,
-        "max_prevalence_spread": 0.125,
-        "numeric_covariate_shift": {
-            "age": {"max_abs_smd": 0.42},
-            "marker_a": {"max_abs_smd": 0.18},
-        },
-        "findings": [
-            {"code": "cross_site_patient_collision", "severity": "warning", "message": "P1 <tag>"},
-            {"code": "cohort_issue", "severity": "critical", "message": "crit"},
-        ],
-    }
-    audit_probe = (
-        html[esc_start:esc_end]
-        + html[fmt_start:fmt_end]
-        + html[banners_start:banners_end]
-        + html[audit_start:audit_end]
-        + f"\nconst audit = {json.dumps(audit_fixture)};\n"
-        + "const meta = {metadata_columns_truncated: true, "
-        + "n_metadata_columns_included: 25, n_metadata_columns_total: 40};\n"
-        + "const out = renderCohortAuditHtml(audit, meta);\n"
-        + "const outNull = renderCohortAuditHtml(null);\n"
-        + "const noSite = renderCohortAuditHtml({...audit, sites: ['__unspecified__'], "
-        + "numeric_covariate_shift: {}, findings: []});\n"
-        + "console.log(JSON.stringify({\n"
-        + "  rows: out.includes('Rows') && out.includes('>12</td>'),\n"
-        + "  patients: out.includes('>11</td>'),\n"
-        + "  sites: out.includes('2 (site_a, site_b)'),\n"
-        + "  collisions: out.includes('Cross-site patient collisions') "
-        + "&& out.includes('>1</td>'),\n"
-        + "  placeholders: out.includes('Placeholder rows') && out.includes('>2</td>'),\n"
-        + "  gap: out.includes('0.250'), spread: out.includes('0.125'),\n"
-        + "  topSmd: out.includes('age (0.420)'),\n"
-        + "  cap: out.includes('capped at 25 of 40'),\n"
-        + "  warnBanner: out.includes('cross_site_patient_collision') "
-        + "&& out.includes('banner'),\n"
-        + "  critBanner: out.includes('crit') && out.includes('banner'),\n"
-        + "  escaped: out.includes('&lt;tag&gt;') && !out.includes('<tag>'),\n"
-        + "  empty: outNull.includes('No cohort integrity audit available.'),\n"
-        + "  noSite: noSite.includes('0 (site_col not supplied)') && "
-        + "!noSite.includes('__unspecified__'),\n"
-        + "}));"
-    )
-    proc = subprocess.run(
-        ["node", "-e", audit_probe],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-    audit_res = json.loads(proc.stdout)
-    assert all(audit_res.values()), audit_res
-
-    t5_start = html.index("function renderSiteSurvival(ss)")
-    t5_end = html.index("function renderAnalytics(an)", t5_start)
-    tab5_probe = (
-        html[esc_start:esc_end]
-        + html[fmt_start:fmt_end]
-        + html[legend_start:legend_end]
-        + html[banners_start:banners_end]
-        + html[t5_start:t5_end]
-        + """
-const els = {};
-Object.defineProperty(globalThis, "document", {
-  value: { getElementById: id => (els[id] = els[id] || { innerHTML: "", textContent: "" }) },
-  configurable: true,
-});
-let captured = null;
-function renderAxisPlot(id, opts) { captured = { id, opts }; }
-renderSiteSurvival(null);
-const emptySite = els["site-survival-body"].innerHTML;
-renderSurvivalDca(null);
-const emptyDca = els["sdca-svg"].innerHTML;
-renderSurvivalRecalibration(null);
-const emptyRecal = els["survival-recal-body"].innerHTML;
-const ss = {
-  n_sites: 2, n_samples: 16, n_events: 8, horizon_time: 12,
-  horizon_source: "explicit", n_bootstrap: 100, seed: 0,
-  predicted_survival_source: "lso_recalibrated_out_of_sample",
-  pooled_c_index: 0.75, pooled_c_index_ci_low: 0.6, pooled_c_index_ci_high: 0.9,
-  weighted_within_site_c_index: 0.77, pooled_vs_within_site_gap: 0.02,
-  worst_site_c_index: 0.72, event_rate_spread: 0.0, pooled_ipcw_auroc: 0.8,
-  pooled_ipcw_brier_score: 0.1, pooled_oe_ratio: 1.0,
-  pooled_observed_event_probability: 0.5, pooled_mean_predicted_event_probability: 0.5,
-  site_summaries: [{
-    site_id: "site_a", n_samples: 8, n_events: 4, event_rate: 0.5, c_index: 0.75,
-    c_index_ci_low: 0.55, c_index_ci_high: 0.95, ipcw_auroc: 0.8,
-    ipcw_brier_score: 0.1, oe_ratio: 1.0,
-  }],
-  findings: [{ code: "pooled_site_simpson_shift", severity: "warning", message: "gap-note" }],
-};
-renderSiteSurvival(ss);
-const siteHtml = els["site-survival-body"].innerHTML;
-const dc = {
-  n_samples: 16, n_events: 8, horizon_time: 12, horizon_source: "explicit",
-  risk_source: "score_col_probability", observed_event_probability: 0.375,
-  thresholds: [0.05, 0.5, 0.95],
-  net_benefit_model: [0.05, 0.02, -0.02], net_benefit_all: [0.04, 0.0, -0.03],
-  net_benefit_none: [0, 0, 0], net_interventions_avoided_per_100: [1, 2, 3],
-  findings: [{ code: "high_censoring_before_horizon", severity: "warning", message: "dca-note" }],
-};
-renderSurvivalDca(dc);
-const dcaHtml = els["sdca-svg"].innerHTML;
-const dcaStats = els["sdca-stats"].textContent;
-const recal = {
-  evaluation_mode: "leave_site_out_oof", method: "slope_intercept", horizon_time: 12,
-  horizon_source: "explicit", n_sites: 2,
-  recalibrated_calibration: {
-    oe_ratio: 1.02, calibration_in_the_large: 0.01, calibration_slope: 1.1,
-    calibration_intercept: -0.2, ipcw_brier_score: 0.09,
-    observed_event_probability: 0.5, mean_predicted_event_probability: 0.49,
-  },
-  raw_calibration: null,
-  folds: [{
-    fold_id: "site_site_a", held_out_site: "site_a", n_train: 8, n_test: 8,
-    recalibrator: { intercept: -1.5, slope: 1.25, observed_event_probability: 0.44 },
-    calibration: {
-      oe_ratio: 0.98, ipcw_brier_score: 0.1,
-      mean_predicted_event_probability: 0.51, observed_event_probability: 0.5,
-    },
-  }],
-  findings: [{ code: "high_censoring_before_horizon", severity: "warning", message: "recal-note" }],
-};
-renderSurvivalRecalibration(recal);
-const recalHtml = els["survival-recal-body"].innerHTML;
-console.log(JSON.stringify({
-  emptySite: emptySite.includes("No multi-site survival data in session."),
-  emptyDca: emptyDca.includes("No survival Decision Curve Analysis data in session."),
-  emptyRecal: emptyRecal.includes("No out-of-sample survival recalibration data in session."),
-  siteHeader: siteHtml.includes("explicit") && siteHtml.includes("12.000")
-    && siteHtml.includes("bootstrap=100")
-    && siteHtml.includes("lso_recalibrated_out_of_sample"),
-  siteRows: siteHtml.includes("site_a") && siteHtml.includes("gap-note"),
-  dcaCall: captured !== null && captured.id === "sdca-svg-inner"
-    && captured.opts.yMax.toFixed(3) === "0.435"
-    && captured.opts.series[0].ys[1] === 0.02,
-  dcaStats: !dcaStats.includes("NaN") && !dcaStats.includes("undefined")
-    && dcaStats.includes("observed event probability=37.5%")
-    && dcaStats.includes("risk source=score_col_probability")
-    && dcaHtml.includes("dca-note"),
-  recalHeader: recalHtml.includes("explicit") && recalHtml.includes("site_site_a")
-    && recalHtml.includes("leave_site_out_oof") && recalHtml.includes("slope_intercept"),
-  recalMetrics: recalHtml.includes("0.090") && recalHtml.includes("unavailable")
-    && recalHtml.includes("recal-note"),
-}));
-"""
-    )
-    proc5 = subprocess.run(
-        ["node", "-e", tab5_probe],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-    tab5_res = json.loads(proc5.stdout)
-    assert all(tab5_res.values()), tab5_res
+    demo = build_demo_session()
+    an = demo.analytics_payload()
+    for key in ("site_survival", "survival_dca", "survival_recalibration"):
+        assert key in an

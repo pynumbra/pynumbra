@@ -1,0 +1,75 @@
+import type { FindingItem, FindingSeverity, OverviewPayload, SessionMode } from "./types";
+
+export function formatCount(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return Math.round(value).toLocaleString("en-US");
+}
+
+export function formatDecimal(value: number | null | undefined, digits = 3): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return value.toFixed(digits);
+}
+
+export function formatPercent(value: number | null | undefined, digits = 1): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return `${(value * 100).toFixed(digits)}%`;
+}
+
+export function formatShape(shape: number[] | undefined): string {
+  if (!shape || shape.length === 0) return "—";
+  return shape.join("×");
+}
+
+export function formatSpacing(spacing: number[] | undefined): string {
+  if (!spacing || spacing.length === 0) return "—";
+  return `${spacing.map((v) => v.toFixed(2)).join(" × ")} mm`;
+}
+
+export function formatDims(rows: number | null | undefined, cols: number | null | undefined): string {
+  if (rows == null || cols == null) return "—";
+  return `${rows}×${cols}`;
+}
+
+export function folderBasename(rawPath: string | null | undefined): string {
+  if (!rawPath) return "";
+  const trimmed = rawPath.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] ?? trimmed;
+}
+
+export function resolveSessionMode(overview: OverviewPayload): SessionMode {
+  if (overview.session_mode) return overview.session_mode;
+  const hasImaging = overview.has_imaging ?? overview.n_cases > 0;
+  if (hasImaging && overview.has_tabular) return "imaging_tabular";
+  if (hasImaging) return "imaging";
+  if (overview.has_tabular) return "tabular";
+  return "empty";
+}
+
+export function sessionModeLabel(mode: SessionMode): string {
+  switch (mode) {
+    case "imaging_tabular":
+      return "Imaging + Tabular";
+    case "imaging":
+      return "Imaging Cohort";
+    case "tabular":
+      return "Tabular Cohort";
+    case "empty":
+      return "Empty Session";
+  }
+}
+
+export function countFindingsBySeverity(
+  findings: FindingItem[],
+): Record<FindingSeverity, number> {
+  const counts: Record<FindingSeverity, number> = {
+    critical: 0,
+    error: 0,
+    warning: 0,
+    info: 0,
+  };
+  for (const f of findings) {
+    counts[f.severity] += 1;
+  }
+  return counts;
+}

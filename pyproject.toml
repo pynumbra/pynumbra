@@ -107,6 +107,12 @@ source-exclude = [
     "**/._*",
     "**/*.pyc",
     "**/*.pyo",
+    "**/node_modules/**",
+    "studio-ui/node_modules/**",
+    "studio-ui/dist/**",
+    "studio-ui/.vite/**",
+    "studio-ui/coverage/**",
+    "studio-ui/*.tsbuildinfo",
 ]
 
 [tool.ruff]

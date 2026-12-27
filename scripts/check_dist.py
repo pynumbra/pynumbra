@@ -15,6 +15,10 @@ def _check_wheel(wheel_path: Path) -> None:
         raise AssertionError(f"Wheel missing pynumbra/py.typed: {wheel_path.name}")
     if "pynumbra/studio/_static/index.html" not in names:
         raise AssertionError(f"Wheel missing pynumbra/studio/_static/index.html: {wheel_path.name}")
+    if not any(n.startswith("pynumbra/studio/_static/assets/") for n in names):
+        raise AssertionError(
+            f"Wheel missing pynumbra/studio/_static/assets/* entries: {wheel_path.name}"
+        )
     if not any(n.endswith(".dist-info/licenses/LICENSE") for n in names):
         raise AssertionError(f"Wheel missing .dist-info/licenses/LICENSE: {wheel_path.name}")
     ep_files = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
@@ -24,7 +28,7 @@ def _check_wheel(wheel_path: Path) -> None:
         ep_text = zf.read(ep_files[0]).decode("utf-8")
     if "pynumbra = pynumbra.cli:main" not in ep_text:
         raise AssertionError(f"Wheel entry_points.txt missing pynumbra CLI script: {ep_text!r}")
-    for forbidden in ("tests/", "__pycache__/", ".pyc"):
+    for forbidden in ("tests/", "__pycache__/", ".pyc", "node_modules/", ".DS_Store"):
         bad = [n for n in names if forbidden in n]
         if bad:
             raise AssertionError(f"Wheel contains forbidden entries ({forbidden}): {bad[:5]}")
@@ -41,7 +45,16 @@ def _check_sdist(sdist_path: Path) -> None:
     ):
         if not any(n.endswith(required_suffix) for n in names):
             raise AssertionError(f"Sdist missing {required_suffix}: {sdist_path.name}")
-    for forbidden in (".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".pyc", ".dcm"):
+    for forbidden in (
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".pyc",
+        ".dcm",
+        "node_modules",
+        ".DS_Store",
+    ):
         bad = [n for n in names if forbidden in n]
         if bad:
             raise AssertionError(f"Sdist contains forbidden entries ({forbidden}): {bad[:5]}")

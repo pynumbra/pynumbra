@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root,
+html[data-theme="dark"],
+html.dark {
+  color-scheme: dark;
+  --bg-canvas: #0b0d12;
+  --bg-surface: #121620;
+  --bg-elevated: #1a2030;
+  --bg-hover: #21293d;
+  --border-subtle: #232b3d;
+  --border-strong: #313d57;
+  --text-primary: #e8ecf4;
+  --text-secondary: #a4b0c6;
+  --text-muted: #8b98b0;
+  --accent: #4c8dff;
+  --accent-muted: rgba(76, 141, 255, 0.14);
+  --accent-text: #8bb4ff;
+  --badge-neutral-bg: #1a2030;
+  --badge-neutral-text: #9aa6bc;
+  --badge-neutral-border: #2a3449;
+  --sem-info-bg: rgba(148, 163, 184, 0.12);
+  --sem-info-text: #cbd5e1;
+  --sem-info-border: rgba(148, 163, 184, 0.28);
+  --sem-warning-bg: rgba(245, 158, 11, 0.14);
+  --sem-warning-text: #fbbf24;
+  --sem-warning-border: rgba(245, 158, 11, 0.35);
+  --sem-error-bg: rgba(239, 68, 68, 0.14);
+  --sem-error-text: #f87171;
+  --sem-error-border: rgba(239, 68, 68, 0.36);
+  --sem-pass-bg: rgba(16, 185, 129, 0.14);
+  --sem-pass-text: #34d399;
+  --sem-pass-border: rgba(16, 185, 129, 0.35);
+}
+
+html[data-theme="light"],
+html.light {
+  color-scheme: light;
+  --bg-canvas: #f4f6fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eef1f7;
+  --bg-hover: #e5eaf3;
+  --border-subtle: #dce2ec;
+  --border-strong: #c2ccdf;
+  --text-primary: #141923;
+  --text-secondary: #435066;
+  --text-muted: #525e75;
+  --accent: #2563eb;
+  --accent-muted: rgba(37, 99, 235, 0.1);
+  --accent-text: #1d4ed8;
+  --badge-neutral-bg: #eef1f7;
+  --badge-neutral-text: #47546b;
+  --badge-neutral-border: #d0d8e6;
+  --sem-info-bg: rgba(71, 85, 105, 0.08);
+  --sem-info-text: #334155;
+  --sem-info-border: rgba(71, 85, 105, 0.22);
+  --sem-warning-bg: rgba(217, 119, 6, 0.11);
+  --sem-warning-text: #92400e;
+  --sem-warning-border: rgba(217, 119, 6, 0.3);
+  --sem-error-bg: rgba(220, 38, 38, 0.1);
+  --sem-error-text: #b91c1c;
+  --sem-error-border: rgba(220, 38, 38, 0.28);
+  --sem-pass-bg: rgba(5, 150, 105, 0.1);
+  --sem-pass-text: #065f46;
+  --sem-pass-border: rgba(5, 150, 105, 0.28);
+}
+
+@layer base {
+  * {
+    border-color: var(--border-subtle);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+      monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

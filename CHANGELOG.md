@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PyNumbra Studio UI v2 (Milestone 1): scaffolded an offline React/TypeScript/Tailwind CSS v4/shadcn-ui frontend under `studio-ui/` (Vite `base: "./"`, compiled into `src/pynumbra/studio/_static/` with zero external CDN requests and Vitest + Testing Library tests); added path-traversal-safe static asset serving for `/assets/*` with explicit MIME types and `X-Content-Type-Options: nosniff`; added read-only stdlib `POST /api/workspace/inspect-csv` (64 KiB byte cap, 5-row preview, auto-suggested column mapping); shipped stepped dark/light design tokens with explicit `color-scheme` and WCAG 2.1 AA >= 4.5:1 contrast, collapsible 7-section sidebar with tabular-only imaging dimming, 44px top bar with single Findings Pill + slide-over Findings Drawer, 4-tab `+ Load Data` modal (Presets, Smart CSV Loader with dropdown mapping & validation, DICOM Scanner, Session Save/Load), Overview view, and non-blocking backend-backed fallback cards for upcoming Milestone 2/3 views.
 - Surfaced ADR-0026 cohort integrity auditing and ADR-0027 multi-site survival, Vickers survival decision curves, and leave-site-out survival recalibration in read-only PyNumbra Studio Tab 4/Tab 5 views under additive `schema_version: "2.0"` payloads: optional `site_col` (`TabularCohort.site_ids`, CLI `--site-col`, HTTP `site_col`) and positive finite `survival_horizon` (`--survival-horizon`, HTTP `survival_horizon`), full-row `cohort_audit` with pseudonymized IDs and a 25-column metadata cap, `site_survival` (`n_bootstrap=100`, `seed=0`), `survival_dca`, and strictly out-of-sample leave-site-out `survival_recalibration` with explicit skip `Finding` entries for missing prerequisites. Legacy v2.0 sessions and existing CSV/cBioPortal callers remain compatible.
+
+### Fixed
+
+- Context-aware Studio active model state: `StudioWorkspace.status_dict()` now reports `active_model_key: null` and `active_model_compatible: false` (alongside `session_mode` and `compatible_with_session` per adapter) when a tabular-only or empty session is active, and `StudioSession.overview_dict()` exposes `has_imaging` and `session_mode`, preventing incompatible 3D imaging adapters (e.g., `pytorch_3d_cnn`) from appearing active on tabular cohorts.
 
 ### Changed
 

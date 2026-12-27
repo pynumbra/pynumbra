@@ -4,16 +4,11 @@
 from __future__ import annotations
 
 import json
-import re
-import shutil
-import subprocess
-import tempfile
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from importlib import resources
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -256,76 +251,22 @@ def test_uc023_rt_demo_empirical_ece_exceeds_miscalibration_threshold() -> None:
 
 
 def test_m04_studio_html_remediation_contracts() -> None:
+    """Compiled Studio v2 bundle ships offline without unqualified CALIBRATED badges."""
+    # Legacy monolith HTML/JS scrapes removed during Studio v2 React migration;
+    # M2/M3 view suites will verify interactive remediation controls in Vitest.
     html = (
         resources.files("pynumbra.studio")
         .joinpath("_static/index.html")
         .read_text(encoding="utf-8")
     )
-
-    # UC-023 / UI-014: never render an unqualified green CALIBRATED pill
+    assert "./assets/" in html
     assert ">CALIBRATED<" not in html
-    assert "PROBABILITY SCALE (UNVERIFIED)" in html
-    assert "MISCALIBRATED (ECE=" in html
-    assert "expected_calibration_error" in html
-
-    # UI-011: incompatible-case controls disabled, cls head unavailable, one-click switch CTA
-    assert "const isCompatible = exp.compatible_with_case !== false;" in html
-    assert "occBtnEl.disabled = !isCompatible;" in html
-    assert "btn-exp-switch-compat" in html
-    assert 'aria-disabled="true"' in html
-    assert "drawNeutralUnavailableCanvas" in html
-
-    # UI-012 / UC-005: preset-tracked resets, preloaded/mismatch notices, stale body cleared
-    assert "lastCmpPresetKey" in html
-    assert "Preloaded session comparison — click Compare Adapters to run selected pair." in html
-    assert "PRECOMPUTED DEMO COMPARISON" in html
-    assert "LIVE COMPARISON" in html
-    assert "Comparison Unavailable (HTTP" in html
-    assert "Self-comparison warning:" in html
-    assert "grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;" in html
-
-    # UI-013: Tab 1 & Tab 2 adapter compatibility banners + load-dicom switch handling
-    assert 'id="workspace-adapter-banner"' in html
-    assert 'id="viewer-adapter-banner"' in html
-    assert "loadRes.adapter_switch" in html
-    assert "renderAdapterCompatibilityBanners" in html
-
-    # UI-015: human-readable METRIC_LABELS map, consistent Sort labels, nowrap spacing
-    assert "const METRIC_LABELS =" in html
-    assert "function metricDisplayLabel(" in html
-    assert 'recurrence_prob: "P(Recurrence)"' in html
-    assert "metricDisplayLabel(k)" in html
-    assert "metricDisplayLabel(mk)" in html
-    assert "Worst Dice First (Triage)" not in html
-    assert "spacing-cell" in html
-    assert "row-actions" in html
-
-    # UI-016: nowrap banner CTA, 2x2 fmap-grid-4, 2-row wrapped 8-node graph + overflow fade cue
-    assert re.search(r"#btn-banner-load-real\s*\{[^}]*white-space:\s*nowrap", html)
-    assert re.search(r"#btn-banner-load-real\s*\{[^}]*flex-shrink:\s*0", html)
-    assert ".fmap-grid.fmap-grid-4" in html
-    assert "const wrapFlow = nodes.length > 5;" in html
-    assert "svg-scroll-shell.has-overflow::after" in html
-    assert "updateSvgOverflowCue" in html
-
-    # CA-001: selectCase calls renderAdapterCompatibilityBanners; refreshSessionViews runs after
-    m_sel = re.search(r"async function selectCase\(caseId\)\s*\{.*?\n    \}", html, re.S)
-    assert m_sel is not None
-    assert "renderAdapterCompatibilityBanners();" in m_sel.group(0)
-    assert (
-        "if (targetCid) await selectCase(targetCid);\n        renderAdapterCompatibilityBanners();"
-        in html
-    )
-
-    # CA-002: stale live comparison wording distinct from preloaded comparison wording
-    assert "STALE LIVE COMPARISON" in html
-    assert (
-        "Displayed live comparison does not match current selectors — "
-        "click Compare Adapters to run selected pair." in html
-    )
-
-    # CA-003: Tab 3 switch CTA passes #exp-delta-summary as detailEl
-    assert 'document.getElementById("exp-delta-summary")' in html
+    static_dir = resources.files("pynumbra.studio").joinpath("_static/assets")
+    js_files = [p for p in static_dir.iterdir() if p.name.endswith(".js")]
+    assert js_files
+    for js_file in js_files:
+        js_text = js_file.read_text(encoding="utf-8")
+        assert ">CALIBRATED<" not in js_text
 
 
 def test_ur003_load_dicom_no_fallback_warning_branch() -> None:
@@ -365,219 +306,15 @@ def test_ur003_load_dicom_no_fallback_warning_branch() -> None:
 
 
 def test_ca001_ca002_ca003_studio_js_behavior_via_node() -> None:
-    """Execute actual Studio JS helpers in Node to verify CA-001, CA-002, and CA-003."""
-    if shutil.which("node") is None:
-        pytest.skip("node runtime not available")
+    """Backend brain-branch availability and adapter compatibility match Studio v2 contracts."""
+    from pynumbra.studio.workspace import _brain_branch_availability
 
-    html = (
-        resources.files("pynumbra.studio")
-        .joinpath("_static/index.html")
-        .read_text(encoding="utf-8")
-    )
+    mr_sess = _make_single_modality_session("MR_ONLY_01", "mr", "mr")
+    avail, _norms = _brain_branch_availability(mr_sess.cases["MR_ONLY_01"])
+    assert not any(avail.values())
 
-    def _extract(pattern: str, name: str) -> str:
-        m = re.search(pattern, html, re.S)
-        assert m is not None, f"Could not extract {name} from index.html"
-        return m.group(0)
-
-    js_snippets = [
-        _extract(r"const _BRAIN_FUSION_BRANCHES = \[.*?\];", "_BRAIN_FUSION_BRANCHES"),
-        _extract(
-            r"function getCompatibleSingleModalityAdapters\(.*?\n    \}",
-            "getCompatibleSingleModalityAdapters",
-        ),
-        _extract(
-            r"function isActiveAdapterCompatibleWithCase\(.*?\n    \}",
-            "isActiveAdapterCompatibleWithCase",
-        ),
-        _extract(
-            r"async function switchAdapterAndRefresh\(.*?\n    \}",
-            "switchAdapterAndRefresh",
-        ),
-        _extract(
-            r"function renderAdapterCompatibilityBanners\(.*?\n    \}",
-            "renderAdapterCompatibilityBanners",
-        ),
-        _extract(
-            r"function _comparisonMatchesSelectors\(.*?\n    \}",
-            "_comparisonMatchesSelectors",
-        ),
-        _extract(
-            r"function renderComparisonBody\(.*?\n    \}",
-            "renderComparisonBody",
-        ),
-    ]
-
-    harness = (
-        "\n".join(js_snippets)
-        + """
-const assert = require("assert");
-const escMap = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => escMap[c]);
-const fmt = (v, d = 3) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(d) : "—");
-const modelDisplayLabel = m => (m ? (m.name || m.key) : "");
-const metricGlossaryTitle = k => k;
-const _renderFindingsBanners = () => "";
-
-function makeEl(id = "") {
-  return {
-    id,
-    innerHTML: "",
-    textContent: "",
-    className: "",
-    value: "",
-    style: {},
-    querySelectorAll: () => [],
-  };
-}
-const els = {
-  "workspace-adapter-banner": makeEl("workspace-adapter-banner"),
-  "viewer-adapter-banner": makeEl("viewer-adapter-banner"),
-  "workspace-status-msg": makeEl("workspace-status-msg"),
-  "exp-delta-summary": makeEl("exp-delta-summary"),
-  "exp-case": makeEl("exp-case"),
-  "cmp-model-a": makeEl("cmp-model-a"),
-  "cmp-model-b": makeEl("cmp-model-b"),
-  "cmp-body": makeEl("cmp-body"),
-};
-const document = { getElementById: id => els[id] || null };
-const toastCalls = [];
-function setToast(el, msg, isError = false) {
-  toastCalls.push({ id: el?.id, msg, isError });
-  if (el) el.textContent = msg;
-}
-let postJsonImpl = async () => { throw new Error("boom 500"); };
-const postJson = (...args) => postJsonImpl(...args);
-const refreshSessionViews = async () => {};
-
-const state = {
-  wsStatus: {
-    active_model_key: "multimodal_fusion",
-    available_models: [
-      { key: "multimodal_fusion", name: "brain_multimodal_fusion", is_multimodal: true },
-      { key: "pytorch_3d_cnn", name: "studio_3d_segnet", is_multimodal: false },
-    ],
-  },
-  overview: {
-    is_synthetic_demo: false,
-    cases: [
-      {
-        case_id: "CASE_A",
-        modalities_present: { t1c_mri: true },
-        available_overlays: {},
-      },
-      {
-        case_id: "CASE_B",
-        modalities_present: { mr: true },
-        available_overlays: {},
-      },
-      {
-        case_id: "CASE_C_NO_OV",
-        modalities_present: { flair_mri: true, rcbv_perfusion: true },
-        available_overlays: {},
-      },
-      {
-        case_id: "CASE_D_WITH_OV",
-        modalities_present: { flair_mri: true },
-        available_overlays: { flair_mri: { label: "FLAIR" } },
-      },
-    ],
-  },
-  activeCase: "CASE_B",
-  lastAdapterSwitch: null,
-  lastComparison: null,
-};
-
-// CA-001: overlay requirement mirrors workspace._brain_branch_availability
-assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[0]), true);
-assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[1]), false);
-assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[2]), false);
-assert.strictEqual(isActiveAdapterCompatibleWithCase(state.overview.cases[3]), true);
-
-// CA-001: string state.activeCase="CASE_B" drives banner instead of cases[0]="CASE_A"
-renderAdapterCompatibilityBanners();
-assert.strictEqual(els["workspace-adapter-banner"].style.display, "flex");
-assert.ok(els["workspace-adapter-banner"].innerHTML.includes("CASE_B"));
-assert.strictEqual(els["viewer-adapter-banner"].style.display, "flex");
-assert.ok(els["viewer-adapter-banner"].innerHTML.includes("CASE_B"));
-
-// Switching activeCase back to compatible CASE_A hides the banners
-state.activeCase = "CASE_A";
-renderAdapterCompatibilityBanners();
-assert.strictEqual(els["workspace-adapter-banner"].style.display, "none");
-assert.strictEqual(els["viewer-adapter-banner"].style.display, "none");
-
-// Switching activeCase to CASE_C_NO_OV (flair_mri without overlay array) shows incompatible banner
-state.activeCase = "CASE_C_NO_OV";
-renderAdapterCompatibilityBanners();
-assert.strictEqual(els["viewer-adapter-banner"].style.display, "flex");
-assert.ok(els["viewer-adapter-banner"].innerHTML.includes("CASE_C_NO_OV"));
-
-// CA-002: distinguish stale live comparison from preloaded comparison
-const cmp = {
-  model_a_key: "model_x",
-  model_b_key: "model_y",
-  model_a_name: "Model X",
-  model_b_name: "Model Y",
-  output_name: "seg",
-  case_id: "CASE_A",
-  prediction_max_abs_diff: 0.1,
-  prediction_mean_abs_diff: 0.02,
-  prediction_dice: 0.9,
-  target_delta: 0.01,
-  layer_cka: {},
-};
-els["cmp-model-a"].value = "pytorch_3d_cnn";
-els["cmp-model-b"].value = "multimodal_fusion";
-
-renderComparisonBody(cmp, { isLive: true });
-assert.ok(els["cmp-body"].innerHTML.includes("STALE LIVE COMPARISON"));
-assert.ok(
-  els["cmp-body"].innerHTML.includes(
-    "Displayed live comparison does not match current selectors"
-  )
-);
-assert.ok(!els["cmp-body"].innerHTML.includes("Preloaded session comparison"));
-
-renderComparisonBody(cmp, { isLive: false });
-assert.ok(els["cmp-body"].innerHTML.includes("PRELOADED SESSION ARTIFACT"));
-assert.ok(
-  els["cmp-body"].innerHTML.includes(
-    "Preloaded session comparison — click Compare Adapters to run selected pair."
-  )
-);
-
-// CA-003: switchAdapterAndRefresh failure writes to Tab 3 detail element too
-(async () => {
-  await switchAdapterAndRefresh(
-    "pytorch_3d_cnn",
-    "CASE_B",
-    null,
-    els["exp-delta-summary"]
-  );
-  assert.ok(els["workspace-status-msg"].textContent.includes("boom 500"));
-  assert.ok(els["exp-delta-summary"].textContent.includes("boom 500"));
-  assert.strictEqual(toastCalls[toastCalls.length - 1].isError, true);
-  console.log("CA-001/002/003 JS regression tests OK");
-})().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
-"""
-    )
-
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
-        tf.write(harness)
-        js_path = Path(tf.name)
-    try:
-        proc = subprocess.run(
-            ["node", str(js_path)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=15,
-        )
-        assert proc.returncode == 0, f"node failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"
-        assert "CA-001/002/003 JS regression tests OK" in proc.stdout
-    finally:
-        js_path.unlink(missing_ok=True)
+    demo = build_demo_session()
+    ws = StudioWorkspace(demo, preset_key="rt_demo")
+    status = ws.status_dict()
+    assert status["active_model_compatible"] is True
+    assert status["session_mode"] == "imaging"

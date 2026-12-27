@@ -897,6 +897,16 @@ class StudioSession:
         interventions = self.interventions_payload()
         discovery = self.discovery_payload()
         tabular = self.tabular_payload()
+        has_imaging = bool(self.cases)
+        has_tabular = tabular is not None
+        if has_imaging and has_tabular:
+            session_mode = "imaging_tabular"
+        elif has_imaging:
+            session_mode = "imaging"
+        elif has_tabular:
+            session_mode = "tabular"
+        else:
+            session_mode = "empty"
         raw_tab_n: Any = tabular.get("n_samples", 0) if isinstance(tabular, Mapping) else 0
         n_tabular_samples = (
             int(raw_tab_n) if isinstance(raw_tab_n, int) and not isinstance(raw_tab_n, bool) else 0
@@ -904,8 +914,10 @@ class StudioSession:
         return {
             "title": self.title,
             "is_synthetic_demo": bool(self.is_synthetic_demo),
+            "session_mode": session_mode,
+            "has_imaging": has_imaging,
             "n_cases": len(self.cases),
-            "has_tabular": tabular is not None,
+            "has_tabular": has_tabular,
             "n_tabular_samples": n_tabular_samples,
             "cases": [self.cases[cid].to_summary_dict() for cid in sorted(self.cases)],
             "model_spec": self.model_spec_payload(),

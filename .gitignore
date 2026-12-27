@@ -62,6 +62,15 @@ outputs/
 
 # Personal residency-preparation learning notebooks (not part of PyNumbra software)
 residency_prep/
+# Node / Studio UI build artifacts and caches
+!studio-ui/src/lib/
+!studio-ui/src/lib/**
+studio-ui/node_modules/
+studio-ui/dist/
+studio-ui/.vite/
+studio-ui/coverage/
+studio-ui/*.tsbuildinfo
+
 # Local agent development tooling (not part of PyNumbra software)
 AGENTS.md
 .agents/

@@ -10,13 +10,14 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
+from pathlib import Path
 from typing import Any, cast
 
 from pynumbra.analysis.channels import ChannelAblationMode
 from pynumbra.artifacts.environment import package_version
 from pynumbra.errors import CapabilityError, InputError, PyNumbraError
 from pynumbra.studio.session import PlaneName, StudioSession
-from pynumbra.studio.workspace import StudioWorkspace
+from pynumbra.studio.workspace import StudioWorkspace, inspect_csv_header
 
 __all__ = [
     "create_studio_server",
@@ -25,10 +26,76 @@ __all__ = [
 
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
+_STATIC_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+_FORBIDDEN_RAW_TOKENS = ("\x00", "\\", "..", "%00", "%2e", "%2f", "%5c")
+
 
 def _load_static_html() -> bytes:
     static_file = resources.files("pynumbra.studio").joinpath("_static/index.html")
     return static_file.read_bytes()
+
+
+def _validate_asset_rel_path(raw_path: str) -> str:
+    """Validate and normalize a ``/assets/...`` request path against traversal attacks."""
+    lowered = raw_path.lower()
+    if any(tok in lowered for tok in _FORBIDDEN_RAW_TOKENS):
+        raise InputError("Invalid static asset path.")
+    decoded = urllib.parse.unquote(raw_path)
+    if "\x00" in decoded or "\\" in decoded or ".." in decoded:
+        raise InputError("Invalid static asset path.")
+    if not decoded.startswith("/assets/"):
+        raise InputError("Invalid static asset path.")
+    rel = decoded[len("/assets/") :]
+    if not rel or rel.startswith("/"):
+        raise InputError("Invalid static asset path.")
+    segments = rel.split("/")
+    for seg in segments:
+        if not seg or seg in {".", ".."} or any(ord(ch) < 32 for ch in seg):
+            raise InputError("Invalid static asset path.")
+    return "assets/" + "/".join(segments)
+
+
+def _read_static_asset(rel_path: str) -> tuple[bytes, str] | None:
+    """Load a regular file strictly contained inside ``pynumbra.studio/_static``."""
+    static_root = resources.files("pynumbra.studio").joinpath("_static")
+    target = static_root.joinpath(rel_path)
+
+    if isinstance(static_root, Path) and isinstance(target, Path):
+        root_resolved = static_root.resolve()
+        try:
+            target_resolved = target.resolve(strict=True)
+        except OSError:
+            return None
+        if not target_resolved.is_relative_to(root_resolved) or not target_resolved.is_file():
+            return None
+        body = target_resolved.read_bytes()
+        suffix = target_resolved.suffix.lower()
+    else:
+        if not target.is_file():
+            return None
+        body = target.read_bytes()
+        suffix = Path(rel_path).suffix.lower()
+
+    mime = _STATIC_MIME_TYPES.get(suffix, "application/octet-stream")
+    return body, mime
 
 
 def create_studio_server(
@@ -39,7 +106,6 @@ def create_studio_server(
 ) -> ThreadingHTTPServer:
     """Create a ``ThreadingHTTPServer`` bound to ``host:port`` for ``target``."""
     workspace = target if isinstance(target, StudioWorkspace) else StudioWorkspace(target)
-    html_bytes = _load_static_html()
 
     class _StudioHandler(BaseHTTPRequestHandler):
         disable_nagle_algorithm = True
@@ -63,12 +129,16 @@ def create_studio_server(
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_html(self, body: bytes) -> None:
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+        def _send_bytes(self, status: int, body: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_html(self, body: bytes) -> None:
+            self._send_bytes(HTTPStatus.OK, body, "text/html; charset=utf-8")
 
         def _read_json_body(self) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length", "0")
@@ -96,7 +166,20 @@ def create_studio_server(
             session = workspace.session
 
             if path in {"/", "/index.html"}:
-                self._send_html(html_bytes)
+                self._send_html(_load_static_html())
+                return
+            if path.startswith("/assets/") or path == "/assets":
+                try:
+                    rel = _validate_asset_rel_path(path)
+                except InputError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                asset = _read_static_asset(rel)
+                if asset is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown asset: {path}"})
+                    return
+                body, mime = asset
+                self._send_bytes(HTTPStatus.OK, body, mime)
                 return
             if path == "/api/health":
                 self._send_json(
@@ -304,6 +387,12 @@ def create_studio_server(
                             patient_id=pid_raw,
                         ),
                     )
+                    return
+                if path == "/api/workspace/inspect-csv":
+                    raw_path = body.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        raise InputError("Field 'path' must be a non-empty string.")
+                    self._send_json(HTTPStatus.OK, inspect_csv_header(raw_path))
                     return
                 if path == "/api/workspace/load-tabular":
                     raw_path = body.get("path")
