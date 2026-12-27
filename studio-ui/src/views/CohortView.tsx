@@ -87,8 +87,30 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
   const topCovariateSmd = useMemo(() => {
     if (!audit?.numeric_covariate_shift) return null;
     const entries = Object.values(audit.numeric_covariate_shift);
-    let best: { field: string; value: number; pair: string | null } | null = null;
+    let nonFinite: {
+      field: string;
+      value: null;
+      nonFinite: true;
+      pair: string;
+    } | null = null;
+    let best: {
+      field: string;
+      value: number;
+      nonFinite: false;
+      pair: string | null;
+    } | null = null;
     for (const entry of entries) {
+      if (entry.max_abs_smd === null && entry.max_smd_site_pair !== null) {
+        if (!nonFinite) {
+          nonFinite = {
+            field: entry.field_name,
+            value: null,
+            nonFinite: true,
+            pair: entry.max_smd_site_pair.map(formatSiteHeader).join(" vs "),
+          };
+        }
+        continue;
+      }
       if (typeof entry.max_abs_smd !== "number" || !Number.isFinite(entry.max_abs_smd)) {
         continue;
       }
@@ -96,11 +118,14 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
         best = {
           field: entry.field_name,
           value: entry.max_abs_smd,
-          pair: entry.max_smd_site_pair ? entry.max_smd_site_pair.join(" vs ") : null,
+          nonFinite: false,
+          pair: entry.max_smd_site_pair
+            ? entry.max_smd_site_pair.map(formatSiteHeader).join(" vs ")
+            : null,
         };
       }
     }
-    return best;
+    return nonFinite ?? best;
   }, [audit]);
 
   const sites = audit?.sites ?? [];
@@ -183,7 +208,7 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
               </Badge>
             ) : null}
             {audit?.patient_id_collapse_flagged ? (
-              <Badge variant="error">Patient ID Collapse Flagged</Badge>
+              <Badge variant="warning">Patient ID Collapse Flagged</Badge>
             ) : null}
             {audit?.prevalence_shift_flagged ? (
               <Badge variant="warning">Prevalence Shift Flagged</Badge>
@@ -279,7 +304,7 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
               {
                 label: "Patient Collapse",
                 value: audit.patient_id_collapse_flagged ? "Flagged" : "Clear",
-                tone: audit.patient_id_collapse_flagged ? "error" : "pass",
+                tone: audit.patient_id_collapse_flagged ? "warning" : "pass",
               },
               {
                 label: "Max Cases / Patient",
@@ -297,9 +322,16 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
               },
               {
                 label: "Top Covariate |SMD|",
-                value: topCovariateSmd ? formatDecimal(topCovariateSmd.value, 3) : "—",
+                value: topCovariateSmd
+                  ? topCovariateSmd.nonFinite
+                    ? "—"
+                    : formatDecimal(topCovariateSmd.value, 3)
+                  : "—",
+                tone: topCovariateSmd?.nonFinite ? "warning" : "neutral",
                 sub: topCovariateSmd
-                  ? `${topCovariateSmd.field}${topCovariateSmd.pair ? ` (${topCovariateSmd.pair})` : ""}`
+                  ? topCovariateSmd.nonFinite
+                    ? `${topCovariateSmd.field} (${topCovariateSmd.pair}): non-finite shift — see site_covariate_shift finding`
+                    : `${topCovariateSmd.field}${topCovariateSmd.pair ? ` (${topCovariateSmd.pair})` : ""}`
                   : hasRealSites
                     ? "No finite pairwise SMD"
                     : "Multi-site data required",
@@ -694,9 +726,19 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
                           {formatDecimal(cov.max_abs_smd, 3)}
                         </TableCell>
                         <TableCell className="font-mono text-[10px] text-[var(--text-secondary)]">
-                          {cov.max_smd_site_pair
-                            ? `${formatSiteHeader(cov.max_smd_site_pair[0])} vs ${formatSiteHeader(cov.max_smd_site_pair[1])}`
-                            : "—"}
+                          {cov.max_smd_site_pair ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>
+                                {formatSiteHeader(cov.max_smd_site_pair[0])} vs{" "}
+                                {formatSiteHeader(cov.max_smd_site_pair[1])}
+                              </span>
+                              {cov.max_abs_smd === null ? (
+                                <Badge variant="warning">non-finite</Badge>
+                              ) : null}
+                            </div>
+                          ) : (
+                            "—"
+                          )}
                         </TableCell>
                         <TableCell className="font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
                           {pairEntries.length > 0

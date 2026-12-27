@@ -164,6 +164,8 @@ export function collectSessionFindings(
       "dose_evaluation",
       "survival",
       "classification",
+      "classification_curves",
+      "classification_ci",
       "calibration",
       "site_survival",
       "survival_dca",
@@ -178,6 +180,20 @@ export function collectSessionFindings(
           `Analytics (${key})`,
           collected,
         );
+      }
+    }
+    const endpoints = analytics.survival_endpoints;
+    if (endpoints && typeof endpoints === "object") {
+      for (const [epKey, epVal] of Object.entries(endpoints as Record<string, unknown>)) {
+        if (!epVal || typeof epVal !== "object") continue;
+        const epKm = (epVal as Record<string, unknown>).kaplan_meier;
+        if (epKm && typeof epKm === "object") {
+          extractFindingsFromValue(
+            (epKm as Record<string, unknown>).findings,
+            `Analytics (survival_endpoints.${epKey}.kaplan_meier)`,
+            collected,
+          );
+        }
       }
     }
   }

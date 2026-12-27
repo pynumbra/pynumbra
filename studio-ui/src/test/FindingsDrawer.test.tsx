@@ -106,4 +106,53 @@ describe("FindingsDrawer and TopBar pill", () => {
       },
     ]);
   });
+
+  it("extracts classification_curves, classification_ci, and per-endpoint kaplan_meier findings (CA-007)", () => {
+    const overview: OverviewPayload = {
+      title: "Demo",
+      is_synthetic_demo: false,
+      n_cases: 0,
+      has_tabular: true,
+      n_tabular_samples: 50,
+      cases: [],
+      model_spec: null,
+      has_cohort: false,
+      has_graph: false,
+      has_channels: false,
+      has_comparison: false,
+      has_analytics: true,
+      has_interventions: false,
+      has_discovery: false,
+      has_nlp: false,
+      n_manifests: 0,
+      n_case_manifests: 0,
+    };
+    const collected = collectSessionFindings(
+      overview,
+      null,
+      null,
+      {
+        classification_curves: {
+          findings: [{ code: "curve_note", severity: "info", message: "ROC note." }],
+        },
+        classification_ci: {
+          findings: [{ code: "ci_warn", severity: "warning", message: "Low bootstrap resamples." }],
+        },
+        survival_endpoints: {
+          DFS: {
+            kaplan_meier: {
+              findings: [{ code: "dfs_km_note", severity: "info", message: "Median not reached." }],
+            },
+          },
+        },
+      },
+      [],
+    );
+    expect(collected.map((f) => f.code)).toEqual(["ci_warn", "curve_note", "dfs_km_note"]);
+    expect(collected.map((f) => f.source)).toEqual([
+      "Analytics (classification_ci)",
+      "Analytics (classification_curves)",
+      "Analytics (survival_endpoints.DFS.kaplan_meier)",
+    ]);
+  });
 });

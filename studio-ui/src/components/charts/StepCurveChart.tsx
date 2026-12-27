@@ -231,9 +231,13 @@ export function StepCurveChart({
             strokeDasharray="4 4"
           />
           <text
-            x={toX(verticalRef.value) + 4}
+            x={
+              toX(verticalRef.value) > pad.left + plotW * 0.72
+                ? Math.max(pad.left + 4, toX(verticalRef.value) - 4)
+                : Math.min(pad.left + plotW - 4, toX(verticalRef.value) + 4)
+            }
             y={pad.top + 11}
-            textAnchor="start"
+            textAnchor={toX(verticalRef.value) > pad.left + plotW * 0.72 ? "end" : "start"}
             fill="var(--text-muted)"
             fontSize="9.5"
           >

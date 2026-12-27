@@ -25,7 +25,7 @@ export interface ClassificationDoseTabProps {
 function getCalibrationBadge(
   calibration: NonNullable<AnalyticsPayload["calibration"]>,
   probabilitiesCalibrated: boolean | undefined,
-): { variant: "neutral" | "warning" | "pass"; label: string } {
+): { variant: "neutral" | "warning"; label: string } {
   const hasSeriousFinding = calibration.findings.some(
     (f) => f.severity === "warning" || f.severity === "error" || f.severity === "critical",
   );
@@ -36,7 +36,7 @@ function getCalibrationBadge(
     return { variant: "warning", label: "Miscalibrated / Review" };
   }
   if (probabilitiesCalibrated === true) {
-    return { variant: "pass", label: "Verified" };
+    return { variant: "neutral", label: "Caller-flagged calibrated" };
   }
   return { variant: "neutral", label: "Unverified" };
 }
@@ -288,6 +288,11 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
                     },
                   ]}
                 />
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Backend <code>calibration_metrics</code> findings check O:E and slope bands
+                  rather than ECE/MCE or sample size (<code>n</code>); inspect bin errors directly
+                  before treating probabilities as calibrated.
+                </p>
                 {cal.findings.length > 0 ? <FindingsBannerList findings={cal.findings} compact /> : null}
               </CardContent>
             </Card>

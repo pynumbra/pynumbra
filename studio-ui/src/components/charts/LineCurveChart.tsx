@@ -234,10 +234,14 @@ export function LineCurveChart({
             strokeDasharray="4 3"
           />
           <text
-            x={Math.min(pad.left + plotW - 4, toX(verticalRef.value) + 4)}
+            x={
+              toX(verticalRef.value) > pad.left + plotW * 0.72
+                ? Math.max(pad.left + 4, toX(verticalRef.value) - 4)
+                : Math.min(pad.left + plotW - 4, toX(verticalRef.value) + 4)
+            }
             y={pad.top + 12}
             textAnchor={toX(verticalRef.value) > pad.left + plotW * 0.72 ? "end" : "start"}
-            fill="var(--chart-3)"
+            fill="var(--sem-warning-text)"
             fontSize="9.5"
           >
             {verticalRef.label}

@@ -38,11 +38,12 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
       : null;
 
   const activeKm = activeEndpoint?.kaplan_meier ?? analytics?.kaplan_meier ?? null;
-  const activeAtRisk: KmAtRiskSummaryRow[] =
-    activeEndpoint?.kaplan_meier_at_risk_summary ??
-    analytics?.kaplan_meier_at_risk_summary ??
-    [];
-  const activeStratifiedMap = activeEndpoint?.stratified_km ?? analytics?.stratified_km ?? {};
+  const activeAtRisk: KmAtRiskSummaryRow[] = activeEndpoint
+    ? (activeEndpoint.kaplan_meier_at_risk_summary ?? [])
+    : (analytics?.kaplan_meier_at_risk_summary ?? []);
+  const activeStratifiedMap = activeEndpoint
+    ? (activeEndpoint.stratified_km ?? {})
+    : (analytics?.stratified_km ?? {});
   const stratKeys = useMemo(() => Object.keys(activeStratifiedMap).sort(), [activeStratifiedMap]);
   const [selectedStratKey, setSelectedStratKey] = useState<string>(stratKeys[0] ?? "");
   useEffect(() => {

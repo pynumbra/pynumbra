@@ -103,4 +103,29 @@ describe("Dialog accessibility (UR-004)", () => {
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(dialog);
   });
+
+  it("excludes hidden inputs and controls inside hidden, inert, or aria-hidden ancestors from focus trapping (CA-006)", async () => {
+    const user = userEvent.setup();
+    render(
+      <Dialog open={true} onClose={vi.fn()} title="Filtered Focus Dialog">
+        <input type="hidden" name="secret" value="1" />
+        <div hidden>
+          <button type="button">Hidden Ancestor Button</button>
+        </div>
+        <div aria-hidden="true">
+          <button type="button">Aria Hidden Button</button>
+        </div>
+        <button type="button">Visible Button</button>
+      </Dialog>,
+    );
+
+    const closeBtn = screen.getByRole("button", { name: "Close Filtered Focus Dialog" });
+    const visibleBtn = screen.getByRole("button", { name: "Visible Button" });
+
+    expect(document.activeElement).toBe(closeBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(visibleBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(closeBtn);
+  });
 });

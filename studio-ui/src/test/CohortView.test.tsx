@@ -165,7 +165,7 @@ const FULL_TABULAR: TabularPayload = {
         },
         pairwise_smd: { "SITE_A|__unspecified__": null },
         max_abs_smd: null,
-        max_smd_site_pair: null,
+        max_smd_site_pair: ["SITE_A", "__unspecified__"],
       },
     },
     findings: [
@@ -241,10 +241,22 @@ describe("CohortView", () => {
     expect(screen.getByText("rad_review")).toBeInTheDocument();
     expect(screen.getByText(/Cohen's κ: 0.500/i)).toBeInTheDocument();
 
-    // Covariate shift renders null SMD honestly as "—"
+    // Top Covariate |SMD| KPI surfaces non-finite bmi pair ahead of finite age (0.850) (CA-001)
+    const kpiSection = screen.getByRole("region", { name: "Cohort Integrity Audit KPIs" });
+    expect(within(kpiSection).getByText(/bmi \(SITE_A vs __unspecified__\): non-finite shift/i)).toBeInTheDocument();
+    expect(within(kpiSection).queryByText("0.850")).not.toBeInTheDocument();
+    expect(within(kpiSection).queryByText("No finite pairwise SMD")).not.toBeInTheDocument();
+
+    // Patient ID collapse uses warning tone (not error) (CA-004)
+    const collapseBadge = screen.getByText("Patient ID Collapse Flagged");
+    expect(collapseBadge.className).toContain("--sem-warning-text");
+    expect(collapseBadge.className).not.toContain("--sem-error-text");
+
+    // Covariate shift renders null SMD honestly as "—" and marks non-finite pair
     const smdTable = screen.getByRole("table", { name: "Numeric covariate shift" });
     const bmiRow = within(smdTable).getByText("bmi").closest("tr");
     expect(within(bmiRow as HTMLElement).getAllByText("—").length).toBeGreaterThanOrEqual(1);
+    expect(within(bmiRow as HTMLElement).getByText("non-finite")).toBeInTheDocument();
     expect(within(smdTable).getByText("0.850")).toBeInTheDocument();
 
     // Subgroup distribution preserves MISSING

@@ -16,7 +16,7 @@ export interface DialogProps {
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
-  "input:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
   "select:not([disabled])",
   "textarea:not([disabled])",
   '[tabindex]:not([tabindex="-1"])',
@@ -25,9 +25,28 @@ const FOCUSABLE_SELECTOR = [
 // Track stacked open dialogs so Escape and Tab scoping affect only the topmost active dialog.
 const activeDialogStack: symbol[] = [];
 
+function isElementReachable(el: HTMLElement, container: HTMLElement): boolean {
+  if (el.hasAttribute("disabled") || el.matches(":disabled")) {
+    return false;
+  }
+  let node: HTMLElement | null = el;
+  while (node && node !== container) {
+    if (
+      node.hidden ||
+      node.hasAttribute("hidden") ||
+      node.hasAttribute("inert") ||
+      node.getAttribute("aria-hidden") === "true"
+    ) {
+      return false;
+    }
+    node = node.parentElement;
+  }
+  return true;
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true",
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) =>
+    isElementReachable(el, container),
   );
 }
 
@@ -91,21 +110,17 @@ export function Dialog({
         if (!first || !last) return;
 
         const current = document.activeElement;
-        if (!activeContainer.contains(current)) {
-          event.preventDefault();
+        const currentIndex =
+          current instanceof HTMLElement ? focusable.indexOf(current) : -1;
+        event.preventDefault();
+        if (currentIndex === -1) {
           (event.shiftKey ? last : first).focus();
           return;
         }
-
-        if (event.shiftKey) {
-          if (current === first || current === activeContainer) {
-            event.preventDefault();
-            last.focus();
-          }
-        } else if (current === last) {
-          event.preventDefault();
-          first.focus();
-        }
+        const nextIndex = event.shiftKey
+          ? (currentIndex - 1 + focusable.length) % focusable.length
+          : (currentIndex + 1) % focusable.length;
+        focusable[nextIndex]?.focus();
       }
     };
 

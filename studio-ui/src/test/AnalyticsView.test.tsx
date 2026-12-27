@@ -249,7 +249,7 @@ const SAMPLE_ANALYTICS: AnalyticsPayload = {
           observed_event_probability: 0.52,
           converged: true,
           l2_penalty: 0.0,
-          input_source: "risk_score",
+          input_source: "risk_scores",
         },
         calibration: {
           n_samples: 55,
@@ -427,7 +427,7 @@ const SAMPLE_ANALYTICS: AnalyticsPayload = {
   dose_evaluation: {
     case: { case_id: "DEMO_01" },
     dose_unit: "Gy",
-    evaluated_region: "body",
+    evaluated_region: "body_mask",
     global_mae_gy: 1.45,
     global_rmse_gy: 2.1,
     global_bias_gy: -0.2,
@@ -555,6 +555,87 @@ describe("AnalyticsView", () => {
     ).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Unverified")).toBeInTheDocument();
     expect(screen.queryByText(/^CALIBRATED$/i)).not.toBeInTheDocument();
+  });
+
+  it("does not fall back to OS at-risk rows or stratified KM when switched DFS omits them (CA-002)", async () => {
+    const user = userEvent.setup();
+    render(
+      <AnalyticsView
+        analytics={{
+          ...SAMPLE_ANALYTICS,
+          stratified_km: SAMPLE_ANALYTICS.survival_endpoints?.OS?.stratified_km,
+          survival_endpoints: {
+            OS: SAMPLE_ANALYTICS.survival_endpoints!.OS!,
+            DFS: {
+              label: "Disease-Free Survival (DFS)",
+              time_unit: "months",
+              n_samples: 90,
+              n_events: 45,
+              n_censored: 45,
+              kaplan_meier: SAMPLE_ANALYTICS.survival_endpoints!.DFS!.kaplan_meier,
+              kaplan_meier_at_risk_summary: null,
+            },
+          },
+        }}
+        tabular={SAMPLE_TABULAR}
+        findings={[]}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Survival & KM" }));
+    expect(screen.getByText("Events sum: 40 / 40")).toBeInTheDocument();
+    expect(screen.getAllByText(/Stratified KM by STAGE/i).length).toBeGreaterThanOrEqual(1);
+
+    await user.click(screen.getByRole("button", { name: "Disease-Free Survival (DFS)" }));
+    expect(screen.queryByText("Events sum: 40 / 40")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("table", { name: "Kaplan-Meier at-risk summary" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Stratified KM by STAGE/i)).not.toBeInTheDocument();
+  });
+
+  it("does not emit a green Verified calibration badge when caller flags calibrated despite high ECE/MCE and small n (CA-003)", async () => {
+    const user = userEvent.setup();
+    render(
+      <AnalyticsView
+        analytics={{
+          classification: {
+            ...SAMPLE_ANALYTICS.classification!,
+            probabilities_calibrated: true,
+          },
+          calibration: {
+            brier_score: 0.19,
+            expected_calibration_error: 0.25,
+            max_calibration_error: 0.495,
+            prevalence: 0.5,
+            n_samples: 12,
+            n_bins: 4,
+            bin_counts: [3, 3, 3, 3],
+            bin_confidences: [0.15, 0.4, 0.65, 0.9],
+            bin_accuracies: [0.0, 0.67, 0.33, 1.0],
+            observed_rate: 0.5,
+            expected_rate: 0.525,
+            oe_ratio: 1.051,
+            calibration_intercept: 0.0,
+            calibration_slope: 1.049,
+            converged: true,
+            findings: [],
+          },
+        }}
+        tabular={null}
+        findings={[]}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("tab", { name: "Classification, Calibration & Dose/DVH" }),
+    );
+    const badge = screen.getByText("Caller-flagged calibrated");
+    expect(badge.className).toContain("--badge-neutral-text");
+    expect(badge.className).not.toContain("--sem-pass-text");
+    expect(screen.queryByText(/^Verified$/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^CALIBRATED$/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/check O:E and slope bands rather than ECE\/MCE/i)).toBeInTheDocument();
   });
 
   it("renders honest skip state when analytics payloads are missing", async () => {
