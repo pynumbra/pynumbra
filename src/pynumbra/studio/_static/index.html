@@ -2644,7 +2644,7 @@ serve_studio(ws, open_browser=True)</pre>
       if (!audit) {
         return "<p class='muted'>No cohort integrity audit available.</p>";
       }
-      const sites = Array.isArray(audit.sites) ? audit.sites : [];
+      const sites = (Array.isArray(audit.sites) ? audit.sites : []).filter(s => s && s !== "__unspecified__");
       const crossSite = Array.isArray(audit.cross_site_patient_ids) ? audit.cross_site_patient_ids.length : 0;
       let topSmdField = "—";
       let topSmdVal = null;

@@ -2,7 +2,7 @@
 
 - **Modules:** [`pynumbra.models.graph`](../../src/pynumbra/models/graph.py), [`pynumbra.models.pytorch`](../../src/pynumbra/models/pytorch.py), [`pynumbra.analysis.channels`](../../src/pynumbra/analysis/channels.py), [`pynumbra.analysis.comparison`](../../src/pynumbra/analysis/comparison.py), [`pynumbra.studio`](../../src/pynumbra/studio/__init__.py), [`pynumbra.imaging.pipeline`](../../src/pynumbra/imaging/pipeline.py)
 - **CLI:**
-  - `pynumbra studio` (`--demo`, `--session`, `--dicom-dir`, `--cbioportal`, `--cohort-csv`, `--time-col`, `--event-col`, `--label-col`, `--score-col`, `--subgroup-col`, `--patient-col`, `--time-unit`, `--series`, `--seg-series`, `--recursive`, `--case-id`, `--export-demo`, `--host`, `--port`, `--open-browser`)
+  - `pynumbra studio` (`--demo`, `--session`, `--dicom-dir`, `--cbioportal`, `--cohort-csv`, `--time-col`, `--event-col`, `--label-col`, `--score-col`, `--subgroup-col`, `--patient-col`, `--site-col`, `--survival-horizon`, `--time-unit`, `--series`, `--seg-series`, `--recursive`, `--case-id`, `--export-demo`, `--host`, `--port`, `--open-browser`)
   - `pynumbra rt export-slicer <directory> --out <outdir>` (`--series`, `--rtstruct-series`, `--rtdose-series`, `--seg-series`, `--recursive`, `--case-id`, `--overwrite`, `--json`)
 - **ADR:** [ADR-0020](../adr/0020-executed-graph-channel-ablation-and-studio.md)
 - **Primary Reference Tests:** [`tests/scientific/test_graph_channels_and_comparison.py`](../../tests/scientific/test_graph_channels_and_comparison.py), [`tests/integration/test_studio_server.py`](../../tests/integration/test_studio_server.py)

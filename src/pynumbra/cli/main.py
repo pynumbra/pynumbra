@@ -38,6 +38,7 @@ from pynumbra.core.image import SpatialImage
 from pynumbra.core.splits import CaseRecord, leave_site_out_splits
 from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import (
+    ContractViolationError,
     GeometryError,
     InputError,
     PyNumbraError,
@@ -1762,6 +1763,7 @@ def _compute_track_b_survival_payloads(
             ),
         )
     else:
+        splitting = False
         try:
             records = tuple(
                 CaseRecord(
@@ -1771,7 +1773,9 @@ def _compute_track_b_survival_payloads(
                 )
                 for i in range(n_samples)
             )
+            splitting = True
             lso_plan = leave_site_out_splits(records)
+            splitting = False
             index_by_case_id = {sid: i for i, sid in enumerate(sample_ids)}
             s_cal_all = np.full(n_samples, np.nan, dtype=np.float64)
             fold_payloads: list[dict[str, Any]] = []
@@ -1866,14 +1870,24 @@ def _compute_track_b_survival_payloads(
         except PyNumbraError as exc:
             survival_recalibration = None
             recalibrated_survival = None
-            _skip_track_b_finding(
-                skip_findings,
-                code="survival_recalibration_skipped_fold_fit_failed",
-                message=(
-                    "Leave-site-out survival recalibration skipped because a fold could not "
-                    f"be fit out of sample: {exc}"
-                ),
-            )
+            if splitting and isinstance(exc, ContractViolationError):
+                _skip_track_b_finding(
+                    skip_findings,
+                    code="survival_recalibration_skipped_patient_site_leakage",
+                    message=(
+                        "Leave-site-out survival recalibration skipped because patient IDs "
+                        f"must not span multiple sites: {exc}"
+                    ),
+                )
+            else:
+                _skip_track_b_finding(
+                    skip_findings,
+                    code="survival_recalibration_skipped_fold_fit_failed",
+                    message=(
+                        "Leave-site-out survival recalibration skipped because a fold could not "
+                        f"be fit out of sample: {exc}"
+                    ),
+                )
 
     # 2. Multi-site survival evaluation.
     site_survival: dict[str, Any] | None = None

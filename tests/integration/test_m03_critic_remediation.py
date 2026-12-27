@@ -717,6 +717,9 @@ def test_csv_survival_dicom_append_preserves_km_and_demo_clears_km() -> None:
             "analytics": {
                 "kaplan_meier": km_res.to_dict(),
                 "stratified_km": strat_km,
+                "site_survival": {"pooled_c_index": 0.75, "n_sites": 2},
+                "survival_dca": {"n_samples": 4, "risk_source": "score_col_probability"},
+                "survival_recalibration": {"evaluation_mode": "leave_site_out_oof"},
             }
         },
     )
@@ -729,6 +732,9 @@ def test_csv_survival_dicom_append_preserves_km_and_demo_clears_km() -> None:
     an_cached = ws_csv_cached.session.analytics_payload()
     assert an_cached["kaplan_meier"] == km_res.to_dict()
     assert an_cached["stratified_km"] == strat_km
+    assert an_cached["site_survival"] == {"pooled_c_index": 0.75, "n_sites": 2}
+    assert an_cached["survival_dca"] == {"n_samples": 4, "risk_source": "score_col_probability"}
+    assert an_cached["survival_recalibration"] == {"evaluation_mode": "leave_site_out_oof"}
 
     # Imaging-only demo session (tabular_cohort=None): append still clears synthetic demo KM
     demo_sess = StudioSession(

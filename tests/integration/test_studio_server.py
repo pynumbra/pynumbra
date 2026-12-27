@@ -4031,6 +4031,68 @@ def test_studio_track_a_b_http_validation_and_load(tmp_path: Path) -> None:
         thread.join(timeout=2.0)
 
 
+def test_studio_track_a_b_site_edge_cases_emit_skip_findings(tmp_path: Path) -> None:
+    """Missing site tokens, single-site cohorts, and cross-site patients skip with findings."""
+    from pynumbra.cli.main import _load_tabular_for_studio
+
+    base_csv = tmp_path / "base.csv"
+    _write_track_b_csv(base_csv, with_site=True, in_unit=True)
+    base_text = base_csv.read_text(encoding="utf-8")
+
+    def _load(path: Path) -> StudioSession:
+        return _load_tabular_for_studio(
+            str(path),
+            fmt="csv",
+            time_col="fu_time",
+            event_col="event",
+            label_col="label",
+            score_col="risk_score",
+            site_col="site_id",
+            patient_col="patient_id",
+            survival_horizon=12.0,
+        )
+
+    missing_path = tmp_path / "missing_site_value.csv"
+    missing_text = base_text.replace("RAW_ID_0_0,site_a,", "RAW_ID_0_0,,", 1)
+    assert missing_text != base_text
+    missing_path.write_text(missing_text, encoding="utf-8")
+    missing = _load(missing_path)
+    missing_an = missing.analytics_payload()
+    assert missing_an["site_survival"] is None
+    assert missing_an["survival_recalibration"] is None
+    assert missing_an["survival_dca"] is not None
+    missing_tab = missing.tabular_payload()
+    assert missing_tab is not None
+    missing_codes = {f["code"] for f in missing_tab["findings"]}
+    assert "site_survival_skipped_missing_site_values" in missing_codes
+    assert "survival_recalibration_skipped_missing_site_values" in missing_codes
+
+    single_path = tmp_path / "single_site.csv"
+    single_path.write_text(base_text.replace(",site_b,", ",site_a,"), encoding="utf-8")
+    single = _load(single_path)
+    single_an = single.analytics_payload()
+    assert single_an["site_survival"] is None
+    assert single_an["survival_recalibration"] is None
+    assert single_an["survival_dca"] is not None
+    single_tab = single.tabular_payload()
+    assert single_tab is not None
+    single_codes = {f["code"] for f in single_tab["findings"]}
+    assert "site_survival_skipped_insufficient_sites" in single_codes
+    assert "survival_recalibration_skipped_insufficient_sites" in single_codes
+
+    leaked_path = tmp_path / "cross_site_patient.csv"
+    leaked_path.write_text(base_text.replace("RAW_ID_1_", "RAW_ID_0_"), encoding="utf-8")
+    leaked = _load(leaked_path)
+    leaked_an = leaked.analytics_payload()
+    assert leaked_an["survival_recalibration"] is None
+    assert leaked_an["survival_dca"] is not None
+    leaked_tab = leaked.tabular_payload()
+    assert leaked_tab is not None
+    leaked_codes = {f["code"] for f in leaked_tab["findings"]}
+    assert "survival_recalibration_skipped_patient_site_leakage" in leaked_codes
+    assert leaked_tab["cohort_audit"]["cross_site_patient_ids"]
+
+
 def test_studio_track_a_b_tab4_tab5_renderers_and_node_probes() -> None:
     """Tab 4 audit and Tab 5 multi-site/survival-DCA/recalibration renderers execute in Node."""
     from importlib import resources
@@ -4116,6 +4178,8 @@ def test_studio_track_a_b_tab4_tab5_renderers_and_node_probes() -> None:
         + "n_metadata_columns_included: 25, n_metadata_columns_total: 40};\n"
         + "const out = renderCohortAuditHtml(audit, meta);\n"
         + "const outNull = renderCohortAuditHtml(null);\n"
+        + "const noSite = renderCohortAuditHtml({...audit, sites: ['__unspecified__'], "
+        + "numeric_covariate_shift: {}, findings: []});\n"
         + "console.log(JSON.stringify({\n"
         + "  rows: out.includes('Rows') && out.includes('>12</td>'),\n"
         + "  patients: out.includes('>11</td>'),\n"
@@ -4130,7 +4194,9 @@ def test_studio_track_a_b_tab4_tab5_renderers_and_node_probes() -> None:
         + "&& out.includes('banner'),\n"
         + "  critBanner: out.includes('crit') && out.includes('banner'),\n"
         + "  escaped: out.includes('&lt;tag&gt;') && !out.includes('<tag>'),\n"
-        + "  empty: outNull.includes('No cohort integrity audit available.')\n"
+        + "  empty: outNull.includes('No cohort integrity audit available.'),\n"
+        + "  noSite: noSite.includes('0 (site_col not supplied)') && "
+        + "!noSite.includes('__unspecified__'),\n"
         + "}));"
     )
     proc = subprocess.run(

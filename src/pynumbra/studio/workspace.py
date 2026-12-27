@@ -1480,11 +1480,14 @@ class StudioWorkspace:
                 if isinstance(existing_cached_analytics_raw, Mapping)
                 else {}
             )
-            preserved_keys: tuple[str, ...] = (
-                ("stratified_km", "survival_endpoints", "kaplan_meier")
-                if existing.tabular_cohort is not None and existing.kaplan_meier is None
-                else ("stratified_km", "survival_endpoints")
-            )
+            preserved_keys_list: list[str] = ["stratified_km", "survival_endpoints"]
+            if existing.tabular_cohort is not None:
+                if existing.kaplan_meier is None:
+                    preserved_keys_list.append("kaplan_meier")
+                preserved_keys_list.extend(
+                    ("site_survival", "survival_dca", "survival_recalibration")
+                )
+            preserved_keys: tuple[str, ...] = tuple(preserved_keys_list)
             preserved_tabular_analytics = {
                 k: existing_cached_analytics[k]
                 for k in preserved_keys
