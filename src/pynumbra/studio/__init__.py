@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Optional read-only local research workbench consuming Python engine artifacts."""
+"""Local-first research workbench consuming Python engine artifacts."""
 
 from __future__ import annotations
 

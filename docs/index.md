@@ -9,11 +9,11 @@
 
 **Model-agnostic scientific software infrastructure for biomedical AI research.**
 
-> **Research Use Only (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, and is **not** validated for clinical use.
+> **Research Use Only — Pre-Alpha (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, is **not** validated for clinical use, and has **not** been published to PyPI.
 
 ## Overview
 
-PyNumbra provides framework-independent spatial data contracts, validated multi-modality DICOM ingestion (`CT`/`MR`/`PET`/`CBCT`/`SEG`/DICOM-RT), spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped dataset splitting, capability-negotiated model adapters (`PyTorch`, `MONAI`, `scikit-learn`), 3D segmentation, dose/Gamma QA, radiobiology (BED/EQD2, TG-263, IBSI-aligned radiomics), multi-omic tabular/cBioPortal contracts, classification/survival/competing-risks/DCA analytics, clinical NLP provenance auditing, target-specific attribution & controlled interventions, uncertainty/calibration diagnostics, reproducible provenance manifests, and the zero-dependency localhost **PyNumbra Studio** research workbench.
+PyNumbra provides framework-independent spatial data contracts, validated multi-modality DICOM ingestion (`CT`/`MR`/`PET`/`CBCT`/`SEG`/DICOM-RT), spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped, K-fold, and leave-site-out dataset splitting, capability-negotiated model adapters (`PyTorch`, `MONAI`, `scikit-learn`, thin `nnU-Net v2` and MONAI Bundle adapters), 3D segmentation and multi-instance morphometry, dose/Gamma QA, radiobiology (BED/EQD2, TG-263, IBSI-aligned 3D and multimodal radiomics), affine-preserving preprocessing, multi-omic tabular/cBioPortal/CSV contracts, classification/survival/competing-risks/DCA and external-recalibration analytics, pre-modeling cohort integrity auditing, label-conditioned signal auditing, decision-flip auditing, clinical NLP provenance auditing, attribution sanity gates, perturbation QA, uncertainty/calibration diagnostics, reproducible provenance manifests, and the zero-dependency localhost **PyNumbra Studio** research workbench.
 
 ```{toctree}
 :maxdepth: 2
@@ -55,6 +55,7 @@ methods/model-contracts-and-introspection
 methods/segmentation-metrics-and-cohort-evaluation
 methods/attribution-interventions-and-uncertainty
 methods/multiomics-classification-and-survival
+methods/signal-audit-cohort-integrity-and-decision-stability
 methods/dose-prediction-and-longitudinal-qc
 methods/clinical-nlp-representation-and-failure-discovery
 methods/executed-graph-channel-ablation-and-studio

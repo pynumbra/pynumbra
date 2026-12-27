@@ -68,6 +68,24 @@ Public modules and contracts exported by PyNumbra. Internal helpers prefixed wit
    :show-inheritance:
 ```
 
+## Visualization Helpers (`pynumbra.viz`, optional `[viz]` extra)
+
+```{eval-rst}
+.. automodule:: pynumbra.viz
+   :members:
+   :undoc-members:
+   :show-inheritance:
+```
+
+## PyNumbra Studio (`pynumbra.studio`)
+
+```{eval-rst}
+.. automodule:: pynumbra.studio
+   :members:
+   :undoc-members:
+   :show-inheritance:
+```
+
 ## Exceptions (`pynumbra.errors`)
 
 ```{eval-rst}

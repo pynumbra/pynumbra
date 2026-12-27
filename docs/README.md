@@ -2,30 +2,31 @@
 
 - [Development Guide](development.md) — Local environment setup, checks, multi-Python runs, and wheel verification.
 - **Architecture**
-  - [Architecture Overview](architecture/overview.md) — Layering, dependency rules, public API boundaries, and future capability negotiation.
+  - [Architecture Overview](architecture/overview.md) — Layering, dependency rules, public API boundaries, and implemented vs. planned capabilities.
   - [Requirements Specification](architecture/requirements.md) — Authoritative sanitized requirements distilled from the project specification.
   - [Coordinate Conventions](architecture/coordinate-conventions.md) — Canonical `("slice", "row", "column")` arrays, DICOM LPS affines, and RAS conversions.
   - [Case Manifest Specification](architecture/case-manifest.md) — Deterministic JSON manifest schema, privacy guarantees, and limitations.
   - [Dependency & Reuse Strategy](architecture/dependency-strategy.md) — Open-source component audit, license verification, and dependency policy.
   - [Provenance Conventions](architecture/provenance-conventions.md) — Dataset cards, model cards, checksums, and third-party license attribution.
-  - [Public Validation Corpus](architecture/public-validation-corpus.md) — Local de-identified public dataset stress-test harness (`CT`/`RT`/`MR`/`SEG` + multi-omic tables).
+  - [Public Validation Corpus](architecture/public-validation-corpus.md) — Local de-identified public dataset stress-test harness (`CT`/`RT`/`MR`/`SEG` + multi-omic tables and CSV cohorts).
 - **Architecture Decision Records**
-  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0021`).
+  - [ADR Index](adr/README.md) — Accepted, proposed, and open architectural decisions (`0001`–`0027`).
 - **Scientific Methods**
   - [Method Documentation Conventions](methods/README.md) — Standards and template for documenting scientific methods.
   - [DICOM CT Series Loading](methods/dicom-ct-series-loading.md) — Supported subset, algorithm, tolerances, rejection rules, and validation evidence.
   - [DICOM-RT Loading & Analytical DVH](methods/dicom-rt-and-dvh.md) — `RTDOSE`, `RTSTRUCT` rasterization, `RTPLAN`, and DVH equations/limitations.
   - [Spatial Resampling & NIfTI Interchange](methods/spatial-resampling-and-nifti.md) — Pull-mapping resampling, `AffineTransform`, and 3D Slicer NIfTI-1 mapping.
-  - [Model Contracts, Splits & Introspection](methods/model-contracts-and-introspection.md) — Patient-grouped splits, capability negotiation, hook inspection, and target gradients.
-  - [Segmentation Metrics & Cohort Evaluation](methods/segmentation-metrics-and-cohort-evaluation.md) — Surface Dice, HD95, empty-mask handling, spatial error maps, and clustered bootstrap CIs.
-  - [Attribution, Interventions & Uncertainty](methods/attribution-interventions-and-uncertainty.md) — Integrated Gradients, controlled occlusion, BALD uncertainty, calibration, and risk-coverage.
-  - [Multi-Omic Contracts, Classification & Survival](methods/multiomics-classification-and-survival.md) — Leakage-free `FeatureTable`, `MultimodalCase`, AUROC/AUPRC, Harrell's C, Graf IPCW Brier, and modality ablation.
+  - [Model Contracts, Splits & Introspection](methods/model-contracts-and-introspection.md) — Patient-grouped/K-fold/leave-site-out splits, capability negotiation, hook inspection, target gradients, and external segmentation adapters.
+  - [Segmentation Metrics & Cohort Evaluation](methods/segmentation-metrics-and-cohort-evaluation.md) — Surface Dice, HD95, empty-mask handling, spatial error maps, multi-instance morphometry, size-stratified instance evaluation, and clustered bootstrap CIs.
+  - [Attribution, Interventions & Uncertainty](methods/attribution-interventions-and-uncertainty.md) — Integrated Gradients, attribution sanity gates, controlled occlusion, contour perturbation QA, BALD uncertainty, calibration/recalibration, and selective abstention.
+  - [Multi-Omic Contracts, Classification & Survival](methods/multiomics-classification-and-survival.md) — Leakage-free `FeatureTable`, `MultimodalCase`, ROC/PR curves, AUROC/AUPRC, Harrell's C, Graf IPCW Brier, survival recalibration, multi-site survival, survival DCA, `TabularCohort`/`load_cohort_csv`, and modality ablation.
+  - [Signal Audit, Cohort Integrity & Decision Stability](methods/signal-audit-cohort-integrity-and-decision-stability.md) — Label-conditioned site-shortcut auditing, out-of-sample ComBat, declarative decision-flip auditing, and pre-modeling cohort integrity auditing.
   - [Dose Prediction & Longitudinal Registration QC](methods/dose-prediction-and-longitudinal-qc.md) — Grid-locked dose error maps, DVH endpoint errors, deformation Jacobian folding checks, and QC-gated longitudinal change analysis.
-  - [Clinical NLP, Representation & Failure Discovery](methods/clinical-nlp-representation-and-failure-discovery.md) — Evidence-span provenance auditing, freeze-fitted reference PCA, debiased CKA, bootstrap ARI failure discovery, and external multi-site validation.
-  - [Executed Graph, Channel Ablation, Comparison & Studio](methods/executed-graph-channel-ablation-and-studio.md) — Runtime forward-hook graph tracing, dead/saturated channel diagnostics, controlled channel ablation, checkpoint CKA comparison, and offline PyNumbra Studio.
-  - [Radiobiology, Multi-Modality Ingestion, Clinical QA & Plotting](methods/radiobiology-multimodality-and-clinical-qa.md) — BED/EQD2, AAPM TG-263 nomenclature, IBSI-aligned 3D radiomics, MR/PET/CBCT/SEG loaders, Gamma QA, competing risks, decision curve analysis, and `[viz]` plotting helpers.
+  - [Clinical NLP, Representation & Failure Discovery](methods/clinical-nlp-representation-and-failure-discovery.md) — Evidence-span provenance auditing, per-claim provenance rows, freeze-fitted reference PCA, debiased CKA, bootstrap ARI failure discovery, and cross-site external validation.
+  - [Executed Graph, Channel Ablation, Comparison & Studio](methods/executed-graph-channel-ablation-and-studio.md) — Runtime forward-hook graph tracing, dead/saturated channel diagnostics, controlled channel ablation, checkpoint CKA comparison, offline PyNumbra Studio, and Track A/B cohort-integrity/survival views.
+  - [Radiobiology, Multi-Modality Ingestion, Clinical QA & Plotting](methods/radiobiology-multimodality-and-clinical-qa.md) — BED/EQD2, AAPM TG-263 nomenclature, IBSI-aligned 3D/multimodal radiomics, preprocessing, MR/PET/CBCT/SEG loaders, Gamma QA, competing risks, decision curve analysis, and `[viz]` plotting helpers.
 - **Examples & Interactive Curriculum Notebooks**
-  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Self-paced Jupyter notebooks (`01`–`13`), standalone script, and execution instructions.
+  - [Examples & Interactive Notebooks Guide](../examples/README.md) — Self-paced Jupyter notebooks (`01`–`14`), standalone script, and execution instructions.
 - **Project Governance & Release**
   - [IP & Institutional Boundaries](project/ip-and-boundaries.md) — Separation of public core from institutional assets and pending legal reviews.
   - [Private Records Checklist](project/private-records-checklist.md) — Private provenance records for maintainer upkeep.

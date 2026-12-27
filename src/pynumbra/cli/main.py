@@ -376,7 +376,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     studio_p = subparsers.add_parser(
         "studio",
-        help="Launch or export a read-only PyNumbra Studio research workbench session.",
+        help="Launch or export a local PyNumbra Studio research workbench session.",
     )
     studio_src = studio_p.add_mutually_exclusive_group()
     studio_src.add_argument(

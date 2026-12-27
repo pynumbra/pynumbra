@@ -29,14 +29,14 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 | **pydicom** | DICOM Part-10 parsing & pixels | MIT (installed `LICENSE`) | 3.0.2 | Light | **Depend** | Pure-Python standard DICOM parser with `apply_modality_lut` |
 | **tcia-data-retriever** | TCIA `.tcia` manifest downloads | `Apache-2.0` (PyPI) | 0.1.0 | Heavy (~91 MB bin) | **Optional extra (`tcia`)** | Official headless Go TDR core; lazy import keeps core lightweight (ADR-0012) |
 | **SimpleITK** | Reference DICOM IO & resampling | `Apache-2.0` (PyPI) | 2.5.8 | Medium-heavy | **Reference test** | Ideal independent oracle for DICOM geometry & resampling; optional later |
-| **SciPy** | Spatial metrics, stats, signal | BSD (PyPI) | 1.18.1 (`>=3.12`) | Medium | **Optional later** | Needed for HD95/distance transforms and calibration |
+| **SciPy** | Spatial metrics, stats, signal | BSD (PyPI) | 1.18.1 (`>=3.12`) | Medium | **Optional accelerator (not a declared dependency)** | Lazy `scipy.ndimage` labeling/EDT in `core/instances.py` and `analysis/interventions.py` with exact pure-NumPy fallbacks; never required |
 | **nibabel** | NIfTI / neuroimaging I/O | `MIT` (PyPI) | 5.5.0 | Light | **Optional extra (`nifti`)** | Clean NIfTI-1 / 3D Slicer interchange via lazy import (ADR-0013) |
 | **highdicom** | DICOM SEG / SR / RT encoding | `MIT` (PyPI) | 0.29.1 | Light-med | **Optional later** | Strong candidate for DICOM SEG interoperability |
 | **PyMedPhys** | RT Dose, DVH, gamma | `Apache-2.0` (PyPI) | 0.41.0 (`<3.13`) | Heavy | **Optional / Cross-check** | Useful DVH oracle; `<3.13` constraint blocks core adoption |
 | **PyRadiomics** | IBSI radiomic features | `3-Clause BSD` (PyPI) | 3.1.0 | Medium-heavy | **Optional later** | Wrap in radiomics milestone; legacy build constraints |
 | **PyTorch** | Tensor DL & autograd | `Apache-2.0` + BSD/MIT/BSL-1.0/ISC/Zlib (verified metadata) | 2.15.0 | Very heavy (~132 MB wheel) | **Optional extra (`torch`)** | Target of `PyTorchModelAdapter` via lazy import (`importlib`), never required in core (ADR-0014) |
 | **MONAI** | Medical 3D transforms & nets | `Apache-2.0` (PyPI) | 1.6.2 | Heavy | **Optional extra (`monai`)** | Lazy sliding-window segmentation adapter (`MonaiSlidingWindowAdapter`, ADR-0017) |
-| **nnU-Net v2** | Self-configuring 3D seg | `Apache-2.0` (PyPI) | 2.8.1 | Heavy | **Optional later** | Wrap inference predictor via adapter contract |
+| **nnU-Net v2** | Self-configuring 3D seg | `Apache-2.0` (PyPI) | 2.8.1 | Heavy | **Thin adapter implemented (ADR-0025)** | `NNUNetV2Adapter` accepts an injected predictor or opt-in `from_model_folder(allow_unsafe_pickle=True)`; native preprocessing parity benchmarks remain planned |
 | **TorchIO** | 3D medical augmentations | `Apache-2.0` (PyPI) | 1.2.1 | Heavy | **Defer** | Evaluate alongside MONAI transforms later |
 | **Captum** | PyTorch attribution methods | `BSD-3-Clause` (PyPI) | 0.9.0 | Heavy | **Optional later** | Wrap IG/Grad-CAM with capability checks |
 | **SHAP** | Tabular/model attribution | `MIT` (PyPI) | 0.54.1 (`>=3.12`) | Medium | **Optional later** | Wrap for tabular/radiomics models |
