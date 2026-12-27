@@ -208,4 +208,177 @@ describe("LoadDataModal", () => {
     });
     expect(screen.queryByText(/\/secret\/host\/path\/saved_bundle/)).not.toBeInTheDocument();
   });
+
+  it("clears stale CSV inspection/mapping when csvPath changes and handles duplicate/blank headers", async () => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let capturedLoadBody: Record<string, unknown> | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/workspace/inspect-csv") {
+        return new Response(
+          JSON.stringify({
+            headers: ["patient_id", "dup", "dup", ""],
+            preview_rows: [["P1", "1", "2", "3"]],
+            row_count_capped: false,
+            suggested_mapping: {
+              patient_col: "patient_id",
+              time_col: null,
+              event_col: null,
+              label_col: null,
+              score_col: null,
+              subgroup_col: null,
+              site_col: null,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/workspace/load-tabular") {
+        capturedLoadBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            title: "CSV B",
+            is_synthetic_demo: false,
+            n_cases: 0,
+            has_tabular: true,
+            n_tabular_samples: 1,
+            cases: [],
+            model_spec: null,
+            has_cohort: false,
+            has_graph: false,
+            has_channels: false,
+            has_comparison: false,
+            has_analytics: false,
+            has_interventions: false,
+            has_discovery: false,
+            has_nlp: false,
+            n_manifests: 1,
+            n_case_manifests: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    });
+
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={vi.fn()}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="csv"
+      />,
+    );
+
+    const pathInput = screen.getByLabelText(/Local CSV \/ cBioPortal JSON Path/i);
+    await user.type(pathInput, "/tmp/a.csv");
+    await user.click(screen.getByTestId("btn-inspect-csv"));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Patient ID")).toHaveValue("patient_id");
+    });
+    // CA-005: no duplicate React key error from duplicate/blank headers
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+    // CA-003: changing path clears stale preview and mapping before submitting CSV B
+    await user.clear(pathInput);
+    await user.type(pathInput, "/tmp/b.csv");
+    expect(screen.queryByText("Column Mapping")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("btn-load-csv"));
+    await waitFor(() => {
+      expect(capturedLoadBody).not.toBeNull();
+    });
+    expect(capturedLoadBody).toMatchObject({
+      path: "/tmp/b.csv",
+      patient_col: null,
+      time_col: null,
+      event_col: null,
+      label_col: null,
+      score_col: null,
+      subgroup_col: null,
+      site_col: null,
+    });
+  });
+
+  it("clears stale DICOM series selections when dicomPath changes", async () => {
+    const user = userEvent.setup();
+    let capturedDicomBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/workspace/scan-dicom") {
+        return new Response(
+          JSON.stringify({
+            directory: "/tmp/study_a",
+            ct_series: [{ series_key: "CT_A", modality: "CT", num_instances: 10, rows: 64, columns: 64 }],
+            rtstruct_series: [{ series_key: "RT_A", modality: "RTSTRUCT", num_instances: 1 }],
+            rtdose_series: [],
+            seg_series: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/workspace/load-dicom") {
+        capturedDicomBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            title: "Study B",
+            is_synthetic_demo: false,
+            n_cases: 1,
+            has_tabular: false,
+            n_tabular_samples: 0,
+            cases: [],
+            model_spec: null,
+            has_cohort: false,
+            has_graph: false,
+            has_channels: false,
+            has_comparison: false,
+            has_analytics: false,
+            has_interventions: false,
+            has_discovery: false,
+            has_nlp: false,
+            n_manifests: 1,
+            n_case_manifests: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    });
+
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={vi.fn()}
+        status={{ ...BASE_STATUS, local_data_hints: ["/tmp/study_b"] }}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="dicom"
+      />,
+    );
+
+    await user.type(screen.getByLabelText("DICOM Folder Path"), "/tmp/study_a");
+    await user.click(screen.getByRole("button", { name: "Scan" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Primary Volume/i)).toHaveValue("CT_A");
+    });
+
+    // Clicking hint chip for study_b clears stale CT_A / RT_A selections
+    await user.click(screen.getByRole("button", { name: "study_b" }));
+    expect(screen.queryByLabelText(/Primary Volume/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Load DICOM Study" }));
+    await waitFor(() => {
+      expect(capturedDicomBody).not.toBeNull();
+    });
+    expect(capturedDicomBody).toMatchObject({
+      path: "/tmp/study_b",
+      ct_series: null,
+      rtstruct_series: null,
+      rtdose_series: null,
+      seg_series: null,
+    });
+  });
 });

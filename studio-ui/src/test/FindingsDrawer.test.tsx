@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FindingsDrawer } from "@/components/FindingsDrawer";
 import { TopBar } from "@/components/TopBar";
-import type { FindingItem } from "@/lib/types";
+import { collectSessionFindings } from "@/lib/api";
+import type { FindingItem, OverviewPayload } from "@/lib/types";
 
 describe("FindingsDrawer and TopBar pill", () => {
   it("renders severity badges accurately and supports closing via Escape", async () => {
@@ -61,5 +62,48 @@ describe("FindingsDrawer and TopBar pill", () => {
     expect(pill).toHaveTextContent("1 finding");
     await user.click(pill);
     expect(onOpenFindings).toHaveBeenCalledTimes(1);
+  });
+
+  it("extracts analytics.dose_evaluation.findings in collectSessionFindings", () => {
+    const overview: OverviewPayload = {
+      title: "Demo",
+      is_synthetic_demo: true,
+      n_cases: 1,
+      has_tabular: false,
+      n_tabular_samples: 0,
+      cases: [],
+      model_spec: null,
+      has_cohort: false,
+      has_graph: false,
+      has_channels: false,
+      has_comparison: false,
+      has_analytics: true,
+      has_interventions: false,
+      has_discovery: false,
+      has_nlp: false,
+      n_manifests: 0,
+      n_case_manifests: 0,
+    };
+    const collected = collectSessionFindings(
+      overview,
+      null,
+      null,
+      {
+        dose_evaluation: {
+          findings: [
+            { code: "gamma_low", severity: "warning", message: "Gamma pass rate below 95%." },
+          ],
+        },
+      },
+      [],
+    );
+    expect(collected).toEqual([
+      {
+        code: "gamma_low",
+        severity: "warning",
+        message: "Gamma pass rate below 95%.",
+        source: "Analytics (dose_evaluation)",
+      },
+    ]);
   });
 });

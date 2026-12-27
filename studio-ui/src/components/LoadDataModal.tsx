@@ -154,6 +154,25 @@ export function LoadDataModal({
   const [browserTarget, setBrowserTarget] = useState<"dicom" | "session" | null>(null);
   const [browseData, setBrowseData] = useState<BrowseResponse | null>(null);
 
+  const updateCsvPath = (next: string) => {
+    setCsvPath(next);
+    if (next !== csvPath) {
+      setCsvInspect(null);
+      setCsvMapping({ ...EMPTY_MAPPING });
+    }
+  };
+
+  const updateDicomPath = (next: string) => {
+    setDicomPath(next);
+    if (next !== dicomPath) {
+      setDicomScan(null);
+      setPickCt("");
+      setPickRt("");
+      setPickDose("");
+      setPickSeg("");
+    }
+  };
+
   useEffect(() => {
     if (open) {
       setTab(initialTab);
@@ -482,7 +501,7 @@ export function LoadDataModal({
               <Input
                 id="csv-path-input"
                 value={csvPath}
-                onChange={(e) => setCsvPath(e.target.value)}
+                onChange={(e) => updateCsvPath(e.target.value)}
                 placeholder="/path/to/cohort.csv"
               />
               <Button
@@ -502,7 +521,7 @@ export function LoadDataModal({
                   <button
                     key={hint}
                     type="button"
-                    onClick={() => setCsvPath(hint)}
+                    onClick={() => updateCsvPath(hint)}
                     className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     {folderBasename(hint)}
@@ -588,8 +607,8 @@ export function LoadDataModal({
                       }
                     >
                       <option value="">(None)</option>
-                      {csvInspect.headers.map((header) => (
-                        <option key={header} value={header}>
+                      {csvInspect.headers.map((header, idx) => (
+                        <option key={`${header}-${idx}`} value={header}>
                           {header || "(unnamed)"}
                         </option>
                       ))}
@@ -658,7 +677,7 @@ export function LoadDataModal({
               <Input
                 id="dicom-path-input"
                 value={dicomPath}
-                onChange={(e) => setDicomPath(e.target.value)}
+                onChange={(e) => updateDicomPath(e.target.value)}
                 placeholder="/path/to/dicom_study"
               />
               <Button
@@ -693,7 +712,7 @@ export function LoadDataModal({
                   <button
                     key={hint}
                     type="button"
-                    onClick={() => setDicomPath(hint)}
+                    onClick={() => updateDicomPath(hint)}
                     className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     {folderBasename(hint)}
@@ -862,7 +881,7 @@ export function LoadDataModal({
                 variant="default"
                 onClick={() => {
                   if (browserTarget === "dicom") {
-                    setDicomPath(browseData.current_path);
+                    updateDicomPath(browseData.current_path);
                   } else {
                     setSessionPath(browseData.current_path);
                   }

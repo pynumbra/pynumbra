@@ -14,6 +14,7 @@ html.dark {
   --text-secondary: #a4b0c6;
   --text-muted: #8b98b0;
   --accent: #4c8dff;
+  --accent-fg: #0b0d12;
   --accent-muted: rgba(76, 141, 255, 0.14);
   --accent-text: #8bb4ff;
   --badge-neutral-bg: #1a2030;
@@ -46,6 +47,7 @@ html.light {
   --text-secondary: #435066;
   --text-muted: #525e75;
   --accent: #2563eb;
+  --accent-fg: #ffffff;
   --accent-muted: rgba(37, 99, 235, 0.1);
   --accent-text: #1d4ed8;
   --badge-neutral-bg: #eef1f7;

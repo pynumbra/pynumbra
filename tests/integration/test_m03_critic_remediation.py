@@ -861,6 +861,12 @@ def test_studio_html_wcag_aa_contrast_and_accessibility_contracts() -> None:
                     assert ratio >= 4.5, (
                         f"{theme} {fg_k} on {bg_k or surf_key} contrast {ratio:.2f} < 4.5:1"
                     )
+            for fg_k, bg_k in (
+                ("accent-fg", "accent"),
+                ("badge-neutral-text", "badge-neutral-bg"),
+            ):
+                ratio = contrast(hex_to_rgb(tv[fg_k]), hex_to_rgb(tv[bg_k]))
+                assert ratio >= 4.5, f"{theme} {fg_k} on {bg_k} contrast {ratio:.2f} < 4.5:1"
 
     html = (
         resources.files("pynumbra.studio")

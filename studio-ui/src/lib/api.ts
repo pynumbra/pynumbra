@@ -159,6 +159,7 @@ export function collectSessionFindings(
     for (const key of [
       "kaplan_meier",
       "decision_curve",
+      "dose_evaluation",
       "survival",
       "classification",
       "calibration",

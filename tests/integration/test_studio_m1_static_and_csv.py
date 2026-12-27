@@ -20,7 +20,11 @@ from pynumbra.studio.server import (
     create_studio_server,
 )
 from pynumbra.studio.session import StudioSession, build_demo_session
-from pynumbra.studio.workspace import StudioWorkspace, inspect_csv_header
+from pynumbra.studio.workspace import (
+    StudioWorkspace,
+    _suggest_csv_mapping,
+    inspect_csv_header,
+)
 
 
 def _raw_http_get(port: int, raw_target: str) -> tuple[int, dict[str, str], bytes]:
@@ -195,6 +199,14 @@ def test_inspect_csv_header_mapping_caps_and_errors(tmp_path: Path) -> None:
     assert len(small_res["preview_rows"]) == 2
     assert small_res["row_count_capped"] is False
 
+    # CA-004: 5-row CSV with trailing blank line returns row_count_capped=False
+    five_blank_csv = tmp_path / "five_blank.csv"
+    five_blank_lines = ["patient_id,age", *[f"P{i},{50 + i}" for i in range(5)], "", ""]
+    five_blank_csv.write_text("\n".join(five_blank_lines) + "\n", encoding="utf-8")
+    five_blank_res = inspect_csv_header(str(five_blank_csv))
+    assert len(five_blank_res["preview_rows"]) == 5
+    assert five_blank_res["row_count_capped"] is False
+
     # Byte-capped large CSV returns quickly with capped=True and <=5 preview rows
     large_csv = tmp_path / "large.csv"
     with large_csv.open("w", encoding="utf-8") as fh:
@@ -307,3 +319,43 @@ def test_studio_design_system_tokens_and_packaged_html() -> None:
     )
     assert "PyNumbra Studio" in html
     assert "./assets/" in html
+
+
+def test_suggest_csv_mapping_precedence_and_oncology_headers() -> None:
+    """CA-001: global exact-match pass avoids stealing clinical_*/risk_group headers."""
+    m1 = _suggest_csv_mapping(
+        ["patient_id", "os_months", "os_event", "clinical_stage", "risk_group"]
+    )
+    assert m1["patient_col"] == "patient_id"
+    assert m1["time_col"] == "os_months"
+    assert m1["event_col"] == "os_event"
+    assert m1["subgroup_col"] == "risk_group"
+    assert m1["site_col"] is None
+    assert m1["score_col"] is None
+
+    m2 = _suggest_csv_mapping(["patient_id", "os_months", "os_event", "clinical_stage", "hospital"])
+    assert m2["site_col"] == "hospital"
+    assert m2["subgroup_col"] == "clinical_stage"
+
+    m3 = _suggest_csv_mapping(["patient_id", "os_months", "os_event", "clinical_t", "hpv_status"])
+    assert m3["site_col"] is None
+    assert m3["event_col"] == "os_event"
+    assert m3["subgroup_col"] == "hpv_status"
+
+    m4 = _suggest_csv_mapping(
+        [
+            "patient_id",
+            "os_months",
+            "os_event",
+            "risk_category",
+            "risk_level",
+            "risk_stratum",
+            "clinic_id",
+        ]
+    )
+    assert m4["score_col"] is None
+    assert m4["site_col"] == "clinic_id"
+    assert m4["subgroup_col"] == "risk_category"
+
+    m5 = _suggest_csv_mapping(["patient_id", "os_months", "os_event", "risk_score"])
+    assert m5["score_col"] == "risk_score"

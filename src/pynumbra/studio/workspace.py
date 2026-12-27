@@ -199,10 +199,21 @@ _CSV_COLUMN_PATTERNS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] =
             "grade",
             "hpv_status",
             "risk_group",
+            "risk_category",
+            "risk_stratum",
+            "risk_level",
         ),
         ("subgroup", "group", "stratum", "strata", "stage", "subtype", "histology", "sex", "arm"),
     ),
 )
+
+_SCORE_RISK_CATEGORY_TOKENS = frozenset(
+    {"group", "category", "stratum", "strata", "level", "tier", "class", "grp"}
+)
+_EXACT_TOKEN_ONLY_TERMS: Mapping[str, frozenset[str]] = {
+    "site_col": frozenset({"clinic"}),
+    "score_col": frozenset({"risk"}),
+}
 
 
 def _normalize_csv_col_name(name: str) -> str:
@@ -212,30 +223,48 @@ def _normalize_csv_col_name(name: str) -> str:
 def _suggest_csv_mapping(headers: Sequence[str]) -> dict[str, str | None]:
     normalized = [_normalize_csv_col_name(h) for h in headers]
     used: set[int] = set()
-    mapping: dict[str, str | None] = {}
-    for field_name, exact_terms, token_terms in _CSV_COLUMN_PATTERNS:
-        matched_idx: int | None = None
+    mapping: dict[str, str | None] = {field_name: None for field_name, _, _ in _CSV_COLUMN_PATTERNS}
+
+    # Pass 1: exact normalized matches across all fields before any token/substring matching.
+    for field_name, exact_terms, _ in _CSV_COLUMN_PATTERNS:
         for idx, norm in enumerate(normalized):
             if idx in used or not norm:
                 continue
             if norm in exact_terms:
-                matched_idx = idx
+                used.add(idx)
+                mapping[field_name] = headers[idx]
                 break
-        if matched_idx is None:
-            for idx, norm in enumerate(normalized):
-                if idx in used or not norm:
-                    continue
-                if field_name == "time_col" and ("timestamp" in norm or "timepoint" in norm):
-                    continue
-                tokens = set(norm.split("_"))
-                if any(term in tokens or (len(term) >= 4 and term in norm) for term in token_terms):
-                    matched_idx = idx
+
+    # Pass 2: token/substring matches only on remaining unassigned fields and columns.
+    for field_name, _, token_terms in _CSV_COLUMN_PATTERNS:
+        if mapping[field_name] is not None:
+            continue
+        token_only = _EXACT_TOKEN_ONLY_TERMS.get(field_name, frozenset())
+        for idx, norm in enumerate(normalized):
+            if idx in used or not norm:
+                continue
+            if field_name == "time_col" and ("timestamp" in norm or "timepoint" in norm):
+                continue
+            tokens = set(norm.split("_"))
+            if (
+                field_name == "score_col"
+                and "risk" in tokens
+                and (tokens & _SCORE_RISK_CATEGORY_TOKENS)
+            ):
+                continue
+            matched = False
+            for term in token_terms:
+                if term in token_only:
+                    if term in tokens:
+                        matched = True
+                        break
+                elif term in tokens or (len(term) >= 4 and term in norm):
+                    matched = True
                     break
-        if matched_idx is not None:
-            used.add(matched_idx)
-            mapping[field_name] = headers[matched_idx]
-        else:
-            mapping[field_name] = None
+            if matched:
+                used.add(idx)
+                mapping[field_name] = headers[idx]
+                break
     return mapping
 
 
@@ -316,7 +345,7 @@ def inspect_csv_header(
         preview_rows: list[list[str]] = []
         has_more_rows = False
         for row in reader:
-            if not row and not preview_rows:
+            if not row:
                 continue
             if len(preview_rows) >= max_preview_rows:
                 has_more_rows = True

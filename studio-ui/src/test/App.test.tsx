@@ -162,6 +162,8 @@ describe("App shell and navigation", () => {
     }
 
     expect(screen.getByTestId("header-active-model")).toHaveTextContent("pytorch_3d_cnn");
+    expect(screen.getByTestId("btn-open-load-data")).toHaveClass("text-[var(--accent-fg)]");
+    expect(screen.getByTestId("btn-open-load-data")).not.toHaveClass("text-white");
     expect(screen.getByText("Research Use Only")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Export JSON/i })).toHaveAttribute(
       "href",
