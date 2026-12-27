@@ -106,6 +106,7 @@ class TabularCohort:
     subgroups: tuple[str | None, ...] | None = None
     case_records: tuple[CaseRecord, ...] = ()
     lineage: tuple[ProcessingStep, ...] = ()
+    site_ids: tuple[str | None, ...] | None = None
 
     def __post_init__(self) -> None:
         """Validate cohort alignment, target domains, and freeze optional arrays."""
@@ -194,6 +195,23 @@ class TabularCohort:
                     f"TabularCohort.subgroups must have length {n_samples}, got {len(subgroups)}."
                 )
             object.__setattr__(self, "subgroups", subgroups)
+        if self.site_ids is not None:
+            site_ids = tuple(self.site_ids)
+            if len(site_ids) != n_samples:
+                raise ContractViolationError(
+                    f"TabularCohort.site_ids must have length {n_samples}, got {len(site_ids)}."
+                )
+            normalized_sites: list[str | None] = []
+            for site_val in site_ids:
+                if site_val is None:
+                    normalized_sites.append(None)
+                elif type(site_val) is str and site_val.strip():
+                    normalized_sites.append(site_val.strip())
+                else:
+                    raise ContractViolationError(
+                        "TabularCohort.site_ids entries must be non-empty strings or None."
+                    )
+            object.__setattr__(self, "site_ids", tuple(normalized_sites))
         case_records = tuple(self.case_records)
         if case_records and len(case_records) != n_samples:
             raise ContractViolationError(
@@ -265,6 +283,7 @@ def load_cohort_csv(
     label_col: str | None = None,
     score_col: str | None = None,
     subgroup_col: str | None = None,
+    site_col: str | None = None,
     patient_col: str | None = None,
     time_unit: str = "months",
     cohort_name: str | None = None,
@@ -294,6 +313,10 @@ def load_cohort_csv(
     subgroup_col : str | None, optional
         Optional column name containing subgroup labels (missing entries are
         preserved as ``None``).
+    site_col : str | None, optional
+        Optional column name containing source-site labels (missing entries are
+        preserved as ``None``). Site labels are kept separate from biological or
+        clinical subgroup labels.
     patient_col : str | None, optional
         Optional column name used strictly for patient-level grouping before
         replacing distinct values with sequential ``PAT_0000`` pseudonyms.
@@ -346,6 +369,7 @@ def load_cohort_csv(
                 ("label_col", label_col),
                 ("score_col", score_col),
                 ("subgroup_col", subgroup_col),
+                ("site_col", site_col),
                 ("patient_col", patient_col),
             )
             reserved: set[str] = set()
@@ -484,6 +508,13 @@ def load_cohort_csv(
             None if _is_missing_token(row[g_idx]) else row[g_idx].strip() for row in rows
         )
 
+    site_ids: tuple[str | None, ...] | None = None
+    if site_col is not None:
+        site_idx = col_index[site_col]
+        site_ids = tuple(
+            None if _is_missing_token(row[site_idx]) else row[site_idx].strip() for row in rows
+        )
+
     step = ProcessingStep(
         name="datasets.load_cohort_csv",
         parameters={
@@ -495,6 +526,7 @@ def load_cohort_csv(
             "has_labels": label_col is not None,
             "has_scores": score_col is not None,
             "has_subgroups": subgroup_col is not None,
+            "has_sites": site_col is not None,
         },
     )
     features = FeatureTable(
@@ -530,6 +562,7 @@ def load_cohort_csv(
         subgroups=subgroups,
         case_records=case_records,
         lineage=(step,),
+        site_ids=site_ids,
     )
 
 

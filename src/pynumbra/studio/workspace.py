@@ -8,6 +8,7 @@ import importlib
 import importlib.util
 import json
 import math
+import numbers
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -134,6 +135,8 @@ class TabularLoadFn(Protocol):
         subgroup_col: str | None = None,
         patient_col: str | None = None,
         time_unit: str = "months",
+        site_col: str | None = None,
+        survival_horizon: float | None = None,
     ) -> StudioSession:
         """Load a cBioPortal JSON or CSV cohort from ``path`` into a :class:`StudioSession`."""
         ...
@@ -1618,6 +1621,9 @@ class StudioWorkspace:
                 tabular_cohort=existing.tabular_cohort,
                 stratified_km=existing.stratified_km,
                 survival_endpoints=existing.survival_endpoints,
+                site_survival=existing.site_survival,
+                survival_dca=existing.survival_dca,
+                survival_recalibration=existing.survival_recalibration,
                 _cached_sections=cached_sections,
             )
             self._preset_key = "dicom_study"
@@ -1635,6 +1641,8 @@ class StudioWorkspace:
         subgroup_col: str | None = None,
         patient_col: str | None = None,
         time_unit: str = "months",
+        site_col: str | None = None,
+        survival_horizon: float | None = None,
     ) -> dict[str, Any]:
         """Delegate tabular / multi-omic cohort loading to the injected callback."""
         if self._tabular_loader is None:
@@ -1650,6 +1658,14 @@ class StudioWorkspace:
             raise InputError(f"Unsupported tabular format {fmt!r}; choose auto, cbioportal, csv.")
         if type(time_unit) is not str or not time_unit.strip():
             raise InputError("time_unit must be a non-empty string.")
+        raw_horizon: Any = survival_horizon
+        horizon_val: float | None = None
+        if raw_horizon is not None:
+            if isinstance(raw_horizon, bool) or not isinstance(raw_horizon, numbers.Real):
+                raise InputError("survival_horizon must be a finite positive number or None.")
+            horizon_val = float(raw_horizon)
+            if not math.isfinite(horizon_val) or horizon_val <= 0.0:
+                raise InputError("survival_horizon must be a finite positive number or None.")
 
         def _norm_opt_col(name: str, value: str | None) -> str | None:
             if value is None:
@@ -1667,8 +1683,10 @@ class StudioWorkspace:
             label_col=_norm_opt_col("label_col", label_col),
             score_col=_norm_opt_col("score_col", score_col),
             subgroup_col=_norm_opt_col("subgroup_col", subgroup_col),
+            site_col=_norm_opt_col("site_col", site_col),
             patient_col=_norm_opt_col("patient_col", patient_col),
             time_unit=time_unit.strip(),
+            survival_horizon=horizon_val,
         )
         with self._lock:
             self._session = new_sess
@@ -2005,6 +2023,9 @@ class StudioWorkspace:
             tabular_cohort=s.tabular_cohort,
             stratified_km=s.stratified_km,
             survival_endpoints=s.survival_endpoints,
+            site_survival=s.site_survival,
+            survival_dca=s.survival_dca,
+            survival_recalibration=s.survival_recalibration,
             _cached_sections=preserved_cache,
         )
 
@@ -2348,6 +2369,9 @@ class StudioWorkspace:
                 tabular_cohort=s.tabular_cohort,
                 stratified_km=s.stratified_km,
                 survival_endpoints=s.survival_endpoints,
+                site_survival=s.site_survival,
+                survival_dca=s.survival_dca,
+                survival_recalibration=s.survival_recalibration,
                 _cached_sections=preserved_cache,
             )
             return {

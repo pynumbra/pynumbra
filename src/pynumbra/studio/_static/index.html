@@ -472,6 +472,8 @@
             <label>Label Col: <input type="text" id="tab-label-col" placeholder="optional {0,1}" style="width:120px;" /></label>
             <label>Score Col: <input type="text" id="tab-score-col" placeholder="optional float" style="width:120px;" /></label>
             <label>Subgroup Col: <input type="text" id="tab-subgroup-col" placeholder="optional" style="width:120px;" /></label>
+            <label>Site Col: <input type="text" id="tab-site-col" placeholder="optional site" style="width:120px;" /></label>
+            <label>Survival Horizon: <input type="number" id="tab-survival-horizon" min="0" step="any" placeholder="optional &gt; 0" style="width:110px;" /></label>
             <label>Patient Col: <input type="text" id="tab-patient-col" placeholder="pseudonymized" style="width:120px;" /></label>
           </div>
         </details>
@@ -813,6 +815,7 @@ serve_studio(ws, open_browser=True)</pre>
           </table>
         </div>
         <div id="tabular-cohort-missingness" style="margin-top:14px;"></div>
+        <div id="tabular-cohort-audit" style="margin-top:14px;"></div>
       </div>
       <div class="card" id="subgroup-card" style="display:none;">
         <h3 id="subgroup-card-title">Subgroup Metric Breakdown</h3>
@@ -874,6 +877,21 @@ serve_studio(ws, open_browser=True)</pre>
           <div id="dvh-svg" class="svg-wrap"></div>
           <div id="dvh-table" class="table-scroll" style="margin-top:10px;"></div>
         </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Multi-Site Survival <span class="tab5-demo-badge"></span></h3>
+          <div id="site-survival-body" class="table-scroll"></div>
+        </div>
+        <div class="card">
+          <h3>Survival Decision Curve (Vickers) <span class="tab5-demo-badge"></span></h3>
+          <div id="sdca-svg" class="svg-wrap"></div>
+          <div id="sdca-stats" class="muted mono" style="margin-top:8px;"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>External Survival Recalibration (LSO Out-of-Sample) <span class="tab5-demo-badge"></span></h3>
+        <div id="survival-recal-body" class="table-scroll"></div>
       </div>
       <div class="card">
         <h3>Dose Prediction, Classification, Survival &amp; External Validation <span class="tab5-demo-badge"></span></h3>
@@ -2622,6 +2640,47 @@ serve_studio(ws, open_browser=True)</pre>
       });
     }
 
+    function renderCohortAuditHtml(audit, auditMeta = null) {
+      if (!audit) {
+        return "<p class='muted'>No cohort integrity audit available.</p>";
+      }
+      const sites = Array.isArray(audit.sites) ? audit.sites : [];
+      const crossSite = Array.isArray(audit.cross_site_patient_ids) ? audit.cross_site_patient_ids.length : 0;
+      let topSmdField = "—";
+      let topSmdVal = null;
+      Object.entries(audit.numeric_covariate_shift || {}).forEach(([field, summary]) => {
+        const val = summary && typeof summary.max_abs_smd === "number" && Number.isFinite(summary.max_abs_smd) ? Math.abs(summary.max_abs_smd) : null;
+        if (val !== null && (topSmdVal === null || val > topSmdVal)) {
+          topSmdVal = val;
+          topSmdField = field;
+        }
+      });
+      const smdTxt = topSmdVal === null ? "—" : `${esc(topSmdField)} (${fmt(topSmdVal, 3)})`;
+      const facts = [
+        ["Rows", String(audit.n_rows ?? "—")],
+        ["Unique cases", String(audit.n_unique_cases ?? "—")],
+        ["Unique patients", String(audit.n_unique_patients ?? "—")],
+        ["Sites", sites.length ? `${sites.length} (${sites.map(esc).join(", ")})` : "0 (site_col not supplied)"],
+        ["Cross-site patient collisions", String(crossSite)],
+        ["Placeholder rows", String(audit.placeholder_row_count ?? "—")],
+        ["Max missingness gap", fmt(audit.max_missingness_gap, 3)],
+        ["Max prevalence spread", fmt(audit.max_prevalence_spread, 3)],
+        ["Top covariate SMD", smdTxt],
+      ];
+      let html = `<h4>Cohort Integrity Audit</h4><div class="table-scroll"><table><thead><tr><th>Check</th><th>Value</th></tr></thead><tbody>`;
+      facts.forEach(([label, value]) => {
+        html += `<tr><td>${esc(label)}</td><td class="mono">${value}</td></tr>`;
+      });
+      html += `</tbody></table></div>`;
+      if (auditMeta && auditMeta.metadata_columns_truncated) {
+        html += `<div class="muted" style="margin-top:6px;">Audit metadata capped at ${esc(auditMeta.n_metadata_columns_included)} of ${esc(auditMeta.n_metadata_columns_total)} sorted feature columns.</div>`;
+      }
+      if (Array.isArray(audit.findings) && audit.findings.length) {
+        html += `<div style="margin-top:8px;">${_renderFindingsBanners(audit.findings)}</div>`;
+      }
+      return html;
+    }
+
     function renderTabularMissingnessHtml(tab) {
       if (!tab || !(tab.modalities || []).length) {
         return "<p class='muted'>No tabular / multi-omic cohort loaded.</p>";
@@ -2717,6 +2776,7 @@ serve_studio(ws, open_browser=True)</pre>
 
       renderTabularRows();
       document.getElementById("tabular-cohort-missingness").innerHTML = renderTabularMissingnessHtml(tab);
+      document.getElementById("tabular-cohort-audit").innerHTML = renderCohortAuditHtml(tab.cohort_audit, tab.cohort_audit_meta);
     }
 
     function renderTabularRows() {
@@ -3188,6 +3248,125 @@ serve_studio(ws, open_browser=True)</pre>
       }).join("");
     }
 
+    function renderSiteSurvival(ss) {
+      const wrap = document.getElementById("site-survival-body");
+      if (!wrap) return;
+      if (!ss) {
+        wrap.innerHTML = "<p class='muted'>No multi-site survival data in session.</p>";
+        return;
+      }
+      const pooledCi = (ss.pooled_c_index_ci_low != null && ss.pooled_c_index_ci_high != null)
+        ? ` [${fmt(ss.pooled_c_index_ci_low, 3)}, ${fmt(ss.pooled_c_index_ci_high, 3)}]`
+        : "";
+      const horizonTxt = ss.horizon_time == null ? "—" : fmt(ss.horizon_time, 3);
+      const predSrc = ss.predicted_survival_source ? ` | predicted survival: ${esc(ss.predicted_survival_source)}` : "";
+      let html = `<div class="banner banner-info" style="margin-bottom:8px;"><strong>Multi-site survival:</strong> horizon=${esc(horizonTxt)} (<code>${esc(ss.horizon_source || "unknown")}</code>) | sites=${esc(ss.n_sites)} | bootstrap=${esc(ss.n_bootstrap ?? "—")} (seed=${esc(ss.seed ?? "—")})${predSrc}. Site-stratified metrics are descriptive and depend on independent censoring.</div>`;
+      html += `<div class="mono muted" style="margin-bottom:6px;">pooled C=${fmt(ss.pooled_c_index, 3)}${pooledCi} | weighted within-site C=${fmt(ss.weighted_within_site_c_index, 3)} | gap=${fmt(ss.pooled_vs_within_site_gap, 3)} | worst site C=${fmt(ss.worst_site_c_index, 3)} | event-rate spread=${fmt(ss.event_rate_spread, 3)}</div>`;
+      html += `<div class="mono muted" style="margin-bottom:6px;">horizon IPCW AUROC=${fmt(ss.pooled_ipcw_auroc, 3)} | IPCW Brier=${fmt(ss.pooled_ipcw_brier_score, 3)} | pooled O/E=${fmt(ss.pooled_oe_ratio, 3)} | pooled observed event prob=${fmt(ss.pooled_observed_event_probability, 3)} | mean predicted=${fmt(ss.pooled_mean_predicted_event_probability, 3)}</div>`;
+      html += `<table><thead><tr><th>Site</th><th>n</th><th>Events</th><th>Event Rate</th><th>C-index</th><th>95% CI</th><th>IPCW AUROC</th><th>IPCW Brier</th><th>O/E</th></tr></thead><tbody>`;
+      (ss.site_summaries || []).forEach(row => {
+        const ci = (row.c_index_ci_low != null && row.c_index_ci_high != null)
+          ? `[${fmt(row.c_index_ci_low, 3)}, ${fmt(row.c_index_ci_high, 3)}]`
+          : "—";
+        html += `<tr><td><strong>${esc(row.site_id)}</strong></td><td class="mono">${esc(row.n_samples)}</td><td class="mono">${esc(row.n_events)}</td><td class="mono">${fmt(row.event_rate, 3)}</td><td class="mono">${fmt(row.c_index, 3)}</td><td class="mono">${ci}</td><td class="mono">${fmt(row.ipcw_auroc, 3)}</td><td class="mono">${fmt(row.ipcw_brier_score, 3)}</td><td class="mono">${fmt(row.oe_ratio, 3)}</td></tr>`;
+      });
+      html += `</tbody></table>`;
+      if (Array.isArray(ss.findings) && ss.findings.length) {
+        html += `<div style="margin-top:8px;">${_renderFindingsBanners(ss.findings)}</div>`;
+      }
+      wrap.innerHTML = html;
+    }
+
+    function renderSurvivalDca(dc) {
+      const svgEl = document.getElementById("sdca-svg");
+      const statsEl = document.getElementById("sdca-stats");
+      if (!svgEl || !statsEl) return;
+      if (!dc) {
+        svgEl.innerHTML = "<p class='muted'>No survival Decision Curve Analysis data in session.</p>";
+        statsEl.textContent = "";
+        return;
+      }
+      const ths = dc.thresholds || [];
+      const nbM = dc.net_benefit_model || [];
+      const nbA = dc.net_benefit_all || [];
+      const nbN = dc.net_benefit_none || [];
+      const base = typeof dc.observed_event_probability === "number" && Number.isFinite(dc.observed_event_probability)
+        ? dc.observed_event_probability
+        : 0.0;
+      if (!ths.length) {
+        svgEl.innerHTML = "<p class='muted'>No survival Decision Curve Analysis data in session.</p>";
+        statsEl.textContent = "";
+        return;
+      }
+      const minModel = Math.min(...nbM, 0);
+      const maxModel = Math.max(...nbM, base, 0.05);
+      const yMin = Math.max(-0.15, Math.min(-0.05, minModel - 0.04));
+      const yMax = Math.max(base + 0.06, maxModel + 0.04, 0.10);
+      const clippedAll = nbA.some(v => v < yMin);
+      const clippedModel = nbM.some(v => v < yMin);
+      const yTicks = [0, 1, 2, 3, 4].map(i => yMin + ((yMax - yMin) * i) / 4);
+      const horizonTxt = dc.horizon_time == null ? "—" : fmt(dc.horizon_time, 3);
+      const riskSrc = dc.risk_source || "score_col_probability";
+      const findingsHtml = _renderFindingsBanners(dc.findings);
+      svgEl.innerHTML = findingsHtml + `<div id="sdca-svg-inner"></div>`;
+      renderAxisPlot("sdca-svg-inner", {
+        xMin: 0, xMax: 1, yMin: yMin, yMax: yMax,
+        xTicks: [0, 0.2, 0.4, 0.6, 0.8, 1.0],
+        yTicks: yTicks,
+        xLabel: "Threshold Probability (p_t)",
+        yLabel: "Net Benefit",
+        xFormat: v => v.toFixed(2),
+        yFormat: v => v.toFixed(2),
+        refLines: [{ type: "h", value: 0.0, color: "#94a3b8", dash: "", width: 1.0 }],
+        series: [
+          { name: "Model", xs: ths, ys: nbM, color: "#00d2ff", width: 2.3, markers: true, markerRadius: 2.6 },
+          { name: "Treat-All", xs: ths, ys: nbA, color: "#f59e0b", width: 1.8, dash: "4,3" },
+          { name: "Treat-None", xs: ths, ys: nbN, color: "#64748b", width: 1.5, dash: "2,3" },
+        ],
+        legendHtml: _renderLegend([
+          { color: "#00d2ff", label: clippedModel ? "Model (clipped below yMin)" : "Model" },
+          { color: "#f59e0b", dash: true, label: clippedAll ? "Treat-All (clipped below yMin)" : "Treat-All" },
+          { color: "#64748b", dash: true, label: "Treat-None (NB = 0)" },
+        ]),
+        tooltipFormatter: pt =>
+          `<strong>${esc(pt.seriesName)}</strong><br/>p_t=${pt.x.toFixed(2)}, NB=${pt.y.toFixed(3)}`,
+      });
+      const clipNotes = [];
+      if (clippedModel) clipNotes.push(`Model clipped below ${yMin.toFixed(2)}`);
+      if (clippedAll) clipNotes.push(`Treat-All tail clipped below ${yMin.toFixed(2)}`);
+      statsEl.textContent =
+        `n=${dc.n_samples} | horizon=${horizonTxt} (${dc.horizon_source || "unknown"}) | observed event probability=${fmt(base * 100, 1)}% | risk source=${riskSrc}${clipNotes.length ? " | " + clipNotes.join("; ") : ""}`;
+    }
+
+    function renderSurvivalRecalibration(rec) {
+      const wrap = document.getElementById("survival-recal-body");
+      if (!wrap) return;
+      if (!rec) {
+        wrap.innerHTML = "<p class='muted'>No out-of-sample survival recalibration data in session.</p>";
+        return;
+      }
+      const fmtOpt = (v, d = 3) => (v == null ? "—" : fmt(v, d));
+      const horizonTxt = rec.horizon_time == null ? "—" : fmt(rec.horizon_time, 3);
+      let html = `<div class="banner banner-info" style="margin-bottom:8px;"><strong>Leave-site-out out-of-sample recalibration:</strong> mode=<code>${esc(rec.evaluation_mode || "leave_site_out_oof")}</code>, method=<code>${esc(rec.method || "slope_intercept")}</code>, horizon=${esc(horizonTxt)} (<code>${esc(rec.horizon_source || "unknown")}</code>), sites=${esc(rec.n_sites ?? "—")}. Calibrators are fit on training sites only and applied once to the held-out site; results assume independent censoring and a single horizon.</div>`;
+      const renderCal = (label, cal) => {
+        if (!cal) return `<div class="mono muted" style="margin-bottom:4px;">${esc(label)}: unavailable (scores are outside [0, 1] and are not probabilities).</div>`;
+        return `<div class="mono muted" style="margin-bottom:4px;">${esc(label)}: O/E=${fmtOpt(cal.oe_ratio)} | calibration-in-the-large=${fmtOpt(cal.calibration_in_the_large)} | slope=${fmtOpt(cal.calibration_slope)} | intercept=${fmtOpt(cal.calibration_intercept)} | IPCW Brier=${fmtOpt(cal.ipcw_brier_score)} | observed=${fmtOpt(cal.observed_event_probability)} | mean predicted=${fmtOpt(cal.mean_predicted_event_probability)}</div>`;
+      };
+      html += renderCal("Held-out recalibrated calibration", rec.recalibrated_calibration || null);
+      html += renderCal("Raw score calibration", rec.raw_calibration || null);
+      html += `<table><thead><tr><th>Fold</th><th>Held-out Site</th><th>n Train</th><th>n Test</th><th>Intercept</th><th>Slope</th><th>Train Obs Event Prob</th><th>Held-out O/E</th><th>Held-out Brier</th><th>Held-out Pred Event Prob</th><th>Held-out Obs Event Prob</th></tr></thead><tbody>`;
+      (rec.folds || []).forEach(fold => {
+        const recal = fold.recalibrator || {};
+        const cal = fold.calibration || {};
+        html += `<tr><td class="mono">${esc(fold.fold_id)}</td><td><strong>${esc(fold.held_out_site ?? "—")}</strong></td><td class="mono">${esc(fold.n_train)}</td><td class="mono">${esc(fold.n_test)}</td><td class="mono">${fmtOpt(recal.intercept)}</td><td class="mono">${fmtOpt(recal.slope)}</td><td class="mono">${fmtOpt(recal.observed_event_probability)}</td><td class="mono">${fmtOpt(cal.oe_ratio)}</td><td class="mono">${fmtOpt(cal.ipcw_brier_score)}</td><td class="mono">${fmtOpt(cal.mean_predicted_event_probability)}</td><td class="mono">${fmtOpt(cal.observed_event_probability)}</td></tr>`;
+      });
+      html += `</tbody></table>`;
+      if (Array.isArray(rec.findings) && rec.findings.length) {
+        html += `<div style="margin-top:8px;">${_renderFindingsBanners(rec.findings)}</div>`;
+      }
+      wrap.innerHTML = html;
+    }
+
     function renderAnalytics(an) {
       an = an || {};
       const isDemo = Boolean(state.overview?.is_synthetic_demo);
@@ -3214,6 +3393,9 @@ serve_studio(ws, open_browser=True)</pre>
       document.getElementById("dca-stats").textContent = "";
       document.getElementById("dvh-svg").innerHTML = "<p class='muted'>No DVH curves in session.</p>";
       document.getElementById("dvh-table").innerHTML = "";
+      renderSiteSurvival(null);
+      renderSurvivalDca(null);
+      renderSurvivalRecalibration(null);
 
       const clsCi = an.classification_ci || null;
       const aurocCiLabel = clsCi && clsCi.auroc_ci_low != null ? _formatCi(clsCi.auroc_ci_low, clsCi.auroc_ci_high, 3, clsCi.ci_level) : "";
@@ -3661,6 +3843,11 @@ serve_studio(ws, open_browser=True)</pre>
             `n=${dc.n_samples} | prevalence=${fmt((dc.prevalence || 0) * 100, 1)}%${clipNotes.length ? " | " + clipNotes.join("; ") : ""}`;
         }
       }
+
+      // 7b. Multi-Site Survival, Survival DCA, and Out-of-Sample Recalibration
+      if (an.site_survival) renderSiteSurvival(an.site_survival);
+      if (an.survival_dca) renderSurvivalDca(an.survival_dca);
+      if (an.survival_recalibration) renderSurvivalRecalibration(an.survival_recalibration);
 
       // 8. Cumulative DVH Curves
       const dvhs = Object.entries(an.dvh_curves || {});
@@ -4232,8 +4419,10 @@ serve_studio(ws, open_browser=True)</pre>
           label_col: optVal("tab-label-col"),
           score_col: optVal("tab-score-col"),
           subgroup_col: optVal("tab-subgroup-col"),
+          site_col: optVal("tab-site-col"),
           patient_col: optVal("tab-patient-col"),
           time_unit: (document.getElementById("tab-time-unit")?.value || "months").trim() || "months",
+          survival_horizon: optVal("tab-survival-horizon") === null ? null : Number(optVal("tab-survival-horizon")),
         };
         btn.disabled = true;
         setToast(msg, `Loading tabular cohort ${folderBasename(pathVal)}...`);

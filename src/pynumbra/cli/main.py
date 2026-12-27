@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import numbers
 import re
 import sys
 from collections import Counter
@@ -27,11 +29,13 @@ from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.hashing import sha256_file
 from pynumbra.artifacts.manifest import CaseManifest, write_json_atomic, write_manifest
 from pynumbra.artifacts.run_manifest import build_run_manifest
+from pynumbra.core.cohort_audit import CohortRow, audit_cohort_integrity
 from pynumbra.core.dvh import compute_dvh
 from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import GeometryTolerance
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import SpatialImage
+from pynumbra.core.splits import CaseRecord, leave_site_out_splits
 from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import (
     GeometryError,
@@ -46,12 +50,20 @@ from pynumbra.evaluation.classification import (
     compute_classification_curves,
     evaluate_classification,
 )
-from pynumbra.evaluation.decision import DecisionCurveResult, decision_curve_analysis
+from pynumbra.evaluation.decision import (
+    DecisionCurveResult,
+    decision_curve_analysis,
+    survival_decision_curve_analysis,
+)
+from pynumbra.evaluation.external import evaluate_site_survival
 from pynumbra.evaluation.survival import (
     KaplanMeierResult,
     SurvivalMetrics,
+    apply_survival_recalibrator,
     compute_kaplan_meier,
+    evaluate_horizon_survival_calibration,
     evaluate_survival,
+    fit_survival_recalibrator,
 )
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.datasets import load_cbioportal_study_json, load_cohort_csv
@@ -421,6 +433,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional subgroup column name when using --cohort-csv.",
     )
     studio_p.add_argument(
+        "--site-col",
+        default=None,
+        help=(
+            "Optional source-site column name (kept separate from subgroup_col) "
+            "when using --cohort-csv."
+        ),
+    )
+    studio_p.add_argument(
         "--patient-col",
         default=None,
         help=(
@@ -432,6 +452,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--time-unit",
         default="months",
         help="Time unit label for survival curves when using --cohort-csv (default: months).",
+    )
+    studio_p.add_argument(
+        "--survival-horizon",
+        type=float,
+        default=None,
+        help=(
+            "Optional positive finite survival horizon in --time-unit for multi-site "
+            "survival, survival DCA, and leave-site-out recalibration "
+            "(default: median observed follow-up)."
+        ),
     )
     studio_p.add_argument(
         "--series",
@@ -1570,6 +1600,384 @@ def _build_cbioportal_stratified_km(
     return out
 
 
+_COHORT_AUDIT_MAX_METADATA_COLUMNS = 25
+_SITE_SURVIVAL_N_BOOTSTRAP = 100
+_SITE_SURVIVAL_SEED = 0
+
+
+def _validate_survival_horizon(value: Any) -> float | None:
+    """Validate an optional positive finite survival horizon."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise InputError("survival_horizon must be a finite positive number or None.")
+    horizon = float(value)
+    if not math.isfinite(horizon) or horizon <= 0.0:
+        raise InputError("survival_horizon must be a finite positive number or None.")
+    return horizon
+
+
+def _build_cohort_audit_rows(
+    table: FeatureTable,
+    *,
+    sample_ids: Sequence[str],
+    patient_ids: Sequence[str],
+    site_ids: Sequence[str | None] | None,
+    labels: NDArray[np.int64] | None,
+    event_observed: NDArray[np.int64] | None,
+) -> tuple[list[CohortRow], dict[str, Any]]:
+    """Build pseudonymous, bounded-metadata rows for full-cohort integrity auditing."""
+    sorted_names = sorted(set(table.feature_names))
+    included_names = sorted_names[:_COHORT_AUDIT_MAX_METADATA_COLUMNS]
+    col_index = {name: idx for idx, name in enumerate(table.feature_names)}
+    rows: list[CohortRow] = []
+    for i, (sid, pid) in enumerate(zip(sample_ids, patient_ids, strict=True)):
+        metadata: dict[str, Any] = {}
+        for name in included_names:
+            val = float(table.values[i, col_index[name]])
+            metadata[name] = val if math.isfinite(val) else None
+        if labels is not None:
+            label_val: int | None = int(labels[i])
+        elif event_observed is not None:
+            label_val = int(event_observed[i])
+        else:
+            label_val = None
+        rows.append(
+            CohortRow(
+                case_id=sid,
+                patient_id=pid,
+                site_id=(site_ids[i] if site_ids is not None else None),
+                label=label_val,
+                metadata=metadata,
+            )
+        )
+    audit_meta: dict[str, Any] = {
+        "n_metadata_columns_total": len(sorted_names),
+        "n_metadata_columns_included": len(included_names),
+        "metadata_columns": list(included_names),
+        "metadata_columns_truncated": len(sorted_names) > _COHORT_AUDIT_MAX_METADATA_COLUMNS,
+    }
+    return rows, audit_meta
+
+
+def _resolve_site_ids(
+    site_ids: Sequence[str | None] | None,
+) -> tuple[list[str] | None, str | None, str | None]:
+    """Return complete site labels plus skip reason metadata when unusable."""
+    if site_ids is None:
+        return None, "no_site_col", "site_col was not supplied"
+    missing = sum(1 for site in site_ids if site is None or not str(site).strip())
+    if missing > 0:
+        return None, "missing_site_values", f"site_col has {missing} row(s) with missing values"
+    distinct = sorted({str(site).strip() for site in site_ids})
+    if len(distinct) < 2:
+        return (
+            None,
+            "insufficient_sites",
+            f"site_col provides {len(distinct)} distinct site(s); at least 2 are required",
+        )
+    return [str(site).strip() for site in site_ids], None, None
+
+
+def _skip_track_b_finding(findings: list[Finding], *, code: str, message: str) -> None:
+    """Append an explicit info finding when a Track B analysis is skipped."""
+    findings.append(Finding(code=code, severity="info", message=message))
+
+
+def _compute_track_b_survival_payloads(
+    *,
+    sample_ids: Sequence[str],
+    patient_ids: Sequence[str],
+    times: NDArray[np.float64],
+    events: NDArray[np.int64],
+    scores: NDArray[np.float64] | None,
+    site_ids: Sequence[str | None] | None,
+    survival_horizon: float | None,
+) -> tuple[
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    dict[str, Any],
+    list[Finding],
+]:
+    """Compute read-only multi-site survival, survival DCA, and leave-site-out recalibration."""
+    n_samples = int(times.shape[0])
+    skip_findings: list[Finding] = []
+    horizon: float | None
+    horizon_source: str | None
+    if survival_horizon is not None:
+        horizon = float(survival_horizon)
+        horizon_source = "explicit"
+    else:
+        median_time = float(np.median(times))
+        if math.isfinite(median_time) and median_time > 0.0:
+            horizon = median_time
+            horizon_source = "median_followup_default"
+        else:
+            horizon = None
+            horizon_source = None
+    horizon_info: dict[str, Any] = {"horizon_time": horizon, "horizon_source": horizon_source}
+    if horizon is None:
+        for prefix, label in (
+            ("site_survival", "Multi-site survival evaluation"),
+            ("survival_dca", "Survival decision curve analysis"),
+            ("survival_recalibration", "Leave-site-out survival recalibration"),
+        ):
+            _skip_track_b_finding(
+                skip_findings,
+                code=f"{prefix}_skipped_invalid_horizon",
+                message=(
+                    f"{label} skipped because the default median follow-up time is not "
+                    "positive; supply an explicit positive survival_horizon."
+                ),
+            )
+        return None, None, None, horizon_info, skip_findings
+
+    scores_arr = None if scores is None else np.asarray(scores, dtype=np.float64)
+    in_unit = bool(
+        scores_arr is not None
+        and bool(np.all(np.isfinite(scores_arr)))
+        and bool(np.all((scores_arr >= 0.0) & (scores_arr <= 1.0)))
+    )
+    resolved_sites, site_reason_code, site_reason_text = _resolve_site_ids(site_ids)
+
+    # 1. Strictly out-of-sample leave-site-out recalibration.
+    survival_recalibration: dict[str, Any] | None = None
+    recalibrated_survival: NDArray[np.float64] | None = None
+    if resolved_sites is None:
+        reason_code = site_reason_code or "missing_site_values"
+        reason_text = site_reason_text or "site metadata is unavailable"
+        _skip_track_b_finding(
+            skip_findings,
+            code=f"survival_recalibration_skipped_{reason_code}",
+            message=f"Leave-site-out survival recalibration skipped because {reason_text}.",
+        )
+    elif scores_arr is None:
+        _skip_track_b_finding(
+            skip_findings,
+            code="survival_recalibration_skipped_missing_scores",
+            message=(
+                "Leave-site-out survival recalibration skipped because risk scores are "
+                "required (supply score_col)."
+            ),
+        )
+    else:
+        try:
+            records = tuple(
+                CaseRecord(
+                    case_id=sample_ids[i],
+                    patient_id=patient_ids[i],
+                    site_id=resolved_sites[i],
+                )
+                for i in range(n_samples)
+            )
+            lso_plan = leave_site_out_splits(records)
+            index_by_case_id = {sid: i for i, sid in enumerate(sample_ids)}
+            s_cal_all = np.full(n_samples, np.nan, dtype=np.float64)
+            fold_payloads: list[dict[str, Any]] = []
+            fold_findings: list[Finding] = []
+            for fold in lso_plan.folds:
+                train_idx = np.asarray(
+                    [index_by_case_id[rec.case_id] for rec in fold.train], dtype=np.int64
+                )
+                test_idx = np.asarray(
+                    [index_by_case_id[rec.case_id] for rec in fold.test], dtype=np.int64
+                )
+                recalibrator = fit_survival_recalibrator(
+                    times[train_idx],
+                    events[train_idx],
+                    scores_arr[train_idx],
+                    horizon_time=horizon,
+                    method="slope_intercept",
+                )
+                s_cal_test = apply_survival_recalibrator(recalibrator, scores_arr[test_idx])
+                s_cal_all[test_idx] = s_cal_test
+                held_out_cal = evaluate_horizon_survival_calibration(
+                    times[test_idx],
+                    events[test_idx],
+                    s_cal_test,
+                    horizon_time=horizon,
+                )
+                raw_cal = (
+                    evaluate_horizon_survival_calibration(
+                        times[test_idx],
+                        events[test_idx],
+                        1.0 - scores_arr[test_idx],
+                        horizon_time=horizon,
+                    )
+                    if in_unit
+                    else None
+                )
+                fold_payloads.append(
+                    {
+                        "fold_id": fold.fold_id,
+                        "held_out_site": fold.held_out_site,
+                        "n_train": len(fold.train),
+                        "n_test": len(fold.test),
+                        "train_sites": sorted(
+                            {str(rec.site_id) for rec in fold.train if rec.site_id is not None}
+                        ),
+                        "recalibrator": recalibrator.to_dict(),
+                        "calibration": held_out_cal.to_dict(),
+                        "raw_calibration": raw_cal.to_dict() if raw_cal is not None else None,
+                    }
+                )
+                fold_findings.extend(held_out_cal.findings)
+                if raw_cal is not None:
+                    fold_findings.extend(raw_cal.findings)
+            if not bool(np.all(np.isfinite(s_cal_all))):
+                raise InputError(
+                    "Leave-site-out folds did not cover every row with an out-of-sample prediction."
+                )
+            pooled_recal = evaluate_horizon_survival_calibration(
+                times, events, s_cal_all, horizon_time=horizon
+            )
+            pooled_raw = (
+                evaluate_horizon_survival_calibration(
+                    times, events, 1.0 - scores_arr, horizon_time=horizon
+                )
+                if in_unit
+                else None
+            )
+            unique_findings: list[Finding] = []
+            seen_finding_keys: set[tuple[str, str]] = set()
+            all_fold_findings: list[Finding] = [*fold_findings, *pooled_recal.findings]
+            if pooled_raw is not None:
+                all_fold_findings.extend(pooled_raw.findings)
+            for finding in all_fold_findings:
+                finding_key = (finding.code, finding.message)
+                if finding_key not in seen_finding_keys:
+                    seen_finding_keys.add(finding_key)
+                    unique_findings.append(finding)
+            survival_recalibration = {
+                "evaluation_mode": "leave_site_out_oof",
+                "method": "slope_intercept",
+                "horizon_time": horizon,
+                "horizon_source": horizon_source,
+                "n_sites": len(fold_payloads),
+                "n_samples": n_samples,
+                "n_events": int(np.count_nonzero(events == 1)),
+                "folds": fold_payloads,
+                "recalibrated_calibration": pooled_recal.to_dict(),
+                "raw_calibration": pooled_raw.to_dict() if pooled_raw is not None else None,
+                "findings": [finding.to_dict() for finding in unique_findings],
+            }
+            recalibrated_survival = s_cal_all
+        except PyNumbraError as exc:
+            survival_recalibration = None
+            recalibrated_survival = None
+            _skip_track_b_finding(
+                skip_findings,
+                code="survival_recalibration_skipped_fold_fit_failed",
+                message=(
+                    "Leave-site-out survival recalibration skipped because a fold could not "
+                    f"be fit out of sample: {exc}"
+                ),
+            )
+
+    # 2. Multi-site survival evaluation.
+    site_survival: dict[str, Any] | None = None
+    if resolved_sites is None:
+        reason_code = site_reason_code or "missing_site_values"
+        reason_text = site_reason_text or "site metadata is unavailable"
+        _skip_track_b_finding(
+            skip_findings,
+            code=f"site_survival_skipped_{reason_code}",
+            message=f"Multi-site survival evaluation skipped because {reason_text}.",
+        )
+    elif scores_arr is None:
+        _skip_track_b_finding(
+            skip_findings,
+            code="site_survival_skipped_missing_scores",
+            message=(
+                "Multi-site survival evaluation skipped because finite risk scores are "
+                "required (supply score_col)."
+            ),
+        )
+    else:
+        try:
+            site_result = evaluate_site_survival(
+                times,
+                events,
+                scores_arr,
+                resolved_sites,
+                patient_ids=tuple(patient_ids),
+                predicted_survival=recalibrated_survival,
+                horizon_time=horizon,
+                n_bootstrap=_SITE_SURVIVAL_N_BOOTSTRAP,
+                seed=_SITE_SURVIVAL_SEED,
+            )
+            site_survival = {
+                **site_result.to_dict(),
+                "horizon_source": horizon_source,
+                "n_bootstrap": _SITE_SURVIVAL_N_BOOTSTRAP,
+                "seed": _SITE_SURVIVAL_SEED,
+                "predicted_survival_source": (
+                    "lso_recalibrated_out_of_sample" if recalibrated_survival is not None else None
+                ),
+            }
+        except PyNumbraError as exc:
+            site_survival = None
+            _skip_track_b_finding(
+                skip_findings,
+                code="site_survival_skipped_insufficient_data",
+                message=f"Multi-site survival evaluation skipped: {exc}",
+            )
+
+    # 3. Vickers survival decision curve analysis.
+    survival_dca: dict[str, Any] | None = None
+    if scores_arr is None:
+        _skip_track_b_finding(
+            skip_findings,
+            code="survival_dca_skipped_missing_scores",
+            message=(
+                "Survival decision curve analysis skipped because risk scores are required "
+                "unless out-of-sample recalibrated probabilities exist (supply score_col)."
+            ),
+        )
+    else:
+        dca_event_risk: NDArray[np.float64] | None
+        risk_source = ""
+        if in_unit:
+            dca_event_risk = scores_arr
+            risk_source = "score_col_probability"
+        elif recalibrated_survival is not None:
+            dca_event_risk = 1.0 - recalibrated_survival
+            risk_source = "lso_recalibrated_event_risk"
+        else:
+            dca_event_risk = None
+            _skip_track_b_finding(
+                skip_findings,
+                code="survival_dca_skipped_scores_out_of_unit_interval",
+                message=(
+                    "Survival decision curve analysis skipped because score_col values lie "
+                    "outside [0, 1] and no out-of-sample recalibrated event risk is "
+                    "available."
+                ),
+            )
+        if dca_event_risk is not None:
+            try:
+                dca_result = survival_decision_curve_analysis(
+                    times,
+                    events,
+                    dca_event_risk,
+                    horizon_time=horizon,
+                )
+                survival_dca = {
+                    **dca_result.to_dict(),
+                    "horizon_source": horizon_source,
+                    "risk_source": risk_source,
+                }
+            except PyNumbraError as exc:
+                survival_dca = None
+                _skip_track_b_finding(
+                    skip_findings,
+                    code="survival_dca_skipped_insufficient_data",
+                    message=f"Survival decision curve analysis skipped: {exc}",
+                )
+    return site_survival, survival_dca, survival_recalibration, horizon_info, skip_findings
+
+
 def _build_tabular_rows_preview(
     tables: Sequence[FeatureTable],
     *,
@@ -1627,10 +2035,18 @@ def _assemble_tabular_studio_session(
     label_col: str | None = None,
     score_col: str | None = None,
     subgroup_col: str | None = None,
+    site_col: str | None = None,
     patient_col: str | None = None,
     time_unit: str = "months",
+    survival_horizon: float | None = None,
 ) -> StudioSession:
     """Load a cBioPortal JSON or CSV cohort into a tabular-only :class:`StudioSession`."""
+    resolved_horizon = _validate_survival_horizon(survival_horizon)
+    resolved_site_col: str | None = None
+    if site_col is not None:
+        if type(site_col) is not str or not site_col.strip():
+            raise InputError("site_col must be a non-empty string or None.")
+        resolved_site_col = site_col.strip()
     target = path.expanduser()
     if not target.exists() or not target.is_file():
         raise InputError(f"Tabular cohort file does not exist: {target.name}")
@@ -1649,6 +2065,8 @@ def _assemble_tabular_studio_session(
             )
     elif norm_fmt not in {"cbioportal", "csv"}:
         raise InputError(f"Unsupported tabular format {fmt!r}; choose auto, cbioportal, or csv.")
+    if norm_fmt != "csv" and resolved_site_col is not None:
+        raise InputError("site_col is only supported for CSV cohorts.")
 
     source_sha256 = sha256_file(target)
     findings: list[Finding] = []
@@ -1660,6 +2078,15 @@ def _assemble_tabular_studio_session(
 
     stratified_km_map: dict[str, Any] = {}
     survival_endpoints_map: dict[str, Any] = {}
+    cohort_sample_ids: tuple[str, ...]
+    cohort_patient_ids: tuple[str, ...]
+    audit_profile: FeatureTable
+    audit_labels: NDArray[np.int64] | None
+    audit_event_observed: NDArray[np.int64] | None
+    track_b_times: NDArray[np.float64] | None = None
+    track_b_events: NDArray[np.int64] | None = None
+    track_b_scores: NDArray[np.float64] | None = None
+    track_b_site_ids: tuple[str | None, ...] | None = None
 
     if norm_fmt == "cbioportal":
         from pynumbra.studio.session import (
@@ -1669,6 +2096,15 @@ def _assemble_tabular_studio_session(
         cb_cohort = load_cbioportal_study_json(target)
         findings.extend(cb_cohort.findings)
         tables = (cb_cohort.clinical, cb_cohort.mutations, cb_cohort.transcriptomics)
+        cohort_sample_ids = cb_cohort.sample_ids
+        cohort_patient_ids = cb_cohort.patient_ids
+        audit_profile = cb_cohort.clinical
+        audit_labels = None
+        audit_event_observed = cb_cohort.event_observed
+        track_b_times = cb_cohort.event_times_months
+        track_b_events = cb_cohort.event_observed
+        track_b_scores = None
+        track_b_site_ids = None
         modalities = [_summarize_feature_table(t) for t in tables]
         n_samples = len(cb_cohort.sample_ids)
         n_patients = len(set(cb_cohort.patient_ids))
@@ -1759,10 +2195,20 @@ def _assemble_tabular_studio_session(
             label_col=label_col,
             score_col=score_col,
             subgroup_col=subgroup_col,
+            site_col=resolved_site_col,
             patient_col=patient_col,
             time_unit=time_unit,
         )
         tables = (csv_cohort.features,)
+        cohort_sample_ids = csv_cohort.sample_ids
+        cohort_patient_ids = csv_cohort.patient_ids
+        audit_profile = csv_cohort.features
+        audit_labels = csv_cohort.labels
+        audit_event_observed = csv_cohort.event_observed
+        track_b_times = csv_cohort.event_times
+        track_b_events = csv_cohort.event_observed
+        track_b_scores = csv_cohort.scores
+        track_b_site_ids = csv_cohort.site_ids
         modalities = [_summarize_feature_table(csv_cohort.features)]
         n_samples = len(csv_cohort.sample_ids)
         n_patients = len(set(csv_cohort.patient_ids))
@@ -1865,6 +2311,51 @@ def _assemble_tabular_studio_session(
             "time_unit": resolved_time_unit,
         }
 
+    audit_rows, audit_meta = _build_cohort_audit_rows(
+        audit_profile,
+        sample_ids=cohort_sample_ids,
+        patient_ids=cohort_patient_ids,
+        site_ids=track_b_site_ids,
+        labels=audit_labels,
+        event_observed=audit_event_observed,
+    )
+    cohort_audit_result = audit_cohort_integrity(audit_rows)
+    if audit_meta["metadata_columns_truncated"]:
+        findings.append(
+            Finding(
+                code="cohort_audit_metadata_truncated",
+                severity="info",
+                message=(
+                    "Cohort audit metadata was capped at "
+                    f"{_COHORT_AUDIT_MAX_METADATA_COLUMNS} of "
+                    f"{audit_meta['n_metadata_columns_total']} sorted feature columns; "
+                    "remaining columns are excluded from cohort_audit."
+                ),
+            )
+        )
+
+    horizon_info: dict[str, Any] = {"horizon_time": None, "horizon_source": None}
+    site_survival_payload: dict[str, Any] | None = None
+    survival_dca_payload: dict[str, Any] | None = None
+    survival_recalibration_payload: dict[str, Any] | None = None
+    if has_survival and track_b_times is not None and track_b_events is not None:
+        (
+            site_survival_payload,
+            survival_dca_payload,
+            survival_recalibration_payload,
+            horizon_info,
+            track_b_findings,
+        ) = _compute_track_b_survival_payloads(
+            sample_ids=cohort_sample_ids,
+            patient_ids=cohort_patient_ids,
+            times=track_b_times,
+            events=track_b_events,
+            scores=track_b_scores,
+            site_ids=track_b_site_ids,
+            survival_horizon=resolved_horizon,
+        )
+        findings.extend(track_b_findings)
+
     n_features_total = sum(int(m["n_features"]) for m in modalities)
     tabular_payload: dict[str, Any] = {
         "format": norm_fmt,
@@ -1887,8 +2378,14 @@ def _assemble_tabular_studio_session(
         "n_rows_shown": len(rows_preview),
         "rows": rows_preview,
         "lineage": lineage_list,
+        "cohort_audit": cohort_audit_result.to_dict(),
+        "cohort_audit_meta": audit_meta,
+        "survival_horizon": horizon_info["horizon_time"],
+        "horizon_source": horizon_info["horizon_source"],
         "findings": [f.to_dict() for f in findings],
     }
+    manifest_params["site_col"] = resolved_site_col
+    manifest_params["survival_horizon"] = resolved_horizon
     run_m = build_run_manifest(
         run_id=f"studio_tabular_{source_sha256[:8]}",
         workflow="studio.tabular_load",
@@ -1905,6 +2402,10 @@ def _assemble_tabular_studio_session(
             "has_survival_c_index": surv_res is not None,
             "has_classification": cls_res is not None,
             "has_decision_curve": dca_res is not None,
+            "has_cohort_audit": True,
+            "has_site_survival": site_survival_payload is not None,
+            "has_survival_dca": survival_dca_payload is not None,
+            "has_survival_recalibration": survival_recalibration_payload is not None,
         },
         findings=tuple(findings),
     )
@@ -1921,6 +2422,9 @@ def _assemble_tabular_studio_session(
         is_synthetic_demo=False,
         stratified_km=stratified_km_map,
         survival_endpoints=survival_endpoints_map,
+        site_survival=site_survival_payload,
+        survival_dca=survival_dca_payload,
+        survival_recalibration=survival_recalibration_payload,
     )
 
 
@@ -1933,8 +2437,10 @@ def _load_tabular_for_studio(
     label_col: str | None = None,
     score_col: str | None = None,
     subgroup_col: str | None = None,
+    site_col: str | None = None,
     patient_col: str | None = None,
     time_unit: str = "months",
+    survival_horizon: float | None = None,
 ) -> StudioSession:
     return _assemble_tabular_studio_session(
         Path(path),
@@ -1944,8 +2450,10 @@ def _load_tabular_for_studio(
         label_col=label_col,
         score_col=score_col,
         subgroup_col=subgroup_col,
+        site_col=site_col,
         patient_col=patient_col,
         time_unit=time_unit,
+        survival_horizon=survival_horizon,
     )
 
 
@@ -1958,6 +2466,8 @@ def _handle_studio(args: argparse.Namespace) -> int:
             args.cbioportal,
             fmt="cbioportal",
             time_unit=str(args.time_unit),
+            site_col=args.site_col,
+            survival_horizon=args.survival_horizon,
         )
         preset_key = "tabular_cohort"
     elif args.cohort_csv is not None:
@@ -1969,8 +2479,10 @@ def _handle_studio(args: argparse.Namespace) -> int:
             label_col=args.label_col,
             score_col=args.score_col,
             subgroup_col=args.subgroup_col,
+            site_col=args.site_col,
             patient_col=args.patient_col,
             time_unit=str(args.time_unit),
+            survival_horizon=args.survival_horizon,
         )
         preset_key = "tabular_cohort"
     elif args.session is not None:

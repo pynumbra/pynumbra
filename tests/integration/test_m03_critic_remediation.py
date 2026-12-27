@@ -149,6 +149,59 @@ def test_real_hnsc_tcga_mutation_missingness_and_stratified_km() -> None:
     assert sum(r["n_events"] for r in dfs_ep["kaplan_meier_at_risk_summary"]) == 35
     assert sum(r["n_censored"] for r in dfs_ep["kaplan_meier_at_risk_summary"]) == 52
 
+    # Stage 2: full-row cohort audit on the real cohort is bounded and privacy-preserving.
+    audit = tab["cohort_audit"]
+    assert audit["n_rows"] == 120
+    assert audit["n_unique_cases"] == 120
+    assert audit["n_unique_patients"] == 120
+    assert audit["sites"] == ["__unspecified__"]
+    assert len(audit["metadata_columns"]) <= 25
+    assert "EGFR" not in audit["metadata_columns"]
+    assert "TP53" not in audit["metadata_columns"]
+    assert tab["cohort_audit_meta"]["metadata_columns_truncated"] is False
+    assert an["site_survival"] is None
+    assert an["survival_dca"] is None
+    assert an["survival_recalibration"] is None
+    skip_codes = {f["code"] for f in tab["findings"]}
+    assert "site_survival_skipped_no_site_col" in skip_codes
+    assert "survival_dca_skipped_missing_scores" in skip_codes
+    assert "survival_recalibration_skipped_no_site_col" in skip_codes
+
+    raw_source = json.loads(hnsc_path.read_text(encoding="utf-8"))
+    raw_patient_ids = [str(pid) for pid in raw_source["patient_ids"]]
+    host_dir = str(hnsc_path.resolve().parent)
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        saved_text = sess.save(Path(tmp_dir) / "saved").read_text(encoding="utf-8")
+        saved_obj = json.loads(saved_text)
+        assert saved_obj["schema_version"] == "2.0"
+        assert saved_obj["tabular_cohort"]["cohort_audit"]["n_rows"] == 120
+        assert saved_obj["analytics"]["site_survival"] is None
+        assert saved_obj["analytics"]["survival_dca"] is None
+        assert saved_obj["analytics"]["survival_recalibration"] is None
+
+    server = create_studio_server(sess, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urllib.request.urlopen(f"{base}/api/tabular", timeout=10) as resp:
+            http_tab_text = resp.read().decode("utf-8")
+        with urllib.request.urlopen(f"{base}/api/analytics", timeout=10) as resp:
+            http_an_text = resp.read().decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+    http_tab_obj = json.loads(http_tab_text)
+    assert http_tab_obj["cohort_audit"]["n_rows"] == 120
+    assert len(http_tab_obj["cohort_audit"]["metadata_columns"]) <= 25
+    for payload_text in (saved_text, http_tab_text, http_an_text):
+        assert host_dir not in payload_text
+        for raw_pid in raw_patient_ids:
+            assert raw_pid not in payload_text
+
 
 def test_analytics_payload_enriches_missing_endpoint_at_risk_summary() -> None:
     raw_rows = [

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Surfaced ADR-0026 cohort integrity auditing and ADR-0027 multi-site survival, Vickers survival decision curves, and leave-site-out survival recalibration in read-only PyNumbra Studio Tab 4/Tab 5 views under additive `schema_version: "2.0"` payloads: optional `site_col` (`TabularCohort.site_ids`, CLI `--site-col`, HTTP `site_col`) and positive finite `survival_horizon` (`--survival-horizon`, HTTP `survival_horizon`), full-row `cohort_audit` with pseudonymized IDs and a 25-column metadata cap, `site_survival` (`n_bootstrap=100`, `seed=0`), `survival_dca`, and strictly out-of-sample leave-site-out `survival_recalibration` with explicit skip `Finding` entries for missing prerequisites. Legacy v2.0 sessions and existing CSV/cBioPortal callers remain compatible.
+
 ### Changed
 
 - Reconciled the `reference` dependency group, CI reference job, and `PYNUMBRA_REQUIRE_REFERENCE=1` pre-flight gate: added `lifelines>=0.30`, `nibabel>=5.0`, and `scikit-learn>=1.5` alongside `simpleitk>=2.5` in `[dependency-groups].reference`, updated the `reference` marker description, and made `tests/conftest.py` fail loudly when any required reference library is missing so no `tests/reference/` check can silently skip. Runtime dependencies remain `numpy>=2.0` and `pydicom>=3.0` only.

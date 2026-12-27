@@ -3357,6 +3357,35 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
         for ukey in raw_unique_keys:
             assert ukey not in blob, f"Raw uniquePatientKey leaked in {label}!"
 
+    # CA-003: cohort audit populates from full pseudonymous rows with bounded metadata,
+    # while Track B stays null with explicit skip findings when site_col/scores are absent.
+    audit = tab["cohort_audit"]
+    assert audit["n_rows"] == 12
+    assert audit["n_unique_patients"] == 12
+    assert audit["sites"] == ["__unspecified__"]
+    assert len(audit["metadata_columns"]) <= 25
+    assert "EGFR" not in audit["metadata_columns"]
+    assert "TP53" not in audit["metadata_columns"]
+    assert "CD274" not in audit["metadata_columns"]
+    assert tab["cohort_audit_meta"]["metadata_columns_truncated"] is False
+    assert an["site_survival"] is None
+    assert an["survival_dca"] is None
+    assert an["survival_recalibration"] is None
+    skip_codes = {f["code"] for f in tab["findings"]}
+    assert "site_survival_skipped_no_site_col" in skip_codes
+    assert "survival_dca_skipped_missing_scores" in skip_codes
+    assert "survival_recalibration_skipped_no_site_col" in skip_codes
+    saved_text = (export_dir / "session.json").read_text(encoding="utf-8")
+    saved_obj = json.loads(saved_text)
+    assert saved_obj["schema_version"] == "2.0"
+    assert saved_obj["analytics"]["site_survival"] is None
+    assert saved_obj["analytics"]["survival_dca"] is None
+    assert saved_obj["analytics"]["survival_recalibration"] is None
+    assert saved_obj["tabular_cohort"]["cohort_audit"]["n_rows"] == 12
+    assert host_dir not in saved_text
+    for raw_key in raw_unique_keys:
+        assert raw_key not in saved_text
+
     # RunManifest records SHA-256 without host paths
     manifests = cli_sess.manifests_payload()
     assert len(manifests) == 1
@@ -3425,6 +3454,21 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
         assert http_tab["n_samples"] == 12
         assert http_tab["n_events"] == 6
         assert "TCGA-" not in json.dumps(http_tab)
+        assert http_tab["cohort_audit"]["n_rows"] == 12
+        assert len(http_tab["cohort_audit"]["metadata_columns"]) <= 25
+        st_an, _ct, an_rb = _http_get(f"{base}/api/analytics")
+        http_an = json.loads(an_rb)
+        assert st_an == 200
+        assert http_an["site_survival"] is None
+        assert http_an["survival_dca"] is None
+        assert http_an["survival_recalibration"] is None
+        tab_text = tab_rb.decode("utf-8")
+        an_text = an_rb.decode("utf-8")
+        assert host_dir not in tab_text
+        assert host_dir not in an_text
+        for raw_key in raw_unique_keys:
+            assert raw_key not in tab_text
+            assert raw_key not in an_text
 
         # Imaging-only routes return explicit HTTP 422 (never IndexError / 500)
         for route in ("/api/explorer/overview", "/api/explorer/layer?layer=relu"):
@@ -3582,3 +3626,623 @@ def test_studio_tabular_csv_cli_curves_subgroup_missingness_and_ui_contract(
     assert raw_an["decision_curve"] is None
     raw_codes = {f["code"] for f in raw_sess.manifests_payload()[0]["findings"]}
     assert "dca_skipped_scores_out_of_unit_interval" in raw_codes
+
+
+def _write_track_b_csv(
+    path: Path,
+    *,
+    with_site: bool,
+    in_unit: bool,
+    extra_features: int = 0,
+) -> None:
+    """Write a deterministic 16-row, two-site cohort CSV for Track A/B tests."""
+    times = [2.0, 4.0, 6.0, 8.0, 15.0, 18.0, 22.0, 26.0]
+    scores_unit = [0.92, 0.85, 0.78, 0.70, 0.35, 0.28, 0.18, 0.10]
+    scores_raw = [2.4, 1.7, 1.2, 0.8, -0.6, -0.9, -1.4, -1.8]
+    header = ["patient_id"]
+    if with_site:
+        header.append("site_id")
+    header += ["age", "marker_a"]
+    header += [f"f_{i:02d}" for i in range(extra_features)]
+    header += ["fu_time", "event", "label", "risk_score"]
+    lines = [",".join(header)]
+    score_values = scores_unit if in_unit else scores_raw
+    for site_i, site in enumerate(("site_a", "site_b")):
+        for row_i in range(8):
+            row = [f"RAW_ID_{site_i}_{row_i}"]
+            if with_site:
+                row.append(site)
+            row.append(str(45 + site_i * 5 + row_i))
+            row.append("" if (site_i == 0 and row_i == 3) else f"{row_i}.5")
+            row.extend(f"{j}.0" for j in range(extra_features))
+            row.extend(
+                [
+                    str(times[row_i]),
+                    "1" if row_i < 4 else "0",
+                    "1" if row_i < 4 else "0",
+                    str(score_values[row_i]),
+                ]
+            )
+            lines.append(",".join(row))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_studio_track_a_b_csv_site_col_horizon_roundtrip_and_legacy_reload(
+    tmp_path: Path,
+) -> None:
+    """Track A/B CSV surfacing: site_col, horizon, LSO gating, legacy reload, preservation."""
+    from pynumbra import SpatialGeometry, SpatialImage, StudioCaseBundle
+    from pynumbra.cli.main import _load_tabular_for_studio
+
+    csv_path = tmp_path / "track_b_sites.csv"
+    _write_track_b_csv(csv_path, with_site=True, in_unit=True)
+    export_dir = tmp_path / "track_b_export"
+    rc = main(
+        [
+            "studio",
+            "--cohort-csv",
+            str(csv_path),
+            "--time-col",
+            "fu_time",
+            "--event-col",
+            "event",
+            "--label-col",
+            "label",
+            "--score-col",
+            "risk_score",
+            "--site-col",
+            "site_id",
+            "--patient-col",
+            "patient_id",
+            "--survival-horizon",
+            "12",
+            "--export-demo",
+            str(export_dir),
+        ]
+    )
+    assert rc == 0
+    assert list(export_dir.rglob("*.npz")) == []
+    sess = StudioSession.load(export_dir)
+    tab = sess.tabular_payload()
+    an = sess.analytics_payload()
+    assert tab is not None
+    assert tab["survival_horizon"] == pytest.approx(12.0)
+    assert tab["horizon_source"] == "explicit"
+
+    audit = tab["cohort_audit"]
+    assert audit["n_rows"] == 16
+    assert audit["n_unique_cases"] == 16
+    assert audit["n_unique_patients"] == 16
+    assert audit["sites"] == ["site_a", "site_b"]
+    assert audit["cross_site_patient_ids"] == []
+    assert audit["placeholder_row_count"] == 0
+    assert audit["metadata_columns"] == ["age", "marker_a"]
+    assert tab["cohort_audit_meta"]["metadata_columns_truncated"] is False
+
+    ss = an["site_survival"]
+    assert ss is not None
+    assert ss["n_sites"] == 2
+    assert ss["horizon_time"] == pytest.approx(12.0)
+    assert ss["horizon_source"] == "explicit"
+    assert ss["n_bootstrap"] == 100
+    assert ss["seed"] == 0
+    assert ss["predicted_survival_source"] == "lso_recalibrated_out_of_sample"
+    assert [s["site_id"] for s in ss["site_summaries"]] == ["site_a", "site_b"]
+    assert ss["pooled_c_index"] is not None
+    assert ss["pooled_oe_ratio"] is not None
+
+    dca = an["survival_dca"]
+    assert dca is not None
+    assert dca["horizon_source"] == "explicit"
+    assert dca["risk_source"] == "score_col_probability"
+    assert "observed_event_probability" in dca
+    assert "prevalence" not in dca
+    assert len(dca["thresholds"]) == 19
+
+    recal = an["survival_recalibration"]
+    assert recal is not None
+    assert recal["evaluation_mode"] == "leave_site_out_oof"
+    assert recal["method"] == "slope_intercept"
+    assert recal["horizon_time"] == pytest.approx(12.0)
+    assert recal["horizon_source"] == "explicit"
+    assert [f["held_out_site"] for f in recal["folds"]] == ["site_a", "site_b"]
+    for fold in recal["folds"]:
+        assert fold["held_out_site"] not in fold["train_sites"]
+        assert fold["n_test"] == 8
+        assert fold["recalibrator"]["method"] == "slope_intercept"
+        assert fold["calibration"]["n_samples"] == 8
+    assert recal["raw_calibration"] is not None
+    assert recal["recalibrated_calibration"]["n_samples"] == 16
+
+    export_blob = json.dumps(sess.full_export_dict(), sort_keys=True, allow_nan=False)
+    assert "RAW_ID_" not in export_blob
+    assert str(tmp_path) not in export_blob
+    session_obj = json.loads((export_dir / "session.json").read_text(encoding="utf-8"))
+    assert session_obj["schema_version"] == "2.0"
+    manifest_outputs = sess.manifests_payload()[0]["outputs"]
+    assert manifest_outputs["has_cohort_audit"] is True
+    assert manifest_outputs["has_site_survival"] is True
+    assert manifest_outputs["has_survival_dca"] is True
+    assert manifest_outputs["has_survival_recalibration"] is True
+
+    reloaded = StudioSession.load(export_dir)
+    assert reloaded.tabular_payload() == tab
+    assert reloaded.analytics_payload() == an
+    assert reloaded.full_export_dict() == sess.full_export_dict()
+    assert reloaded.overview_dict() == sess.overview_dict()
+
+    # Legacy v2.0 session JSON missing all new optional keys loads with None.
+    legacy_raw = json.loads((export_dir / "session.json").read_text(encoding="utf-8"))
+    for key in ("site_survival", "survival_dca", "survival_recalibration"):
+        legacy_raw["analytics"].pop(key, None)
+    legacy_raw["tabular_cohort"].pop("cohort_audit", None)
+    legacy_raw["tabular_cohort"].pop("cohort_audit_meta", None)
+    legacy_raw["tabular_cohort"].pop("survival_horizon", None)
+    legacy_raw["tabular_cohort"].pop("horizon_source", None)
+    legacy_path = export_dir / "legacy_v20.json"
+    legacy_path.write_text(json.dumps(legacy_raw), encoding="utf-8")
+    legacy = StudioSession.load(legacy_path)
+    legacy_an = legacy.analytics_payload()
+    for key in ("site_survival", "survival_dca", "survival_recalibration"):
+        assert legacy_an[key] is None
+    legacy_tab = legacy.tabular_payload()
+    assert legacy_tab is not None
+    assert "cohort_audit" not in legacy_tab
+    assert legacy.full_export_dict()["schema_version"] == "2.0"
+
+    # Workspace preservation across _replace_session_analysis and evaluate_active_model.
+    ws = StudioWorkspace(sess)
+    ws._replace_session_analysis(  # pyright: ignore[reportPrivateUsage]
+        case_id="NONE",
+        model_spec=None,
+        executed_graph=None,
+        ch_diag=None,
+    )
+    after_replace = ws.session.analytics_payload()
+    for key in ("site_survival", "survival_dca", "survival_recalibration"):
+        assert after_replace[key] == an[key]
+    assert ws.session.tabular_payload() == tab
+
+    tiny_case = StudioCaseBundle(
+        case_id="EVAL_01",
+        image=SpatialImage(
+            array=np.zeros((2, 4, 4), dtype=np.float32),
+            geometry=SpatialGeometry(shape=(2, 4, 4), affine=np.eye(4), coordinate_system="LPS"),
+            intensity_unit="HU",
+        ),
+    )
+    hybrid = StudioSession(
+        title="Tabular Plus Imaging",
+        cases={"EVAL_01": tiny_case},
+        tabular_cohort=tab,
+        site_survival=an["site_survival"],
+        survival_dca=an["survival_dca"],
+        survival_recalibration=an["survival_recalibration"],
+    )
+    ws_eval = StudioWorkspace(hybrid)
+    ws_eval.evaluate_active_model()
+    after_eval = ws_eval.session.analytics_payload()
+    for key in ("site_survival", "survival_dca", "survival_recalibration"):
+        assert after_eval[key] == an[key]
+    assert ws_eval.session.tabular_payload() == tab
+
+    # Out-of-unit scores + site_col: LSO recalibrated event risk feeds survival DCA.
+    raw_path = tmp_path / "track_b_raw.csv"
+    _write_track_b_csv(raw_path, with_site=True, in_unit=False)
+    raw_sess = _load_tabular_for_studio(
+        str(raw_path),
+        fmt="csv",
+        time_col="fu_time",
+        event_col="event",
+        label_col="label",
+        score_col="risk_score",
+        site_col="site_id",
+        patient_col="patient_id",
+    )
+    raw_tab = raw_sess.tabular_payload()
+    raw_an = raw_sess.analytics_payload()
+    assert raw_tab is not None
+    assert raw_tab["horizon_source"] == "median_followup_default"
+    assert raw_tab["survival_horizon"] == pytest.approx(11.5)
+    assert raw_an["site_survival"] is not None
+    assert raw_an["site_survival"]["horizon_source"] == "median_followup_default"
+    assert raw_an["survival_dca"] is not None
+    assert raw_an["survival_dca"]["risk_source"] == "lso_recalibrated_event_risk"
+    assert raw_an["survival_dca"]["horizon_source"] == "median_followup_default"
+    assert raw_an["survival_recalibration"] is not None
+    assert raw_an["survival_recalibration"]["raw_calibration"] is None
+    assert raw_an["survival_recalibration"]["horizon_source"] == "median_followup_default"
+    json.dumps(raw_sess.full_export_dict(), allow_nan=False)
+
+    # CSV without site_col and with out-of-unit scores -> audit populated, Track B skipped.
+    plain_path = tmp_path / "track_b_plain.csv"
+    _write_track_b_csv(plain_path, with_site=False, in_unit=False)
+    plain = _load_tabular_for_studio(
+        str(plain_path),
+        fmt="csv",
+        time_col="fu_time",
+        event_col="event",
+        label_col="label",
+        score_col="risk_score",
+        patient_col="patient_id",
+    )
+    plain_tab = plain.tabular_payload()
+    plain_an = plain.analytics_payload()
+    assert plain_tab is not None
+    assert plain_tab["cohort_audit"]["n_rows"] == 16
+    assert plain_tab["cohort_audit"]["sites"] == ["__unspecified__"]
+    assert plain_an["site_survival"] is None
+    assert plain_an["survival_dca"] is None
+    assert plain_an["survival_recalibration"] is None
+    plain_codes = {f["code"] for f in plain_tab["findings"]}
+    assert "site_survival_skipped_no_site_col" in plain_codes
+    assert "survival_dca_skipped_scores_out_of_unit_interval" in plain_codes
+    assert "survival_recalibration_skipped_no_site_col" in plain_codes
+    assert "RAW_ID_" not in json.dumps(plain.full_export_dict(), sort_keys=True)
+
+    # CA-003: more than 25 sorted feature columns are capped deterministically.
+    wide_path = tmp_path / "wide_features.csv"
+    _write_track_b_csv(wide_path, with_site=False, in_unit=False, extra_features=30)
+    wide = _load_tabular_for_studio(
+        str(wide_path),
+        fmt="csv",
+        time_col="fu_time",
+        event_col="event",
+        label_col="label",
+        score_col="risk_score",
+        patient_col="patient_id",
+    )
+    wide_tab = wide.tabular_payload()
+    assert wide_tab is not None
+    expected_cols = sorted(["age", "marker_a", *[f"f_{i:02d}" for i in range(30)]])[:25]
+    assert wide_tab["cohort_audit"]["metadata_columns"] == expected_cols
+    assert wide_tab["cohort_audit_meta"]["n_metadata_columns_total"] == 32
+    assert wide_tab["cohort_audit_meta"]["n_metadata_columns_included"] == 25
+    assert wide_tab["cohort_audit_meta"]["metadata_columns_truncated"] is True
+    assert "cohort_audit_metadata_truncated" in {f["code"] for f in wide_tab["findings"]}
+
+
+def test_studio_track_a_b_http_validation_and_load(tmp_path: Path) -> None:
+    """HTTP load-tabular validates site_col/survival_horizon and surfaces Track A/B payloads."""
+    from pynumbra.cli.main import _load_tabular_for_studio
+
+    csv_path = tmp_path / "http_sites.csv"
+    _write_track_b_csv(csv_path, with_site=True, in_unit=True)
+    initial = _load_tabular_for_studio(
+        str(csv_path),
+        fmt="csv",
+        time_col="fu_time",
+        event_col="event",
+        label_col="label",
+        score_col="risk_score",
+        site_col="site_id",
+        patient_col="patient_id",
+        survival_horizon=12.0,
+    )
+    ws = StudioWorkspace(initial, tabular_loader=_load_tabular_for_studio)
+    srv = create_studio_server(ws, host="127.0.0.1", port=0)
+    port = int(srv.server_address[1])
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        bad_payloads: list[dict[str, Any]] = [
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "site_col": "missing_site",
+            },
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "survival_horizon": 0,
+            },
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "survival_horizon": -3.5,
+            },
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "survival_horizon": float("nan"),
+            },
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "survival_horizon": float("inf"),
+            },
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "survival_horizon": "12",
+            },
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "survival_horizon": True,
+            },
+            {"path": str(csv_path), "format": "csv", "site_col": 42},
+        ]
+        for bad_payload in bad_payloads:
+            st_bad, _ct, _rb = _http_post(f"{base}/api/workspace/load-tabular", bad_payload)
+            assert st_bad == 400, f"Expected HTTP 400 for {bad_payload!r}, got {st_bad}"
+
+        st_load, _ct, load_rb = _http_post(
+            f"{base}/api/workspace/load-tabular",
+            {
+                "path": str(csv_path),
+                "format": "csv",
+                "time_col": "fu_time",
+                "event_col": "event",
+                "label_col": "label",
+                "score_col": "risk_score",
+                "site_col": "site_id",
+                "patient_col": "patient_id",
+                "survival_horizon": 12.0,
+            },
+        )
+        assert st_load == 200, load_rb.decode("utf-8")[:300]
+
+        st_tab, _ct, tab_rb = _http_get(f"{base}/api/tabular")
+        http_tab = json.loads(tab_rb)
+        assert st_tab == 200
+        assert http_tab["cohort_audit"]["sites"] == ["site_a", "site_b"]
+        assert http_tab["survival_horizon"] == pytest.approx(12.0)
+        assert http_tab["horizon_source"] == "explicit"
+
+        st_an, _ct, an_rb = _http_get(f"{base}/api/analytics")
+        http_an = json.loads(an_rb)
+        assert st_an == 200
+        assert http_an["site_survival"] is not None
+        assert http_an["survival_dca"] is not None
+        assert http_an["survival_recalibration"] is not None
+
+        st_exp, _ct, exp_rb = _http_get(f"{base}/api/export/session.json")
+        export_obj = json.loads(exp_rb)
+        assert st_exp == 200
+        assert export_obj["schema_version"] == "2.0"
+        assert export_obj["analytics"]["survival_recalibration"]["evaluation_mode"] == (
+            "leave_site_out_oof"
+        )
+        export_text = exp_rb.decode("utf-8")
+        assert "RAW_ID_" not in export_text
+        assert str(tmp_path) not in export_text
+        json.loads(
+            export_text, parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value))
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_studio_track_a_b_tab4_tab5_renderers_and_node_probes() -> None:
+    """Tab 4 audit and Tab 5 multi-site/survival-DCA/recalibration renderers execute in Node."""
+    from importlib import resources
+
+    html = (
+        resources.files("pynumbra.studio")
+        .joinpath("_static/index.html")
+        .read_text(encoding="utf-8")
+    )
+    for marker in (
+        'id="tabular-cohort-audit"',
+        'id="site-survival-body"',
+        'id="sdca-svg"',
+        'id="sdca-stats"',
+        'id="survival-recal-body"',
+        'id="tab-site-col"',
+        'id="tab-survival-horizon"',
+        "function renderCohortAuditHtml(audit, auditMeta = null)",
+        "renderCohortAuditHtml(tab.cohort_audit, tab.cohort_audit_meta)",
+        "function renderSiteSurvival(ss)",
+        "function renderSurvivalDca(dc)",
+        "function renderSurvivalRecalibration(rec)",
+        "No multi-site survival data in session.",
+        "No survival Decision Curve Analysis data in session.",
+        "No out-of-sample survival recalibration data in session.",
+        "No classification, survival, or external validation results in session.",
+        "Multi-Site Survival",
+        "Survival Decision Curve (Vickers)",
+        "External Survival Recalibration (LSO Out-of-Sample)",
+    ):
+        assert marker in html, f"Missing expected Track A/B UI marker: {marker!r}"
+
+    tab5_start = html.index('id="tab-analytics"')
+    tab5_end = html.index('id="tab-discovery"')
+    tab5_html = html[tab5_start:tab5_end]
+    assert tab5_html.count("<h3>") == tab5_html.count("tab5-demo-badge")
+    sdca_start = html.index("function renderSurvivalDca(dc)")
+    sdca_end = html.index("function renderSurvivalRecalibration(rec)", sdca_start)
+    sdca_src = html[sdca_start:sdca_end]
+    assert "observed_event_probability" in sdca_src
+    assert "prevalence" not in sdca_src
+
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        return
+    esc_start = html.index("function esc(v)")
+    esc_end = html.index("function fmt(v, d = 3)", esc_start)
+    fmt_start = html.index("function fmt(v, d = 3)")
+    fmt_end = html.index("function folderBasename(p)", fmt_start)
+    banners_start = html.index("function _renderFindingsBanners(findings)")
+    banners_end = html.index("function renderSiteSurvival(ss)", banners_start)
+    legend_start = html.index("function _renderLegend(items)")
+    legend_end = html.index("function _formatCi(", legend_start)
+    audit_start = html.index("function renderCohortAuditHtml(audit, auditMeta = null)")
+    audit_end = html.index("function renderTabularMissingnessHtml(tab)", audit_start)
+    audit_fixture = {
+        "n_rows": 12,
+        "n_unique_cases": 12,
+        "n_unique_patients": 11,
+        "sites": ["site_a", "site_b"],
+        "cross_site_patient_ids": ["PAT_0009"],
+        "placeholder_row_count": 2,
+        "max_missingness_gap": 0.25,
+        "max_prevalence_spread": 0.125,
+        "numeric_covariate_shift": {
+            "age": {"max_abs_smd": 0.42},
+            "marker_a": {"max_abs_smd": 0.18},
+        },
+        "findings": [
+            {"code": "cross_site_patient_collision", "severity": "warning", "message": "P1 <tag>"},
+            {"code": "cohort_issue", "severity": "critical", "message": "crit"},
+        ],
+    }
+    audit_probe = (
+        html[esc_start:esc_end]
+        + html[fmt_start:fmt_end]
+        + html[banners_start:banners_end]
+        + html[audit_start:audit_end]
+        + f"\nconst audit = {json.dumps(audit_fixture)};\n"
+        + "const meta = {metadata_columns_truncated: true, "
+        + "n_metadata_columns_included: 25, n_metadata_columns_total: 40};\n"
+        + "const out = renderCohortAuditHtml(audit, meta);\n"
+        + "const outNull = renderCohortAuditHtml(null);\n"
+        + "console.log(JSON.stringify({\n"
+        + "  rows: out.includes('Rows') && out.includes('>12</td>'),\n"
+        + "  patients: out.includes('>11</td>'),\n"
+        + "  sites: out.includes('2 (site_a, site_b)'),\n"
+        + "  collisions: out.includes('Cross-site patient collisions') "
+        + "&& out.includes('>1</td>'),\n"
+        + "  placeholders: out.includes('Placeholder rows') && out.includes('>2</td>'),\n"
+        + "  gap: out.includes('0.250'), spread: out.includes('0.125'),\n"
+        + "  topSmd: out.includes('age (0.420)'),\n"
+        + "  cap: out.includes('capped at 25 of 40'),\n"
+        + "  warnBanner: out.includes('cross_site_patient_collision') "
+        + "&& out.includes('banner'),\n"
+        + "  critBanner: out.includes('crit') && out.includes('banner'),\n"
+        + "  escaped: out.includes('&lt;tag&gt;') && !out.includes('<tag>'),\n"
+        + "  empty: outNull.includes('No cohort integrity audit available.')\n"
+        + "}));"
+    )
+    proc = subprocess.run(
+        ["node", "-e", audit_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    audit_res = json.loads(proc.stdout)
+    assert all(audit_res.values()), audit_res
+
+    t5_start = html.index("function renderSiteSurvival(ss)")
+    t5_end = html.index("function renderAnalytics(an)", t5_start)
+    tab5_probe = (
+        html[esc_start:esc_end]
+        + html[fmt_start:fmt_end]
+        + html[legend_start:legend_end]
+        + html[banners_start:banners_end]
+        + html[t5_start:t5_end]
+        + """
+const els = {};
+Object.defineProperty(globalThis, "document", {
+  value: { getElementById: id => (els[id] = els[id] || { innerHTML: "", textContent: "" }) },
+  configurable: true,
+});
+let captured = null;
+function renderAxisPlot(id, opts) { captured = { id, opts }; }
+renderSiteSurvival(null);
+const emptySite = els["site-survival-body"].innerHTML;
+renderSurvivalDca(null);
+const emptyDca = els["sdca-svg"].innerHTML;
+renderSurvivalRecalibration(null);
+const emptyRecal = els["survival-recal-body"].innerHTML;
+const ss = {
+  n_sites: 2, n_samples: 16, n_events: 8, horizon_time: 12,
+  horizon_source: "explicit", n_bootstrap: 100, seed: 0,
+  predicted_survival_source: "lso_recalibrated_out_of_sample",
+  pooled_c_index: 0.75, pooled_c_index_ci_low: 0.6, pooled_c_index_ci_high: 0.9,
+  weighted_within_site_c_index: 0.77, pooled_vs_within_site_gap: 0.02,
+  worst_site_c_index: 0.72, event_rate_spread: 0.0, pooled_ipcw_auroc: 0.8,
+  pooled_ipcw_brier_score: 0.1, pooled_oe_ratio: 1.0,
+  pooled_observed_event_probability: 0.5, pooled_mean_predicted_event_probability: 0.5,
+  site_summaries: [{
+    site_id: "site_a", n_samples: 8, n_events: 4, event_rate: 0.5, c_index: 0.75,
+    c_index_ci_low: 0.55, c_index_ci_high: 0.95, ipcw_auroc: 0.8,
+    ipcw_brier_score: 0.1, oe_ratio: 1.0,
+  }],
+  findings: [{ code: "pooled_site_simpson_shift", severity: "warning", message: "gap-note" }],
+};
+renderSiteSurvival(ss);
+const siteHtml = els["site-survival-body"].innerHTML;
+const dc = {
+  n_samples: 16, n_events: 8, horizon_time: 12, horizon_source: "explicit",
+  risk_source: "score_col_probability", observed_event_probability: 0.375,
+  thresholds: [0.05, 0.5, 0.95],
+  net_benefit_model: [0.05, 0.02, -0.02], net_benefit_all: [0.04, 0.0, -0.03],
+  net_benefit_none: [0, 0, 0], net_interventions_avoided_per_100: [1, 2, 3],
+  findings: [{ code: "high_censoring_before_horizon", severity: "warning", message: "dca-note" }],
+};
+renderSurvivalDca(dc);
+const dcaHtml = els["sdca-svg"].innerHTML;
+const dcaStats = els["sdca-stats"].textContent;
+const recal = {
+  evaluation_mode: "leave_site_out_oof", method: "slope_intercept", horizon_time: 12,
+  horizon_source: "explicit", n_sites: 2,
+  recalibrated_calibration: {
+    oe_ratio: 1.02, calibration_in_the_large: 0.01, calibration_slope: 1.1,
+    calibration_intercept: -0.2, ipcw_brier_score: 0.09,
+    observed_event_probability: 0.5, mean_predicted_event_probability: 0.49,
+  },
+  raw_calibration: null,
+  folds: [{
+    fold_id: "site_site_a", held_out_site: "site_a", n_train: 8, n_test: 8,
+    recalibrator: { intercept: -1.5, slope: 1.25, observed_event_probability: 0.44 },
+    calibration: {
+      oe_ratio: 0.98, ipcw_brier_score: 0.1,
+      mean_predicted_event_probability: 0.51, observed_event_probability: 0.5,
+    },
+  }],
+  findings: [{ code: "high_censoring_before_horizon", severity: "warning", message: "recal-note" }],
+};
+renderSurvivalRecalibration(recal);
+const recalHtml = els["survival-recal-body"].innerHTML;
+console.log(JSON.stringify({
+  emptySite: emptySite.includes("No multi-site survival data in session."),
+  emptyDca: emptyDca.includes("No survival Decision Curve Analysis data in session."),
+  emptyRecal: emptyRecal.includes("No out-of-sample survival recalibration data in session."),
+  siteHeader: siteHtml.includes("explicit") && siteHtml.includes("12.000")
+    && siteHtml.includes("bootstrap=100")
+    && siteHtml.includes("lso_recalibrated_out_of_sample"),
+  siteRows: siteHtml.includes("site_a") && siteHtml.includes("gap-note"),
+  dcaCall: captured !== null && captured.id === "sdca-svg-inner"
+    && captured.opts.yMax.toFixed(3) === "0.435"
+    && captured.opts.series[0].ys[1] === 0.02,
+  dcaStats: !dcaStats.includes("NaN") && !dcaStats.includes("undefined")
+    && dcaStats.includes("observed event probability=37.5%")
+    && dcaStats.includes("risk source=score_col_probability")
+    && dcaHtml.includes("dca-note"),
+  recalHeader: recalHtml.includes("explicit") && recalHtml.includes("site_site_a")
+    && recalHtml.includes("leave_site_out_oof") && recalHtml.includes("slope_intercept"),
+  recalMetrics: recalHtml.includes("0.090") && recalHtml.includes("unavailable")
+    && recalHtml.includes("recal-note"),
+}));
+"""
+    )
+    proc5 = subprocess.run(
+        ["node", "-e", tab5_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    tab5_res = json.loads(proc5.stdout)
+    assert all(tab5_res.values()), tab5_res

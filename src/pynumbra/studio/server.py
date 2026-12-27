@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import urllib.parse
 import webbrowser
 from http import HTTPStatus
@@ -314,6 +315,19 @@ def create_studio_server(
                     raw_unit = body.get("time_unit", "months")
                     if not isinstance(raw_unit, str) or not raw_unit.strip():
                         raise InputError("Field 'time_unit' must be a non-empty string.")
+                    raw_horizon = body.get("survival_horizon")
+                    if raw_horizon is None:
+                        horizon_val: float | None = None
+                    elif isinstance(raw_horizon, bool) or not isinstance(raw_horizon, int | float):
+                        raise InputError(
+                            "Field 'survival_horizon' must be a finite positive number or null."
+                        )
+                    else:
+                        horizon_val = float(raw_horizon)
+                        if not math.isfinite(horizon_val) or horizon_val <= 0.0:
+                            raise InputError(
+                                "Field 'survival_horizon' must be a finite positive number or null."
+                            )
 
                     def _opt_str(field_name: str) -> str | None:
                         val = body.get(field_name)
@@ -334,8 +348,10 @@ def create_studio_server(
                             label_col=_opt_str("label_col"),
                             score_col=_opt_str("score_col"),
                             subgroup_col=_opt_str("subgroup_col"),
+                            site_col=_opt_str("site_col"),
                             patient_col=_opt_str("patient_col"),
                             time_unit=raw_unit.strip(),
+                            survival_horizon=horizon_val,
                         ),
                     )
                     return

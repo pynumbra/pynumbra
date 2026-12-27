@@ -573,6 +573,9 @@ class StudioSession:
     tabular_cohort: Mapping[str, Any] | None = None
     stratified_km: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     survival_endpoints: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    site_survival: Mapping[str, Any] | None = None
+    survival_dca: Mapping[str, Any] | None = None
+    survival_recalibration: Mapping[str, Any] | None = None
     _cached_sections: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
@@ -632,6 +635,18 @@ class StudioSession:
             "survival_endpoints",
             MappingProxyType(dict(self.survival_endpoints)),
         )
+        for field_name in ("site_survival", "survival_dca", "survival_recalibration"):
+            raw_field = getattr(self, field_name)
+            if raw_field is not None:
+                if not isinstance(raw_field, Mapping):
+                    raise ContractViolationError(
+                        f"StudioSession.{field_name} must be a mapping or None."
+                    )
+                object.__setattr__(
+                    self,
+                    field_name,
+                    MappingProxyType(dict(cast(Mapping[str, Any], raw_field))),
+                )
         object.__setattr__(self, "_cached_sections", MappingProxyType(dict(self._cached_sections)))
 
     def tabular_payload(self) -> dict[str, Any] | None:
@@ -746,6 +761,21 @@ class StudioSession:
                 self.survival_endpoints
                 if self.survival_endpoints
                 else cached_map.get("survival_endpoints", {})
+            ),
+            "site_survival": (
+                dict(self.site_survival)
+                if self.site_survival is not None
+                else cached_map.get("site_survival")
+            ),
+            "survival_dca": (
+                dict(self.survival_dca)
+                if self.survival_dca is not None
+                else cached_map.get("survival_dca")
+            ),
+            "survival_recalibration": (
+                dict(self.survival_recalibration)
+                if self.survival_recalibration is not None
+                else cached_map.get("survival_recalibration")
             ),
             "competing_risks": (
                 self.competing_risks.to_dict()
