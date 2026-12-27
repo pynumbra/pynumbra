@@ -2,6 +2,7 @@ import { AlertTriangle, ChevronRight, Info } from "lucide-react";
 import {
   countFindingsBySeverity,
   formatCount,
+  formatDecimal,
   formatPercent,
   formatShape,
   formatSpacing,
@@ -64,7 +65,13 @@ export function OverviewView({
     ),
   ).sort();
 
-  const kpis: Array<{ label: string; value: string; sub?: string; mono?: boolean }> = hasImaging
+  const kpis: Array<{
+    label: string;
+    value: string;
+    sub?: string;
+    pills?: string[];
+    mono?: boolean;
+  }> = hasImaging
     ? [
         { label: "Imaging Cases", value: formatCount(overview.n_cases) },
         {
@@ -75,7 +82,7 @@ export function OverviewView({
         {
           label: "Modalities",
           value: imagingModalityKeys.length > 0 ? String(imagingModalityKeys.length) : "—",
-          sub: imagingModalityKeys.length > 0 ? imagingModalityKeys.join(", ") : undefined,
+          pills: imagingModalityKeys.length > 0 ? imagingModalityKeys : undefined,
         },
         { label: "Run Manifests", value: formatCount(overview.n_manifests) },
         { label: "Case Manifests", value: formatCount(overview.n_case_manifests) },
@@ -119,8 +126,11 @@ export function OverviewView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="truncate text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+        <div className="min-w-0 flex-1">
+          <h1
+            className="break-words text-lg font-semibold leading-snug tracking-tight text-[var(--text-primary)]"
+            title={overview.title}
+          >
             {overview.title}
           </h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -140,31 +150,46 @@ export function OverviewView({
             ) : null}
           </div>
         </div>
-        <Button variant="secondary" size="sm" onClick={onOpenLoadData}>
+        <Button variant="secondary" size="sm" onClick={onOpenLoadData} className="shrink-0">
           Switch Dataset
         </Button>
       </div>
 
       {/* KPI Strip */}
-      <section aria-label="Workspace KPIs" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      <section
+        aria-label="Workspace KPIs"
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6"
+      >
         {kpis.map((kpi) => (
           <div
             key={kpi.label}
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3"
+            className="flex min-w-0 flex-col rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3"
           >
             <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
               {kpi.label}
             </p>
             <p
-              className={`mt-1 truncate text-base font-semibold text-[var(--text-primary)] tabular-nums ${
-                kpi.mono ? "font-mono text-xs pt-1" : ""
+              className={`mt-1 break-words font-semibold text-[var(--text-primary)] tabular-nums ${
+                kpi.mono ? "font-mono text-xs leading-snug pt-0.5 break-all" : "text-base leading-tight"
               }`}
               title={kpi.value}
             >
               {kpi.value}
             </p>
+            {kpi.pills && kpi.pills.length > 0 ? (
+              <div className="mt-1.5 flex flex-wrap gap-1" title={kpi.pills.join(", ")}>
+                {kpi.pills.map((pill) => (
+                  <Badge key={pill} variant="neutral" className="px-1.5 py-0 text-[10px]">
+                    {pill}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
             {kpi.sub ? (
-              <p className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">
+              <p
+                className="mt-1 break-words text-[10px] leading-snug text-[var(--text-secondary)]"
+                title={kpi.sub}
+              >
                 {kpi.sub}
               </p>
             ) : null}
@@ -205,11 +230,18 @@ export function OverviewView({
                   {overview.has_tabular ? formatCount(overview.n_tabular_samples) : "—"}
                 </dd>
               </div>
-              <div>
+              <div className="min-w-0">
                 <dt className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                   Cohort Name
                 </dt>
-                <dd className="mt-0.5 font-medium truncate text-[var(--text-primary)]">
+                <dd
+                  className="mt-0.5 break-words font-medium text-[var(--text-primary)]"
+                  title={
+                    typeof tabular?.cohort_name === "string" && tabular.cohort_name
+                      ? tabular.cohort_name
+                      : overview.title
+                  }
+                >
                   {typeof tabular?.cohort_name === "string" && tabular.cohort_name
                     ? tabular.cohort_name
                     : overview.title}
@@ -296,10 +328,13 @@ export function OverviewView({
                       />
                     )}
                     <div className="min-w-0">
-                      <p className="font-mono text-[10px] text-[var(--text-secondary)] truncate">
+                      <p
+                        className="break-all font-mono text-[10px] text-[var(--text-secondary)]"
+                        title={f.code}
+                      >
                         {f.code}
                       </p>
-                      <p className="line-clamp-2 text-[var(--text-primary)]">{f.message}</p>
+                      <p className="break-words text-[var(--text-primary)]">{f.message}</p>
                     </div>
                   </li>
                 ))}
@@ -309,7 +344,7 @@ export function OverviewView({
         </Card>
       </div>
 
-      {/* Feature / Case Summary Table */}
+      {/* Feature Summary Table (UI-M1-01) */}
       {modalities.length > 0 ? (
         <Card>
           <CardHeader>
@@ -318,34 +353,109 @@ export function OverviewView({
               {modalities.length} {modalities.length === 1 ? "table" : "tables"}
             </Badge>
           </CardHeader>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Modality / Table</TableHead>
-                <TableHead className="text-right">Features</TableHead>
-                <TableHead className="text-right">Samples</TableHead>
-                <TableHead className="text-right">Missingness</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {modalities.map((mod, idx) => (
-                <TableRow key={`${mod.name ?? mod.modality ?? idx}`}>
-                  <TableCell className="font-medium">
-                    {mod.name ?? mod.modality ?? `Table ${idx + 1}`}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {formatCount(mod.n_features)}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {formatCount(mod.n_samples ?? overview.n_tabular_samples)}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {formatPercent(mod.missing_fraction)}
-                  </TableCell>
+          <div className="divide-y divide-[var(--border-subtle)]">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Modality / Table</TableHead>
+                  <TableHead className="text-right">Features</TableHead>
+                  <TableHead className="text-right">Samples</TableHead>
+                  <TableHead className="text-right">Overall Missingness</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {modalities.map((mod, idx) => {
+                  const modName = mod.name ?? mod.modality ?? `Table ${idx + 1}`;
+                  const overallMissing = mod.overall_missing_fraction ?? mod.missing_fraction;
+                  return (
+                    <TableRow key={`${modName}-${idx}`}>
+                      <TableCell className="font-medium break-words">
+                        <Badge variant="neutral">{modName}</Badge>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatCount(mod.n_features)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatCount(mod.n_samples ?? overview.n_tabular_samples)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatPercent(overallMissing)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+
+            {modalities.map((mod, idx) => {
+              const features = Array.isArray(mod.features) ? mod.features : [];
+              if (features.length === 0) return null;
+              const modName = mod.name ?? mod.modality ?? `Table ${idx + 1}`;
+              return (
+                <div key={`features-${modName}-${idx}`} className="space-y-2 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-xs font-semibold text-[var(--text-primary)]">
+                        Descriptive Statistics
+                      </h4>
+                      <Badge variant="neutral">{modName}</Badge>
+                    </div>
+                    <Badge variant="neutral" className="tabular-nums">
+                      {features.length} {features.length === 1 ? "feature" : "features"}
+                    </Badge>
+                  </div>
+                  <Table aria-label={`${modName} feature statistics`}>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Feature</TableHead>
+                        <TableHead>Unit</TableHead>
+                        <TableHead className="text-right">Observed</TableHead>
+                        <TableHead className="text-right">Missing</TableHead>
+                        <TableHead className="text-right">Missing %</TableHead>
+                        <TableHead className="text-right">Min</TableHead>
+                        <TableHead className="text-right">Median</TableHead>
+                        <TableHead className="text-right">Mean</TableHead>
+                        <TableHead className="text-right">Std</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {features.map((feat) => (
+                        <TableRow key={`${modName}-${feat.name}`}>
+                          <TableCell className="font-mono text-[11px] font-medium break-all">
+                            {feat.name}
+                          </TableCell>
+                          <TableCell className="text-[var(--text-secondary)]">
+                            {feat.unit ?? "—"}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatCount(feat.n_observed)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatCount(feat.n_missing)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatPercent(feat.missing_fraction)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums font-mono text-[11px]">
+                            {formatDecimal(feat.min, 3)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums font-mono text-[11px]">
+                            {formatDecimal(feat.median, 3)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums font-mono text-[11px]">
+                            {formatDecimal(feat.mean, 3)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums font-mono text-[11px]">
+                            {formatDecimal(feat.std, 3)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              );
+            })}
+          </div>
         </Card>
       ) : null}
 

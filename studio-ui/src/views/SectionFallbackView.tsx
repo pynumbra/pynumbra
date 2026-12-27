@@ -6,13 +6,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
+export type FallbackSectionId = Exclude<NavSectionId, "overview" | "cohort" | "analytics">;
+
 interface EndpointDescriptor {
   label: string;
   url: string;
 }
 
 const SECTION_META: Record<
-  Exclude<NavSectionId, "overview">,
+  FallbackSectionId,
   {
     title: string;
     milestone: string;
@@ -41,23 +43,6 @@ const SECTION_META: Record<
       { label: "Interventions", url: "/api/interventions" },
     ],
   },
-  cohort: {
-    title: "Cohort & Integrity",
-    milestone: "Milestone 2",
-    description:
-      "Cohort evaluation summary, leakage/integrity checks, subgroup distributions, and sample preview table.",
-    endpoints: [
-      { label: "Cohort Evaluation", url: "/api/cohort" },
-      { label: "Tabular Cohort", url: "/api/tabular" },
-    ],
-  },
-  analytics: {
-    title: "Survival & Analytics",
-    milestone: "Milestone 2",
-    description:
-      "Kaplan–Meier curves, calibration, decision curves, DVH metrics, and external validation payloads.",
-    endpoints: [{ label: "Analytics", url: "/api/analytics" }],
-  },
   discovery: {
     title: "Discovery & NLP",
     milestone: "Milestone 3",
@@ -82,7 +67,7 @@ const SECTION_META: Record<
 };
 
 export interface SectionFallbackViewProps {
-  section: Exclude<NavSectionId, "overview">;
+  section: FallbackSectionId;
   hasImaging: boolean;
   refreshToken: number;
   onOpenLoadData: () => void;

@@ -180,7 +180,21 @@ describe("App shell and navigation", () => {
     await user.click(screen.getByRole("button", { name: /Collapse sidebar/i }));
     expect(screen.getByRole("button", { name: /Expand sidebar/i })).toBeInTheDocument();
 
-    // Secondary fallback view renders cleanly
+    // Cohort and Analytics now render dedicated M2 views instead of SectionFallbackView
+    await user.click(screen.getByRole("button", { name: "Cohort & Integrity" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Cohort & Integrity" })).toBeInTheDocument();
+      expect(screen.queryByText("Milestone 2 Preview")).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Survival & Analytics" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Survival & Analytics" })).toBeInTheDocument();
+      expect(screen.getByRole("tablist", { name: "Analytics sections" })).toBeInTheDocument();
+      expect(screen.queryByText("Milestone 2 Preview")).not.toBeInTheDocument();
+    });
+
+    // Milestone 3 fallback view still renders cleanly
     await user.click(screen.getByRole("button", { name: "Discovery & NLP" }));
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Discovery & NLP" })).toBeInTheDocument();

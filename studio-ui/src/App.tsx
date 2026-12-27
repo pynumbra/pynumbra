@@ -5,6 +5,8 @@ import { FindingsDrawer } from "@/components/FindingsDrawer";
 import { LoadDataModal } from "@/components/LoadDataModal";
 import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
+import { AnalyticsView } from "@/views/AnalyticsView";
+import { CohortView } from "@/views/CohortView";
 import { OverviewView } from "@/views/OverviewView";
 import { SectionFallbackView } from "@/views/SectionFallbackView";
 
@@ -108,6 +110,18 @@ export default function App() {
                 findings={data.findings}
                 onOpenFindings={() => setFindingsOpen(true)}
                 onOpenLoadData={() => setLoadDataOpen(true)}
+              />
+            ) : activeSection === "cohort" ? (
+              <CohortView
+                overview={data.overview}
+                cohort={data.cohort}
+                tabular={data.tabular}
+              />
+            ) : activeSection === "analytics" ? (
+              <AnalyticsView
+                analytics={data.analytics}
+                tabular={data.tabular}
+                findings={data.findings}
               />
             ) : (
               <SectionFallbackView

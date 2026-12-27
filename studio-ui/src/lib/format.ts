@@ -15,6 +15,22 @@ export function formatPercent(value: number | null | undefined, digits = 1): str
   return `${(value * 100).toFixed(digits)}%`;
 }
 
+export function formatInterval(
+  low: number | null | undefined,
+  high: number | null | undefined,
+  digits = 3,
+): string {
+  if (
+    typeof low !== "number" ||
+    !Number.isFinite(low) ||
+    typeof high !== "number" ||
+    !Number.isFinite(high)
+  ) {
+    return "—";
+  }
+  return `[${low.toFixed(digits)}, ${high.toFixed(digits)}]`;
+}
+
 export function formatShape(shape: number[] | undefined): string {
   if (!shape || shape.length === 0) return "—";
   return shape.join("×");
@@ -72,4 +88,24 @@ export function countFindingsBySeverity(
     counts[f.severity] += 1;
   }
   return counts;
+}
+
+export function findingBadgeVariant(severity: FindingSeverity): "info" | "warning" | "error" {
+  if (severity === "critical" || severity === "error") return "error";
+  if (severity === "warning") return "warning";
+  return "info";
+}
+
+export function formatHorizonSource(source: string | null | undefined): string {
+  if (!source) return "Unspecified";
+  if (source === "explicit") return "explicit";
+  if (source === "median_followup_default") return "median_followup_default";
+  return source;
+}
+
+export function formatRiskSource(source: string | null | undefined): string {
+  if (!source) return "—";
+  if (source === "score_col_probability") return "score_col_probability";
+  if (source === "lso_recalibrated_event_risk") return "lso_recalibrated_event_risk";
+  return source;
 }

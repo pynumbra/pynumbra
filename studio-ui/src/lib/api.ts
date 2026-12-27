@@ -1,5 +1,7 @@
 import type {
+  AnalyticsPayload,
   BrowseResponse,
+  CohortPayload,
   FindingItem,
   FindingSeverity,
   InspectCsvResponse,
@@ -59,12 +61,12 @@ export function fetchTabular(): Promise<TabularPayload | null> {
   return requestJson<TabularPayload | null>("/api/tabular");
 }
 
-export function fetchCohort(): Promise<Record<string, unknown> | null> {
-  return requestJson<Record<string, unknown> | null>("/api/cohort");
+export function fetchCohort(): Promise<CohortPayload | null> {
+  return requestJson<CohortPayload | null>("/api/cohort");
 }
 
-export function fetchAnalytics(): Promise<Record<string, unknown> | null> {
-  return requestJson<Record<string, unknown> | null>("/api/analytics");
+export function fetchAnalytics(): Promise<AnalyticsPayload | null> {
+  return requestJson<AnalyticsPayload | null>("/api/analytics");
 }
 
 export function fetchManifests(): Promise<Array<Record<string, unknown>>> {
@@ -139,8 +141,8 @@ function extractFindingsFromValue(raw: unknown, source: string, out: FindingItem
 export function collectSessionFindings(
   overview: OverviewPayload,
   tabular: TabularPayload | null,
-  cohort: Record<string, unknown> | null,
-  analytics: Record<string, unknown> | null,
+  cohort: CohortPayload | Record<string, unknown> | null,
+  analytics: AnalyticsPayload | Record<string, unknown> | null,
   manifests: Array<Record<string, unknown>>,
 ): FindingItem[] {
   const collected: FindingItem[] = [];
@@ -149,7 +151,7 @@ export function collectSessionFindings(
     extractFindingsFromValue(tabular.findings, "Tabular Cohort", collected);
     const audit = tabular.cohort_audit;
     if (audit && typeof audit === "object") {
-      extractFindingsFromValue((audit as Record<string, unknown>).findings, "Cohort Audit", collected);
+      extractFindingsFromValue(audit.findings, "Cohort Audit", collected);
     }
   }
   if (cohort) {

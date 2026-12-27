@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
 
@@ -13,6 +13,24 @@ export interface DialogProps {
   variant?: "modal" | "drawer";
 }
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+// Track stacked open dialogs so Escape and Tab scoping affect only the topmost active dialog.
+const activeDialogStack: symbol[] = [];
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true",
+  );
+}
+
 export function Dialog({
   open,
   onClose,
@@ -22,16 +40,89 @@ export function Dialog({
   className,
   variant = "modal",
 }: DialogProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
+
+    const dialogId = Symbol("dialog");
+    activeDialogStack.push(dialogId);
+
+    const previouslyFocused = document.activeElement;
+    previousFocusRef.current =
+      previouslyFocused instanceof HTMLElement ? previouslyFocused : null;
+
+    const container = dialogRef.current;
+    if (container) {
+      const preferred = container.querySelector<HTMLElement>("[data-autofocus]");
+      const focusable = getFocusableElements(container);
+      const initialTarget = preferred ?? focusable[0] ?? container;
+      initialTarget.focus();
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
+      if (activeDialogStack[activeDialogStack.length - 1] !== dialogId) {
+        return;
+      }
+
       if (event.key === "Escape") {
-        onClose();
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+
+      if (event.key === "Tab") {
+        const activeContainer = dialogRef.current;
+        if (!activeContainer) return;
+
+        const focusable = getFocusableElements(activeContainer);
+        if (focusable.length === 0) {
+          event.preventDefault();
+          activeContainer.focus();
+          return;
+        }
+
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) return;
+
+        const current = document.activeElement;
+        if (!activeContainer.contains(current)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+          return;
+        }
+
+        if (event.shiftKey) {
+          if (current === first || current === activeContainer) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (current === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      const idx = activeDialogStack.lastIndexOf(dialogId);
+      if (idx !== -1) {
+        activeDialogStack.splice(idx, 1);
+      }
+      const restoreTarget = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (restoreTarget && restoreTarget.isConnected) {
+        restoreTarget.focus();
+      }
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -50,11 +141,13 @@ export function Dialog({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         className={cn(
-          "flex flex-col border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl",
+          "flex flex-col border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl focus:outline-none",
           variant === "drawer"
             ? "h-full w-full max-w-md border-y-0 border-r-0"
             : "max-h-[88vh] w-full max-w-3xl rounded-lg overflow-hidden",
@@ -63,7 +156,7 @@ export function Dialog({
       >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
+            <h2 className="break-words text-sm font-semibold text-[var(--text-primary)]">
               {title}
             </h2>
             {description ? (
