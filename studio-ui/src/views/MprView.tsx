@@ -1031,10 +1031,12 @@ function MprCaseViewer({
           const payload = slices[plane];
           const idx = plane === "axial" ? curS : plane === "coronal" ? curR : curC;
           const maxIdx = plane === "axial" ? maxS : plane === "coronal" ? maxR : maxC;
-          const aspectRatio =
+          const rawAspectRatio =
             payload && payload.physical_height_mm > 0
               ? payload.physical_width_mm / payload.physical_height_mm
               : 1;
+          const aspectRatio =
+            Number.isFinite(rawAspectRatio) && rawAspectRatio > 0 ? rawAspectRatio : 1;
           const isSingle = layoutMode === "single";
 
           return (
@@ -1092,6 +1094,7 @@ function MprCaseViewer({
               <CardContent className="space-y-2.5 p-3">
                 <div
                   data-testid={`mpr-viewport-${plane}`}
+                  style={{ containerType: "size" }}
                   className={`relative flex ${paneHeightClass} w-full items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-black select-none`}
                   onWheel={(e) => {
                     e.preventDefault();
@@ -1135,18 +1138,15 @@ function MprCaseViewer({
                     }}
                     aria-label={`${meta.label} slice canvas`}
                     style={{
-                      aspectRatio: `${aspectRatio}`,
-                      maxWidth: "100%",
-                      maxHeight: "100%",
-                      height: aspectRatio < 1 ? "100%" : "auto",
-                      width: aspectRatio >= 1 ? "100%" : "auto",
+                      width: `min(100cqw, ${Number((aspectRatio * 100).toFixed(4))}cqh)`,
+                      height: `min(100cqh, ${Number((100 / aspectRatio).toFixed(4))}cqw)`,
                       transform: `translate(${pan[plane].x}px, ${pan[plane].y}px) scale(${zoom})`,
                       imageRendering: "pixelated",
                     }}
                     className={
                       zoom > 1 && interactionMode === "pan"
-                        ? "cursor-grab active:cursor-grabbing"
-                        : "cursor-crosshair"
+                        ? "shrink-0 cursor-grab active:cursor-grabbing"
+                        : "shrink-0 cursor-crosshair"
                     }
                     onMouseDown={(e) => {
                       if (zoom > 1 && (interactionMode === "pan" || e.shiftKey)) {

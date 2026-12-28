@@ -850,4 +850,221 @@ describe("Studio UI v2 UX Polish", () => {
       "false",
     );
   });
+
+  it("uses container-query fit sizing without conflicting 100% axis lock for landscape and portrait MPR canvases (CA-001)", async () => {
+    const user = userEvent.setup();
+    mockCanvas2dContext();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/slice?")) {
+        const u = new URL(url, "http://localhost");
+        const plane = (u.searchParams.get("plane") ?? "axial") as "axial" | "coronal" | "sagittal";
+        const idx = Number(u.searchParams.get("index") ?? "0");
+        const base = makeSlice(plane, idx);
+        // Portrait axial (aspect=0.5), landscape coronal (aspect=1.6), near-square sagittal (aspect=1.0667)
+        const phys =
+          plane === "axial"
+            ? { w: 40, h: 80 }
+            : plane === "coronal"
+              ? { w: 96, h: 60 }
+              : { w: 64, h: 60 };
+        return new Response(
+          JSON.stringify({ ...base, physical_width_mm: phys.w, physical_height_mm: phys.h }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/voxel?")) {
+        return new Response(JSON.stringify(makeVoxel(4, 10, 15)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    render(
+      <MprView
+        overview={PLAIN_DICOM_OVERVIEW}
+        status={BASE_STATUS}
+        hasImaging={true}
+        onOpenLoadData={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mpr-viewport-axial")).toBeInTheDocument();
+      expect(screen.getByLabelText("Axial slice canvas").style.width).toBe("min(100cqw, 50cqh)");
+    });
+
+    for (const modeTestId of ["mpr-layout-grid", "mpr-layout-stacked"]) {
+      await user.click(screen.getByTestId(modeTestId));
+      for (const [plane, label, wExpr, hExpr] of [
+        ["axial", "Axial slice canvas", "min(100cqw, 50cqh)", "min(100cqh, 200cqw)"],
+        ["coronal", "Coronal slice canvas", "min(100cqw, 160cqh)", "min(100cqh, 62.5cqw)"],
+        ["sagittal", "Sagittal slice canvas", "min(100cqw, 106.6667cqh)", "min(100cqh, 93.75cqw)"],
+      ] as const) {
+        const vp = screen.getByTestId(`mpr-viewport-${plane}`);
+        expect(vp.style.containerType).toBe("size");
+        const canvas = screen.getByLabelText(label);
+        expect(canvas).toHaveClass("shrink-0");
+        expect(canvas.style.width).toBe(wExpr);
+        expect(canvas.style.height).toBe(hExpr);
+        expect(canvas.style.maxWidth).toBe("");
+        expect(canvas.style.maxHeight).toBe("");
+      }
+    }
+  });
+
+  it("decouples /api/discovery and /api/nlp fallback checks on single-endpoint HTTP 500 (CA-002)", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // Case 1: /api/discovery HTTP 500, /api/nlp OK (null), overview.has_discovery=true -> stays available
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/discovery") {
+        return new Response(JSON.stringify({ error: "transient" }), { status: 500 });
+      }
+      const map: Record<string, unknown> = {
+        "/api/overview": { ...PLAIN_DICOM_OVERVIEW, title: "Discovery 500", has_discovery: true, has_nlp: false },
+        "/api/workspace/status": BASE_STATUS,
+        "/api/tabular": null,
+        "/api/cohort": null,
+        "/api/analytics": {},
+        "/api/manifests": [],
+        "/api/nlp": null,
+      };
+      return new Response(JSON.stringify(map[url] ?? null), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const { unmount: u1 } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Discovery 500" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Discovery & NLP/i })).toHaveAttribute(
+      "data-unavailable",
+      "false",
+    );
+    u1();
+
+    // Case 2: /api/discovery OK (modality-only empty), /api/nlp HTTP 500, overview.has_nlp=true -> stays available
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/nlp") {
+        return new Response(JSON.stringify({ error: "transient" }), { status: 500 });
+      }
+      const map: Record<string, unknown> = {
+        "/api/overview": { ...PLAIN_DICOM_OVERVIEW, title: "NLP 500 True", has_discovery: true, has_nlp: true },
+        "/api/workspace/status": BASE_STATUS,
+        "/api/tabular": null,
+        "/api/cohort": null,
+        "/api/analytics": {},
+        "/api/manifests": [],
+        "/api/discovery": { failure_discovery: null, representation_points: [], modality_columns: ["ct"], modality_matrix: [] },
+      };
+      return new Response(JSON.stringify(map[url] ?? null), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const { unmount: u2 } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "NLP 500 True" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Discovery & NLP/i })).toHaveAttribute(
+      "data-unavailable",
+      "false",
+    );
+    u2();
+
+    // Case 3: /api/discovery OK (modality-only empty), /api/nlp HTTP 500, overview.has_nlp=false -> dimmed
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/nlp") {
+        return new Response(JSON.stringify({ error: "transient" }), { status: 500 });
+      }
+      const map: Record<string, unknown> = {
+        "/api/overview": { ...PLAIN_DICOM_OVERVIEW, title: "NLP 500 False", has_discovery: true, has_nlp: false },
+        "/api/workspace/status": BASE_STATUS,
+        "/api/tabular": null,
+        "/api/cohort": null,
+        "/api/analytics": {},
+        "/api/manifests": [],
+        "/api/discovery": { failure_discovery: null, representation_points: [], modality_columns: ["ct"], modality_matrix: [] },
+      };
+      return new Response(JSON.stringify(map[url] ?? null), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "NLP 500 False" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Discovery & NLP/i })).toHaveAttribute(
+      "data-availability-badge",
+      "No discovery",
+    );
+  });
+
+  it("badges loaded layer maps with layer name/slice and clears stale maps on layer fetch error (CA-003)", async () => {
+    const user = userEvent.setup();
+    mockCanvas2dContext();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("/api/explorer/overview")) {
+        return new Response(JSON.stringify(EXPLORER_PAYLOAD), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/explorer/layer")) {
+        const u = new URL(url, "http://localhost");
+        const layer = u.searchParams.get("layer") ?? "";
+        if (layer === "conv2") {
+          return new Response(JSON.stringify({ error: "conv2 activation hook failed" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify(makeLayerMaps(layer)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    render(
+      <NeuralExplorerView
+        overview={PLAIN_DICOM_OVERVIEW}
+        status={BASE_STATUS}
+        hasImaging={true}
+        onOpenLoadData={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Inspect layer conv1/i })).toBeInTheDocument();
+    });
+
+    // Load conv1 successfully and verify explicit layer+slice badge
+    await user.click(screen.getByRole("button", { name: /Inspect layer conv1/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("active-layer-maps-badge")).toHaveTextContent("conv1 · slice 3");
+      expect(screen.getByText("μ=0.22")).toBeInTheDocument();
+    });
+
+    // Click conv2 which fails -> stale conv1 maps and badge must be cleared
+    await user.click(screen.getByRole("button", { name: /Inspect layer conv2/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("conv2 activation hook failed");
+    });
+    expect(screen.queryByTestId("active-layer-maps-badge")).not.toBeInTheDocument();
+    expect(screen.queryByText("μ=0.22")).not.toBeInTheDocument();
+  });
 });

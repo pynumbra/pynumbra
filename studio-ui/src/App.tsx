@@ -47,15 +47,18 @@ function deriveSectionAvailability(
     overview.has_cohort || overview.has_tabular || cohort !== null || tabular !== null,
   );
   const hasAnalyticsData = Boolean(overview.has_analytics || hasNonEmptyAnalytics(analytics));
-  const hasDiscoveryPayload = data.discovery !== undefined || data.nlp !== undefined;
-  const hasDiscoveryData = hasDiscoveryPayload
-    ? Boolean(
-        data.discovery?.failure_discovery ||
-          (data.discovery?.representation_points.length ?? 0) > 0 ||
-          data.nlp != null ||
-          overview.has_interventions,
-      )
-    : Boolean(overview.has_discovery || overview.has_nlp || overview.has_interventions);
+  const hasDiscoverySignal =
+    data.discovery !== undefined
+      ? Boolean(
+          data.discovery?.failure_discovery ||
+            (data.discovery?.representation_points?.length ?? 0) > 0,
+        )
+      : Boolean(overview.has_discovery);
+  const hasNlpSignal =
+    data.nlp !== undefined ? data.nlp !== null : Boolean(overview.has_nlp);
+  const hasDiscoveryData = Boolean(
+    hasDiscoverySignal || hasNlpSignal || overview.has_interventions,
+  );
   const hasModelsData = Boolean(
     overview.model_spec !== null ||
       overview.has_comparison ||

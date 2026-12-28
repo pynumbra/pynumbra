@@ -700,6 +700,7 @@ export function NeuralExplorerView({
       setAblateChannel(0);
     } catch (err) {
       if (seq !== layerReqSeqRef.current) return;
+      setLayerMaps(null);
       setLayerError(err instanceof Error ? err.message : "Failed to inspect layer feature maps.");
     } finally {
       if (seq === layerReqSeqRef.current) {
@@ -1086,9 +1087,19 @@ export function NeuralExplorerView({
       {/* Layer Feature Maps & Channel Diagnostics */}
       <Card>
         <CardHeader className="flex-wrap">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Layers className="h-4 w-4 text-[var(--text-muted)]" />
             <CardTitle>Layer Feature Maps &amp; Channel Diagnostics</CardTitle>
+            {layerMaps ? (
+              <Badge
+                variant="neutral"
+                className="font-mono tabular-nums"
+                data-testid="active-layer-maps-badge"
+              >
+                {layerMaps.layer_name}
+                {layerMaps.slice_index != null ? ` · slice ${layerMaps.slice_index}` : ""}
+              </Badge>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Select
