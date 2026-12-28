@@ -479,6 +479,11 @@ describe("AnalyticsView", () => {
     expect(within(tablist).getAllByRole("tab")).toHaveLength(5);
     expect(screen.getByText(/Multi-site survival evaluation skipped/i)).toBeInTheDocument();
 
+    // Overview tab groups 13 availability cards without an orphan row
+    expect(screen.getByText("Survival & Multi-Site")).toBeInTheDocument();
+    expect(screen.getByText("Decision Curves & External Validation")).toBeInTheDocument();
+    expect(screen.getByText("Classification, Calibration & Dose")).toBeInTheDocument();
+
     // Survival & KM tab
     await user.click(screen.getByRole("tab", { name: "Survival & KM" }));
     expect(screen.getByText("Events sum: 40 / 40")).toBeInTheDocument();
@@ -499,23 +504,31 @@ describe("AnalyticsView", () => {
     expect(screen.getByText("lso_SITE_A")).toBeInTheDocument();
     expect(screen.getByText(/raw_calibration: null/i)).toBeInTheDocument();
 
-    // Decision Curves tab: strict separation
+    // Decision Curves tab: strict separation & plain-language tooltips
     await user.click(screen.getByRole("tab", { name: "Decision Curves" }));
     expect(screen.getByText(/Prevalence \(n_pos \/ n\): 35\.0%/i)).toBeInTheDocument();
+    const riskSourceBadges = screen.getAllByText(/risk_source: lso_recalibrated_event_risk/i);
+    expect(riskSourceBadges.length).toBeGreaterThanOrEqual(1);
+    expect(riskSourceBadges[0]).toHaveAttribute("title", expect.stringMatching(/leave-site-out/i));
     expect(
-      screen.getAllByText(/risk_source: lso_recalibrated_event_risk/i).length,
-    ).toBeGreaterThanOrEqual(1);
+      screen.getByText(/horizon_source: explicit/i),
+    ).toHaveAttribute("title", expect.stringMatching(/User-specified/i));
     expect(screen.getByText("42.0%")).toBeInTheDocument();
 
-    // Classification, Calibration & Dose/DVH tab
-    await user.click(
-      screen.getByRole("tab", { name: "Classification, Calibration & Dose/DVH" }),
-    );
+    // Classification & Dose tab
+    await user.click(screen.getByRole("tab", { name: "Classification & Dose" }));
     expect(screen.getByText("Miscalibrated / Review")).toBeInTheDocument();
     expect(screen.queryByText(/^CALIBRATED$/i)).not.toBeInTheDocument();
     expect(screen.getByText(/AURC: 0.1120/i)).toBeInTheDocument();
     expect(screen.getByText(/Reference ROI: PTV_60 · D95 = 59.80 Gy/i)).toBeInTheDocument();
-    expect(screen.getByText(/deliverability_not_inferred/i)).toBeInTheDocument();
+    const deliverabilityToken = screen.getByText(/deliverability_not_inferred/i);
+    expect(deliverabilityToken).toBeInTheDocument();
+    expect(deliverabilityToken).toHaveAttribute(
+      "title",
+      expect.stringMatching(/plan deliverability/i),
+    );
+    const cmTable = screen.getByRole("table", { name: "Classification confusion matrix" });
+    expect(cmTable.closest("div.max-w-lg")).not.toBeNull();
   });
 
   it("labels unverified calibration honestly without emitting CALIBRATED falsely", async () => {
@@ -551,7 +564,7 @@ describe("AnalyticsView", () => {
     overviewTab.focus();
     await user.keyboard("{End}");
     expect(
-      screen.getByRole("tab", { name: "Classification, Calibration & Dose/DVH" }),
+      screen.getByRole("tab", { name: "Classification & Dose" }),
     ).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Unverified")).toBeInTheDocument();
     expect(screen.queryByText(/^CALIBRATED$/i)).not.toBeInTheDocument();
@@ -627,9 +640,7 @@ describe("AnalyticsView", () => {
       />,
     );
 
-    await user.click(
-      screen.getByRole("tab", { name: "Classification, Calibration & Dose/DVH" }),
-    );
+    await user.click(screen.getByRole("tab", { name: "Classification & Dose" }));
     const badge = screen.getByText("Caller-flagged calibrated");
     expect(badge.className).toContain("--badge-neutral-text");
     expect(badge.className).not.toContain("--sem-pass-text");

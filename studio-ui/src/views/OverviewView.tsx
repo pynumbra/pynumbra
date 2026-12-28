@@ -174,7 +174,9 @@ export function OverviewView({
             </p>
             <p
               className={`mt-1 break-words font-semibold text-[var(--text-primary)] tabular-nums ${
-                kpi.mono ? "font-mono text-xs leading-snug pt-0.5 break-all" : "text-base leading-tight"
+                kpi.mono
+                  ? "font-mono text-xs leading-snug pt-0.5 [overflow-wrap:anywhere]"
+                  : "text-base leading-tight"
               }`}
               title={kpi.value}
             >
@@ -201,7 +203,7 @@ export function OverviewView({
         ))}
       </section>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid items-start gap-4 lg:grid-cols-3">
         {/* Cohort Metadata */}
         <Card className="lg:col-span-2">
           <CardHeader>
@@ -333,7 +335,7 @@ export function OverviewView({
                     )}
                     <div className="min-w-0">
                       <p
-                        className="break-all font-mono text-[10px] text-[var(--text-secondary)]"
+                        className="[overflow-wrap:anywhere] font-mono text-[10px] text-[var(--text-secondary)]"
                         title={f.code}
                       >
                         {f.code}
@@ -425,7 +427,7 @@ export function OverviewView({
                     <TableBody>
                       {features.map((feat) => (
                         <TableRow key={`${modName}-${feat.name}`}>
-                          <TableCell className="font-mono text-[11px] font-medium break-all">
+                          <TableCell className="font-mono text-[11px] font-medium [overflow-wrap:anywhere]">
                             {feat.name}
                           </TableCell>
                           <TableCell className="text-[var(--text-secondary)]">

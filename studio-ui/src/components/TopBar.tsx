@@ -99,7 +99,7 @@ export function TopBar({
         </Button>
 
         <Button
-          variant="ghost"
+          variant="secondary"
           size="icon"
           onClick={onToggleTheme}
           aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}

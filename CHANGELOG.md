@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- PyNumbra Studio UI v2 post-critic polish pass (`UC-013`–`UC-017`, `UI-011`–`UI-018`; frontend-only rebuild under `studio-ui/` into `src/pynumbra/studio/_static/`, zero Python backend changes):
+  - `ModelsProvenanceView`: defaults comparison dropdowns to compatible PyTorch/activation checkpoints (preferring cached `model_a_name`/`model_b_name` when registered), displays an amber mismatch banner whenever selected checkpoints diverge from the displayed comparison, aligns the comparison/evaluation grid with `items-start`, collapses repeated `cka_spatial_subsampled` findings into one compact summary listing affected layers, and adds explicit whitespace separation in the `RunManifest` `Model / Scope` cell.
+  - `NeuralExplorerView`: switched Spherical Occlusion Probe to `flex-wrap` with explicit widths (`w-16` coords/radius, `w-24` `Fill`, `shrink-0` `Occlude`), added `block` stacked-label rhythm on Channel Ablation controls, tightened `ExecutedGraphSvg` geometry (`nodeW=132`, `colGap=28`, `virtualW=54`, `padX=12`) so 5-node graphs fit at `1280x800` without horizontal scrolling, changed reused node strokes from warning amber to `var(--accent)` with a matching badge dot cue, stacked per-channel `μ=`/`σ=` readouts cleanly, and added a compact `Slice` label paired with `sliceIndex`.
+  - `Sidebar`, `TopBar`, `Select`, `MprView`, `LoadDataModal`, and `OverviewView`/`Findings*`: widened expanded sidebar to `w-64` so tabular-mode `3-View MPR` and `Neural Explorer` render untruncated beside `No imaging`, matched theme toggle chrome to `Export JSON`, added a custom `ChevronDown` icon on `Select` preserving native semantics, deduplicated overlay intensity units (e.g., `Predicted Dose (Gy)`), omitted `· — ·` dimensions from RTSTRUCT/null-dim DICOM series options, styled `A/P/R/L/S/I` orientation markers inside translucent dark pill backings above crosshairs, replaced `break-all` with `[overflow-wrap:anywhere]`, and aligned `OverviewView`'s uneven 2-column grid with `items-start`.
+  - `CohortView` & `AnalyticsView`: displayed `Unspecified` (with `title="__unspecified__"` sentinel traceability) in `formatSiteHeader()`, changed subgroup cards to `md:grid-cols-3`, shortened the 5th Analytics tab to `Classification & Dose`, grouped the 13 availability cards into balanced rows without a lone trailing orphan, guaranteed explicit `0` ticks on zero-crossing DCA Y-axes, added `paintOrder="stroke"` halos behind `LineCurveChart` marker labels (`t=0.50`), capped Confusion Matrix width to `max-w-lg`, and added plain-language `<abbr>` tooltips for `horizon_source`, `risk_source`, and `deliverability_not_inferred`.
+
 ### Added
 
 - PyNumbra Studio UI v2 Milestone 3 & critic remediation (`UC-001`–`UC-012`, `UI-001`–`UI-010`):

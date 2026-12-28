@@ -136,13 +136,13 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
     const colIndexMap = new Map<number, number>();
     sortedColKeys.forEach((k, idx) => colIndexMap.set(k, idx));
 
-    const nodeW = 152;
+    const nodeW = 132;
     const nodeH = 54;
-    const virtualW = 68;
+    const virtualW = 54;
     const virtualH = 30;
-    const colGap = 44;
+    const colGap = 28;
     const rowGap = 16;
-    const padX = 16;
+    const padX = 12;
     const padY = 18;
 
     const maxRows = Math.max(1, ...Array.from(columns.values()).map((c) => c.length));
@@ -196,8 +196,16 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
           {graph.fx_traceable ? "torch.fx traceable" : "Dynamic control flow (hook trace)"}
         </Badge>
         {graph.reused_modules.length > 0 ? (
-          <Badge variant="neutral" className="font-mono">
-            Reused: {graph.reused_modules.join(", ")}
+          <Badge
+            variant="neutral"
+            className="font-mono border-[var(--accent)]/60"
+            data-testid="reused-modules-badge"
+          >
+            <span
+              className="h-2 w-2 rounded-full border border-[var(--accent)] bg-[var(--accent)]/30"
+              aria-hidden="true"
+            />
+            <span>Reused: {graph.reused_modules.join(", ")}</span>
           </Badge>
         ) : null}
         {graph.unexecuted_modules.length > 0 ? (
@@ -248,7 +256,7 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
             const y1 = src.y + src.h / 2;
             const x2 = tgt.x - 2;
             const y2 = tgt.y + tgt.h / 2;
-            const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
+            const dx = Math.max(16, Math.abs(x2 - x1) * 0.45);
             const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
             return (
               <path
@@ -310,13 +318,14 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   height={rect.h}
                   rx="6"
                   fill="var(--bg-elevated)"
-                  stroke={isReused ? "var(--chart-2)" : "var(--border-strong)"}
+                  stroke={isReused ? "var(--accent)" : "var(--border-strong)"}
                   strokeWidth={isReused ? "2" : "1"}
+                  data-reused={isReused ? "true" : "false"}
                 />
                 <text
-                  x={rect.x + 8}
+                  x={rect.x + 7}
                   y={rect.y + 18}
-                  fontSize="10.5"
+                  fontSize="10"
                   fontWeight="600"
                   fill="var(--text-primary)"
                   className="font-mono"
@@ -324,7 +333,7 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   #{node.execution_order} {node.module_name}
                 </text>
                 <text
-                  x={rect.x + 8}
+                  x={rect.x + 7}
                   y={rect.y + 33}
                   fontSize="10"
                   fill="var(--text-secondary)"
@@ -333,9 +342,9 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   {isReused ? ` (call ${node.call_index})` : ""}
                 </text>
                 <text
-                  x={rect.x + 8}
+                  x={rect.x + 7}
                   y={rect.y + 46}
-                  fontSize="10"
+                  fontSize="9.5"
                   fill="var(--text-muted)"
                   className="font-mono"
                 >
@@ -895,16 +904,19 @@ export function NeuralExplorerView({
                 </option>
               ))}
             </Select>
-            <Input
-              type="number"
-              aria-label="Explorer slice index"
-              min={0}
-              max={explorer?.max_slice_index ?? 0}
-              value={sliceIndex}
-              onChange={(e) => setSliceIndex(Number(e.target.value))}
-              disabled={!controlsEnabled}
-              className="h-8 w-20 font-mono text-xs tabular-nums"
-            />
+            <label className="inline-flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+              <span>Slice</span>
+              <Input
+                type="number"
+                aria-label="Explorer slice index"
+                min={0}
+                max={explorer?.max_slice_index ?? 0}
+                value={sliceIndex}
+                onChange={(e) => setSliceIndex(Number(e.target.value))}
+                disabled={!controlsEnabled}
+                className="h-8 w-16 font-mono text-xs tabular-nums"
+              />
+            </label>
             <Button
               size="sm"
               variant="secondary"
@@ -943,10 +955,11 @@ export function NeuralExplorerView({
                       vmax={layerMaps.global_max}
                       colormap="viridis"
                     />
-                    <div className="flex items-center justify-between gap-1 text-[10px]">
-                      <span className="font-mono text-[var(--text-secondary)] tabular-nums">
-                        μ={formatDecimal(ch.mean, 2)} σ={formatDecimal(ch.std, 2)}
-                      </span>
+                    <div className="flex flex-wrap items-start justify-between gap-1 px-0.5 text-[10px]">
+                      <div className="flex flex-col font-mono leading-tight text-[var(--text-secondary)] tabular-nums">
+                        <span>μ={formatDecimal(ch.mean, 2)}</span>
+                        <span>σ={formatDecimal(ch.std, 2)}</span>
+                      </div>
                       {ch.is_dead ? (
                         <Badge variant="warning">Dead</Badge>
                       ) : ch.is_saturated ? (
@@ -1019,7 +1032,7 @@ export function NeuralExplorerView({
           <CardContent className="space-y-3">
             <div className="flex flex-wrap items-end gap-2">
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Channel Index</span>
+                <span className="block">Channel Index</span>
                 <Input
                   type="number"
                   min={0}
@@ -1030,7 +1043,7 @@ export function NeuralExplorerView({
                 />
               </label>
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Mode</span>
+                <span className="block">Mode</span>
                 <Select
                   value={ablateMode}
                   onChange={(e) => setAblateMode(e.target.value as "zero" | "mean")}
@@ -1047,6 +1060,7 @@ export function NeuralExplorerView({
                 disabled={!controlsEnabled || ablateBusy || !selectedLayer}
                 onClick={() => void handleAblate()}
                 data-testid="btn-run-ablation"
+                className="shrink-0"
               >
                 {ablateBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 Run Ablation
@@ -1113,56 +1127,56 @@ export function NeuralExplorerView({
             </Badge>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 items-end">
+            <div className="flex flex-wrap items-end gap-2">
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>s</span>
+                <span className="block">s</span>
                 <Input
                   type="number"
                   value={occS}
                   onChange={(e) => setOccS(Number(e.target.value))}
                   disabled={!controlsEnabled}
-                  className="h-8 font-mono text-xs tabular-nums"
+                  className="h-8 w-16 font-mono text-xs tabular-nums"
                 />
               </label>
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>r</span>
+                <span className="block">r</span>
                 <Input
                   type="number"
                   value={occR}
                   onChange={(e) => setOccR(Number(e.target.value))}
                   disabled={!controlsEnabled}
-                  className="h-8 font-mono text-xs tabular-nums"
+                  className="h-8 w-16 font-mono text-xs tabular-nums"
                 />
               </label>
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>c</span>
+                <span className="block">c</span>
                 <Input
                   type="number"
                   value={occC}
                   onChange={(e) => setOccC(Number(e.target.value))}
                   disabled={!controlsEnabled}
-                  className="h-8 font-mono text-xs tabular-nums"
+                  className="h-8 w-16 font-mono text-xs tabular-nums"
                 />
               </label>
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Radius</span>
+                <span className="block">Radius</span>
                 <Input
                   type="number"
                   min={1}
                   value={occRadius}
                   onChange={(e) => setOccRadius(Math.max(1, Number(e.target.value)))}
                   disabled={!controlsEnabled}
-                  className="h-8 font-mono text-xs tabular-nums"
+                  className="h-8 w-16 font-mono text-xs tabular-nums"
                 />
               </label>
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Fill</span>
+                <span className="block">Fill</span>
                 <Input
                   type="number"
                   value={occFill}
                   onChange={(e) => setOccFill(Number(e.target.value))}
                   disabled={!controlsEnabled}
-                  className="h-8 font-mono text-xs tabular-nums"
+                  className="h-8 w-24 font-mono text-xs tabular-nums"
                 />
               </label>
               <Button
@@ -1171,6 +1185,7 @@ export function NeuralExplorerView({
                 disabled={!controlsEnabled || occBusy}
                 onClick={() => void handleOcclude()}
                 data-testid="btn-run-occlusion"
+                className="shrink-0"
               >
                 {occBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 Occlude

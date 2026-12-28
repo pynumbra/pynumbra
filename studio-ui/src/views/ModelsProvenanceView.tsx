@@ -1,5 +1,14 @@
-import { ChevronDown, ChevronRight, Download, HardDrive, Loader2, Play, Save } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  HardDrive,
+  Loader2,
+  Play,
+  Save,
+} from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   compareModels,
   evaluateCohort,
@@ -14,6 +23,7 @@ import type {
   AvailableModel,
   ComparisonPayload,
   EvaluateCohortResponse,
+  FindingItem,
   OverviewPayload,
   WorkspaceStatusPayload,
 } from "@/lib/types";
@@ -43,6 +53,104 @@ function pluralizeItems(n: number): string {
   return `${formatCount(n)} ${n === 1 ? "item" : "items"}`;
 }
 
+function findMatchingModelKey(models: AvailableModel[], keyOrName: string | undefined): string | null {
+  if (!keyOrName) return null;
+  const byKey = models.find((m) => m.key === keyOrName);
+  if (byKey) return byKey.key;
+  const byName = models.find((m) => m.name === keyOrName);
+  return byName ? byName.key : null;
+}
+
+function resolveDefaultCompareModels(
+  models: AvailableModel[],
+  comparison: ComparisonPayload | null,
+): [string, string] {
+  if (models.length === 0) return ["", ""];
+  const matchA = comparison
+    ? (findMatchingModelKey(models, comparison.model_a_key) ??
+      findMatchingModelKey(models, comparison.model_a_name))
+    : null;
+  const matchB = comparison
+    ? (findMatchingModelKey(models, comparison.model_b_key) ??
+      findMatchingModelKey(models, comparison.model_b_name))
+    : null;
+  if (matchA && matchB) return [matchA, matchB];
+
+  const compatActivations = models.filter(
+    (m) =>
+      m.compatible_with_session !== false &&
+      (m.capabilities.includes("activations") || m.framework === "pytorch"),
+  );
+  const compatAll = models.filter((m) => m.compatible_with_session !== false);
+  const pool =
+    compatActivations.length >= 2
+      ? compatActivations
+      : compatActivations.length === 1
+        ? [
+            compatActivations[0]!,
+            ...compatAll.filter((m) => m.key !== compatActivations[0]!.key),
+          ]
+        : compatAll.length > 0
+          ? compatAll
+          : models;
+
+  const defaultA = matchA ?? pool[0]?.key ?? models[0]?.key ?? "";
+  const defaultB = matchB ?? pool[1]?.key ?? pool[0]?.key ?? models[1]?.key ?? models[0]?.key ?? "";
+  return [defaultA, defaultB];
+}
+
+function matchesComparisonModel(
+  models: AvailableModel[],
+  selectedKey: string,
+  cmpKey: string | undefined,
+  cmpName: string,
+): boolean {
+  if (!selectedKey) return false;
+  if (cmpKey) return selectedKey === cmpKey;
+  if (selectedKey === cmpName) return true;
+  const meta = models.find((m) => m.key === selectedKey);
+  return meta != null && meta.name === cmpName;
+}
+
+function collapseComparisonFindings(findings: FindingItem[]): FindingItem[] {
+  const subsampled = findings.filter((f) => f.code === "cka_spatial_subsampled");
+  if (subsampled.length <= 1) return findings;
+  const layers: string[] = [];
+  const seen = new Set<string>();
+  for (const f of subsampled) {
+    const match =
+      f.message.match(/Subsampled\s+([^\s]+)\s+to\b/i) ??
+      f.message.match(/layer\s+['"]?([A-Za-z0-9_.\-#]+)['"]?/i);
+    const layerName = match?.[1]?.replace(/[,.;:]+$/, "");
+    if (layerName && !seen.has(layerName)) {
+      seen.add(layerName);
+      layers.push(layerName);
+    }
+  }
+  const summary: FindingItem = {
+    code: "cka_spatial_subsampled",
+    severity: subsampled[0]!.severity,
+    source: subsampled[0]!.source,
+    message:
+      layers.length > 0
+        ? `Spatial CKA subsampling applied across ${subsampled.length} layers (${layers.join(", ")}).`
+        : `Spatial CKA subsampling applied across ${subsampled.length} layers.`,
+  };
+  const out: FindingItem[] = [];
+  let inserted = false;
+  for (const f of findings) {
+    if (f.code === "cka_spatial_subsampled") {
+      if (!inserted) {
+        out.push(summary);
+        inserted = true;
+      }
+    } else {
+      out.push(f);
+    }
+  }
+  return out;
+}
+
 export function ModelsProvenanceView({
   overview,
   status,
@@ -53,8 +161,10 @@ export function ModelsProvenanceView({
   const models: AvailableModel[] = status?.available_models ?? [];
   const cases = overview.cases;
 
-  const [modelA, setModelA] = useState<string>(models[0]?.key ?? "");
-  const [modelB, setModelB] = useState<string>(models[1]?.key ?? models[0]?.key ?? "");
+  const [initialModelA, initialModelB] = resolveDefaultCompareModels(models, null);
+  const [modelA, setModelA] = useState<string>(initialModelA);
+  const [modelB, setModelB] = useState<string>(initialModelB);
+  const userPickedModelsRef = useRef(false);
   const [compCaseId, setCompCaseId] = useState<string>(cases[0]?.case_id ?? "");
   const [comparison, setComparison] = useState<ComparisonPayload | null>(null);
   const [compBusy, setCompBusy] = useState(false);
@@ -84,13 +194,15 @@ export function ModelsProvenanceView({
   const [slicerError, setSlicerError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (models.length > 0 && !models.some((m) => m.key === modelA)) {
-      setModelA(models[0]?.key ?? "");
+    if (models.length === 0) return;
+    const [defA, defB] = resolveDefaultCompareModels(models, comparison);
+    if (!models.some((m) => m.key === modelA)) {
+      setModelA(defA);
     }
-    if (models.length > 1 && !models.some((m) => m.key === modelB)) {
-      setModelB(models[1]?.key ?? "");
+    if (!models.some((m) => m.key === modelB)) {
+      setModelB(defB);
     }
-  }, [models, modelA, modelB]);
+  }, [models, comparison, modelA, modelB]);
 
   useEffect(() => {
     if (cases.length > 0 && !cases.some((c) => c.case_id === compCaseId)) {
@@ -105,7 +217,21 @@ export function ModelsProvenanceView({
     let cancelled = false;
     fetchComparison()
       .then((res) => {
-        if (!cancelled && res) setComparison(res);
+        if (!cancelled && res) {
+          setComparison(res);
+          if (!userPickedModelsRef.current && models.length > 0) {
+            const matchA =
+              findMatchingModelKey(models, res.model_a_key) ??
+              findMatchingModelKey(models, res.model_a_name);
+            const matchB =
+              findMatchingModelKey(models, res.model_b_key) ??
+              findMatchingModelKey(models, res.model_b_name);
+            if (matchA && matchB) {
+              setModelA(matchA);
+              setModelB(matchB);
+            }
+          }
+        }
       })
       .catch(() => {
         // Ignore missing cached comparison
@@ -113,7 +239,7 @@ export function ModelsProvenanceView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [models]);
 
   const handleSetActive = async (key: string) => {
     setSwitchBusyKey(key);
@@ -225,6 +351,11 @@ export function ModelsProvenanceView({
 
   const canExportSlicer = status?.can_export_slicer ?? false;
   const ckaEntries = comparison ? Object.entries(comparison.layer_cka).sort(([a], [b]) => a.localeCompare(b)) : [];
+  const displayFindings = comparison ? collapseComparisonFindings(comparison.findings) : [];
+  const isComparisonMismatch =
+    comparison !== null &&
+    (!matchesComparisonModel(models, modelA, comparison.model_a_key, comparison.model_a_name) ||
+      !matchesComparisonModel(models, modelB, comparison.model_b_key, comparison.model_b_name));
 
   return (
     <div className="space-y-4">
@@ -341,7 +472,7 @@ export function ModelsProvenanceView({
       </Card>
 
       {/* Checkpoint Comparison & Live Evaluation */}
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid items-start gap-4 xl:grid-cols-3">
         <Card className="xl:col-span-2">
           <CardHeader>
             <CardTitle>Checkpoint-vs-Checkpoint Comparison</CardTitle>
@@ -350,11 +481,14 @@ export function ModelsProvenanceView({
           <CardContent className="space-y-4">
             <div className="flex flex-wrap items-end gap-2">
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Model A</span>
+                <span className="block">Model A</span>
                 <Select
                   aria-label="Compare model A"
                   value={modelA}
-                  onChange={(e) => setModelA(e.target.value)}
+                  onChange={(e) => {
+                    userPickedModelsRef.current = true;
+                    setModelA(e.target.value);
+                  }}
                   className="w-48"
                   disabled={models.length === 0}
                 >
@@ -366,11 +500,14 @@ export function ModelsProvenanceView({
                 </Select>
               </label>
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Model B</span>
+                <span className="block">Model B</span>
                 <Select
                   aria-label="Compare model B"
                   value={modelB}
-                  onChange={(e) => setModelB(e.target.value)}
+                  onChange={(e) => {
+                    userPickedModelsRef.current = true;
+                    setModelB(e.target.value);
+                  }}
                   className="w-48"
                   disabled={models.length === 0}
                 >
@@ -382,7 +519,7 @@ export function ModelsProvenanceView({
                 </Select>
               </label>
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Case</span>
+                <span className="block">Case</span>
                 <Select
                   aria-label="Comparison case"
                   value={compCaseId}
@@ -404,6 +541,7 @@ export function ModelsProvenanceView({
                 disabled={compBusy || !hasImaging || !modelA || !modelB}
                 onClick={() => void handleCompare()}
                 data-testid="btn-compare-models"
+                className="shrink-0"
               >
                 {compBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
                 Compare Checkpoints
@@ -414,6 +552,21 @@ export function ModelsProvenanceView({
               <p role="alert" className="text-xs text-[var(--sem-error-text)]">
                 {compError}
               </p>
+            ) : null}
+
+            {isComparisonMismatch && comparison ? (
+              <div
+                role="status"
+                data-testid="comparison-mismatch-banner"
+                className="flex items-start gap-2 rounded-md border border-[var(--sem-warning-border)] bg-[var(--sem-warning-bg)] px-3 py-2 text-xs text-[var(--sem-warning-text)]"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Displayed comparison: <code className="font-mono">{comparison.model_a_name}</code>{" "}
+                  vs <code className="font-mono">{comparison.model_b_name}</code> — click{" "}
+                  <strong>Compare Checkpoints</strong> to refresh
+                </span>
+              </div>
             ) : null}
 
             {!comparison ? (
@@ -472,8 +625,8 @@ export function ModelsProvenanceView({
                   </div>
                 ) : null}
 
-                {comparison.findings.length > 0 ? (
-                  <FindingsBannerList findings={comparison.findings} compact />
+                {displayFindings.length > 0 ? (
+                  <FindingsBannerList findings={displayFindings} compact />
                 ) : null}
               </div>
             )}
@@ -493,7 +646,7 @@ export function ModelsProvenanceView({
             </p>
             <div className="flex items-end gap-2">
               <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
-                <span>Threshold</span>
+                <span className="block">Threshold</span>
                 <Input
                   type="number"
                   min={0}
@@ -608,12 +761,17 @@ export function ModelsProvenanceView({
                           {cacheKey ? `${cacheKey.slice(0, 12)}…` : "—"}
                         </TableCell>
                         <TableCell className="font-mono text-[11px]">
-                          {modelName}
-                          {scope ? (
-                            <Badge variant="neutral" className="ml-1.5 font-mono">
-                              {scope}
-                            </Badge>
-                          ) : null}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{modelName}</span>
+                            {scope ? (
+                              <>
+                                {" "}
+                                <Badge variant="neutral" className="font-mono">
+                                  {scope}
+                                </Badge>
+                              </>
+                            ) : null}
+                          </div>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           {formatCount(mfFindings.length)}

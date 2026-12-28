@@ -8,6 +8,8 @@ import {
   formatHorizonSource,
   formatPercent,
   formatRiskSource,
+  horizonSourceTooltip,
+  riskSourceTooltip,
 } from "@/lib/format";
 import type { AnalyticsPayload, FindingItem, TabularPayload } from "@/lib/types";
 
@@ -179,10 +181,20 @@ export function DecisionCurvesTab({
                 Horizon: {formatDecimal(survivalDca.horizon_time, 2)} {timeUnit}
               </Badge>
               <Badge variant="neutral" className="font-mono">
-                {formatHorizonSource(survivalDca.horizon_source)}
+                <abbr
+                  title={horizonSourceTooltip(survivalDca.horizon_source)}
+                  className="cursor-help underline decoration-dotted underline-offset-2"
+                >
+                  horizon_source: {formatHorizonSource(survivalDca.horizon_source)}
+                </abbr>
               </Badge>
               <Badge variant="neutral" className="font-mono">
-                risk_source: {formatRiskSource(survivalDca.risk_source)}
+                <abbr
+                  title={riskSourceTooltip(survivalDca.risk_source)}
+                  className="cursor-help underline decoration-dotted underline-offset-2"
+                >
+                  risk_source: {formatRiskSource(survivalDca.risk_source)}
+                </abbr>
               </Badge>
             </div>
           ) : null}

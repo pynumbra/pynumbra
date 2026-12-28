@@ -72,7 +72,7 @@ export function FindingsDrawer({ open, onClose, findings }: FindingsDrawerProps)
                   <span className="text-[10px] text-[var(--text-muted)]">{finding.source}</span>
                 ) : null}
               </div>
-              <p className="mt-1.5 font-mono text-[11px] text-[var(--text-secondary)] break-all">
+              <p className="mt-1.5 font-mono text-[11px] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                 {finding.code}
               </p>
               <p className="mt-1 text-xs text-[var(--text-primary)] leading-relaxed">

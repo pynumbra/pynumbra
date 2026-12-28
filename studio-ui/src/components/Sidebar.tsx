@@ -52,7 +52,7 @@ export function Sidebar({
       aria-label="Primary navigation"
       className={cn(
         "flex h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-[width] duration-150",
-        collapsed ? "w-14" : "w-60",
+        collapsed ? "w-14" : "w-64",
       )}
     >
       <div
@@ -100,7 +100,7 @@ export function Sidebar({
               aria-current={isActive ? "page" : undefined}
               data-unavailable={isDimmed ? "true" : "false"}
               className={cn(
-                "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors cursor-pointer",
+                "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors cursor-pointer",
                 collapsed && "justify-center px-0",
                 isActive
                   ? "bg-[var(--accent-muted)] text-[var(--accent-text)] font-medium"
@@ -112,9 +112,12 @@ export function Sidebar({
               <Icon className="h-4 w-4 shrink-0" />
               {!collapsed ? (
                 <>
-                  <span className="flex-1 truncate">{item.label}</span>
+                  <span className="min-w-0 flex-1 whitespace-nowrap">{item.label}</span>
                   {isDimmed ? (
-                    <Badge variant="neutral" className="inline-flex items-center gap-1 px-1.5 py-0 text-[10px]">
+                    <Badge
+                      variant="neutral"
+                      className="inline-flex shrink-0 items-center gap-1 px-1.5 py-0 text-[10px]"
+                    >
                       <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                       <span>No imaging</span>
                     </Badge>

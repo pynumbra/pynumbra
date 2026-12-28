@@ -118,7 +118,7 @@ function rtplanListFromScan(scan: ScanDicomResponse): DicomSeriesItem[] {
 
 function seriesOptionLabel(s: DicomSeriesItem): string {
   const mod = (s.modality ?? "UNK").toUpperCase();
-  const dims = formatDims(s.rows, s.columns);
+  const dims = s.rows != null && s.columns != null ? formatDims(s.rows, s.columns) : "";
   const instCount = s.n_instances ?? s.num_instances;
   const count = typeof instCount === "number" ? `${instCount} ${instCount === 1 ? "instance" : "instances"}` : "";
   const extra = s.label ? ` · ${s.label}` : "";

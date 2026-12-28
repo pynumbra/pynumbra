@@ -14,7 +14,7 @@ const ANALYTICS_TABS: Array<{ id: AnalyticsTabId; label: string }> = [
   { id: "survival", label: "Survival & KM" },
   { id: "multisite", label: "Multi-Site & Recalibration" },
   { id: "dca", label: "Decision Curves" },
-  { id: "classification", label: "Classification, Calibration & Dose/DVH" },
+  { id: "classification", label: "Classification & Dose" },
 ];
 
 export interface AnalyticsViewProps {

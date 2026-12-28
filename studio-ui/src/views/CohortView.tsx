@@ -77,7 +77,7 @@ function getAuditRows(tabular: TabularPayload | null): TabularRowPreview[] {
 }
 
 function formatSiteHeader(site: string): string {
-  return site === "__unspecified__" ? "__unspecified__" : site;
+  return site === "__unspecified__" ? "Unspecified" : site;
 }
 
 function formatMetricSummaryRows(metrics: Record<string, MetricSummary> | undefined): MetricSummary[] {
@@ -410,6 +410,7 @@ export function CohortView({
                 label: "Sites",
                 value: formatCount(audit.sites.length),
                 sub: audit.sites.length > 0 ? audit.sites.map(formatSiteHeader).join(", ") : "None",
+                subTitle: audit.sites.length > 0 ? audit.sites.join(", ") : undefined,
               },
               {
                 label: "Duplicate Case IDs",
@@ -484,7 +485,7 @@ export function CohortView({
                   {kpi.sub ? (
                     <p
                       className="mt-0.5 break-words text-[10px] text-[var(--text-secondary)]"
-                      title={kpi.sub}
+                      title={kpi.subTitle ?? kpi.sub}
                     >
                       {kpi.sub}
                     </p>
@@ -563,7 +564,7 @@ export function CohortView({
                         <TableCell>
                           <div className="flex flex-wrap gap-1">
                             {cluster.site_ids.map((s) => (
-                              <Badge key={s} variant="neutral" className="font-mono">
+                              <Badge key={s} variant="neutral" className="font-mono" title={s}>
                                 {formatSiteHeader(s)}
                               </Badge>
                             ))}
@@ -625,7 +626,7 @@ export function CohortView({
                       <TableHead>Field</TableHead>
                       <TableHead className="text-right">Overall</TableHead>
                       {sites.map((site) => (
-                        <TableHead key={site} className="text-right font-mono">
+                        <TableHead key={site} className="text-right font-mono" title={site}>
                           {formatSiteHeader(site)}
                         </TableHead>
                       ))}
@@ -691,7 +692,7 @@ export function CohortView({
                         ).sort();
                         return (
                           <TableRow key={site}>
-                            <TableCell className="font-mono text-[11px] font-medium">
+                            <TableCell className="font-mono text-[11px] font-medium" title={site}>
                               {formatSiteHeader(site)}
                             </TableCell>
                             <TableCell className="text-[11px] tabular-nums">
@@ -790,7 +791,9 @@ export function CohortView({
                     <div className="flex flex-wrap gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums">
                       {siteKeys.map((sk) => (
                         <span key={sk}>
-                          <code className="font-mono">{formatSiteHeader(sk)}</code>:{" "}
+                          <code className="font-mono" title={sk}>
+                            {formatSiteHeader(sk)}
+                          </code>:{" "}
                           {formatCount(disc.per_site_discordance[sk])}/
                           {formatCount(disc.per_site_compared[sk])} (
                           {formatPercent(disc.per_site_discordance_rate[sk])})
@@ -853,7 +856,9 @@ export function CohortView({
                         <TableCell className="font-mono text-[10px] text-[var(--text-secondary)]">
                           {cov.max_smd_site_pair ? (
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span>
+                              <span
+                                title={`${cov.max_smd_site_pair[0]} vs ${cov.max_smd_site_pair[1]}`}
+                              >
                                 {formatSiteHeader(cov.max_smd_site_pair[0])} vs{" "}
                                 {formatSiteHeader(cov.max_smd_site_pair[1])}
                               </span>
@@ -876,7 +881,7 @@ export function CohortView({
                           <div className="space-y-0.5">
                             {siteStatEntries.map(([site, st]) => (
                               <div key={site}>
-                                <span className="font-mono text-[var(--text-primary)]">
+                                <span className="font-mono text-[var(--text-primary)]" title={site}>
                                   {formatSiteHeader(site)}
                                 </span>{" "}
                                 (n={formatCount(st.n_finite)}): med {formatDecimal(st.median, 2)}{" "}
@@ -907,7 +912,7 @@ export function CohortView({
               </Badge>
             ) : null}
           </CardHeader>
-          <CardContent className="grid gap-4 md:grid-cols-2">
+          <CardContent className="grid gap-4 md:grid-cols-3">
             {subgroupDistributionEntries.map(([col, dist]) => {
               const items = Object.entries(dist).sort(([a], [b]) => a.localeCompare(b));
               return (

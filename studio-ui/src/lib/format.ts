@@ -103,9 +103,29 @@ export function formatHorizonSource(source: string | null | undefined): string {
   return source;
 }
 
+export function horizonSourceTooltip(source: string | null | undefined): string {
+  if (!source) return "Evaluation horizon source was not specified.";
+  if (source === "explicit") return "User-specified evaluation horizon (explicit).";
+  if (source === "median_followup_default") {
+    return "Default horizon set to the cohort median follow-up time (median_followup_default).";
+  }
+  return `Evaluation horizon source: ${source}.`;
+}
+
 export function formatRiskSource(source: string | null | undefined): string {
   if (!source) return "—";
   if (source === "score_col_probability") return "score_col_probability";
   if (source === "lso_recalibrated_event_risk") return "lso_recalibrated_event_risk";
   return source;
+}
+
+export function riskSourceTooltip(source: string | null | undefined): string {
+  if (!source) return "Event risk source was not specified.";
+  if (source === "score_col_probability") {
+    return "Event probability supplied directly via score_col (score_col_probability).";
+  }
+  if (source === "lso_recalibrated_event_risk") {
+    return "Out-of-sample leave-site-out recalibrated event risk at the evaluation horizon (lso_recalibrated_event_risk).";
+  }
+  return `Event risk source: ${source}.`;
 }

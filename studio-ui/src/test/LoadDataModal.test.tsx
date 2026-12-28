@@ -196,7 +196,8 @@ describe("LoadDataModal", () => {
       expect(screen.getByText(/patient_ct_dir/)).toBeInTheDocument();
     });
     expect(screen.queryByText(/\/secret\/host\/path\//)).not.toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /CT · S1 · — · 42 instances/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "CT · S1 · 42 instances" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /· — ·/ })).not.toBeInTheDocument();
     expect(screen.getByTestId("dicom-scan-counts")).toHaveTextContent("1 MR/CT/PT");
     expect(screen.getByTestId("dicom-scan-counts")).toHaveTextContent("0 SEG");
 
@@ -491,6 +492,8 @@ describe("LoadDataModal", () => {
       expect(counts).toHaveTextContent("1 RTDOSE");
       expect(counts).toHaveTextContent("1 RTPLAN detected (read-only)");
       expect(counts).toHaveTextContent("0 SEG");
+      expect(screen.getByRole("option", { name: "RTSTRUCT · rs1 · 1 instance" })).toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: /· — ·/ })).not.toBeInTheDocument();
     });
   });
 });

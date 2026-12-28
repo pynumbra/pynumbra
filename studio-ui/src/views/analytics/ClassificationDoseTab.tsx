@@ -144,7 +144,7 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
               ))}
             </div>
 
-            <div>
+            <div className="max-w-lg">
               <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 Confusion Matrix (n={formatCount(cls.n_samples)})
               </h4>
@@ -443,9 +443,18 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
               role="note"
               className="rounded-md border border-[var(--sem-info-border)] bg-[var(--sem-info-bg)] px-3 py-2 text-[11px] text-[var(--sem-info-text)]"
             >
-              <strong>Caveat (deliverability_not_inferred):</strong> Voxel-wise dose and DVH errors
-              do not establish physical plan deliverability, machine QA compliance, or clinical
-              suitability.
+              <strong>
+                Plan deliverability caveat (
+                <abbr
+                  title="Voxel-wise dose and DVH errors do not establish physical plan deliverability, machine QA compliance, or clinical suitability."
+                  className="cursor-help font-mono underline decoration-dotted underline-offset-2"
+                >
+                  deliverability_not_inferred
+                </abbr>
+                ):
+              </strong>{" "}
+              Voxel-wise dose and DVH errors do not establish physical plan deliverability, machine
+              QA compliance, or clinical suitability.
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2">

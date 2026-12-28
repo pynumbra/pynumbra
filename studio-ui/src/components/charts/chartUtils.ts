@@ -90,6 +90,19 @@ export function buildLinearTicks(min: number, max: number, count = 5): number[] 
   return ticks;
 }
 
+export function buildLinearTicksWithZero(min: number, max: number, count = 5): number[] {
+  const base = buildLinearTicks(min, max, count);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min > 0 || max < 0 || min === max) {
+    return base;
+  }
+  const span = max - min;
+  const hasZero = base.some((t) => Math.abs(t) <= span * 1e-6);
+  if (hasZero) return base.map((t) => (Math.abs(t) <= span * 1e-6 ? 0 : t));
+  const filtered = base.filter((t) => Math.abs(t) >= span * 0.08);
+  filtered.push(0);
+  return filtered.sort((a, b) => a - b);
+}
+
 export function scaleLinear(
   value: number,
   domainMin: number,

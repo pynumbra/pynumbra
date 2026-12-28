@@ -3,6 +3,7 @@ import { formatDecimal } from "@/lib/format";
 import { ChartFrame } from "./ChartFrame";
 import {
   buildLinearTicks,
+  buildLinearTicksWithZero,
   buildStepPath,
   CHART_COLORS,
   DEFAULT_CHART_PADDING,
@@ -104,7 +105,10 @@ export function LineCurveChart({
   const toY = (y: number) => scaleLinear(y, yMin, yMax, pad.top + plotH, pad.top);
 
   const xTicks = buildLinearTicks(xMin, xMax, 6);
-  const yTicks = buildLinearTicks(yMin, yMax, 5);
+  const yTicks =
+    horizontalZero && yMin <= 0 && yMax >= 0
+      ? buildLinearTicksWithZero(yMin, yMax, 5)
+      : buildLinearTicks(yMin, yMax, 5);
 
   const legend = [
     ...nonEmptySeries.map((s, idx) => ({
@@ -394,6 +398,10 @@ export function LineCurveChart({
               textAnchor={mx > pad.left + plotW * 0.72 ? "end" : "start"}
               fill="var(--text-primary)"
               fontSize="10"
+              paintOrder="stroke"
+              stroke="var(--bg-surface)"
+              strokeWidth="3.5"
+              strokeLinejoin="round"
             >
               {m.label}
             </text>

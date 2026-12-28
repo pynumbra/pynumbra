@@ -233,9 +233,11 @@ describe("CohortView", () => {
     expect(screen.getByText("Patient P_01 spans multiple sites.")).toBeInTheDocument();
     expect(screen.getByText("cross_site")).toBeInTheDocument();
 
-    // Preserves __unspecified__ site bucket verbatim
+    // Displays human-readable Unspecified while preserving __unspecified__ sentinel in title
     const missTable = screen.getByRole("table", { name: "Site-stratified missingness" });
-    expect(within(missTable).getByText("__unspecified__")).toBeInTheDocument();
+    const unspecHeader = within(missTable).getByText("Unspecified");
+    expect(unspecHeader).toBeInTheDocument();
+    expect(unspecHeader).toHaveAttribute("title", "__unspecified__");
 
     // Label discordance
     expect(screen.getByText("rad_review")).toBeInTheDocument();
@@ -243,7 +245,7 @@ describe("CohortView", () => {
 
     // Top Covariate |SMD| KPI surfaces non-finite bmi pair ahead of finite age (0.850) (CA-001)
     const kpiSection = screen.getByRole("region", { name: "Cohort Integrity Audit KPIs" });
-    expect(within(kpiSection).getByText(/bmi \(SITE_A vs __unspecified__\): non-finite shift/i)).toBeInTheDocument();
+    expect(within(kpiSection).getByText(/bmi \(SITE_A vs Unspecified\): non-finite shift/i)).toBeInTheDocument();
     expect(within(kpiSection).queryByText("0.850")).not.toBeInTheDocument();
     expect(within(kpiSection).queryByText("No finite pairwise SMD")).not.toBeInTheDocument();
 
@@ -259,8 +261,10 @@ describe("CohortView", () => {
     expect(within(bmiRow as HTMLElement).getByText("non-finite")).toBeInTheDocument();
     expect(within(smdTable).getByText("0.850")).toBeInTheDocument();
 
-    // Subgroup distribution preserves MISSING
-    expect(screen.getByText("MISSING: 2")).toBeInTheDocument();
+    // Subgroup distribution preserves MISSING and uses md:grid-cols-3
+    const missingBadge = screen.getByText("MISSING: 2");
+    expect(missingBadge).toBeInTheDocument();
+    expect(missingBadge.closest("div.grid")).toHaveClass("md:grid-cols-3");
 
     // Imaging cohort excluded reason
     expect(screen.getByText("BAD_CASE")).toBeInTheDocument();

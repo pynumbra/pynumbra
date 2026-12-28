@@ -22,96 +22,122 @@ export function AnalyticsOverviewTab({
     ? Object.keys(analytics.survival_endpoints)
     : [];
 
-  const availability: Array<{ label: string; present: boolean; detail?: string }> = [
+  const availabilityGroups: Array<{
+    id: string;
+    heading: string;
+    gridClass: string;
+    items: Array<{ label: string; present: boolean; detail?: string }>;
+  }> = [
     {
-      label: "Kaplan–Meier",
-      present: Boolean(analytics?.kaplan_meier),
-      detail: analytics?.kaplan_meier
-        ? `n=${formatCount(analytics.kaplan_meier.n_samples)}, ${formatCount(analytics.kaplan_meier.n_events)} events`
-        : "Not present",
+      id: "survival",
+      heading: "Survival & Multi-Site",
+      gridClass: "grid gap-3 sm:grid-cols-2 lg:grid-cols-3",
+      items: [
+        {
+          label: "Kaplan–Meier",
+          present: Boolean(analytics?.kaplan_meier),
+          detail: analytics?.kaplan_meier
+            ? `n=${formatCount(analytics.kaplan_meier.n_samples)}, ${formatCount(analytics.kaplan_meier.n_events)} events`
+            : "Not present",
+        },
+        {
+          label: "Survival Endpoints",
+          present: endpointKeys.length > 0,
+          detail: endpointKeys.length > 0 ? endpointKeys.join(", ") : "Default curve only",
+        },
+        {
+          label: "Survival Metrics",
+          present: Boolean(analytics?.survival),
+          detail: analytics?.survival
+            ? `C-index: ${formatDecimal(analytics.survival.c_index, 3)}`
+            : "Requires survival + score_col",
+        },
+        {
+          label: "Competing Risks",
+          present: Boolean(analytics?.competing_risks),
+          detail: analytics?.competing_risks
+            ? `Target events: ${formatCount(analytics.competing_risks.n_target_events)}`
+            : "Not present",
+        },
+        {
+          label: "Multi-Site Survival",
+          present: Boolean(analytics?.site_survival),
+          detail: analytics?.site_survival
+            ? `${formatCount(analytics.site_survival.n_sites)} sites`
+            : "Requires site_col + score_col",
+        },
+        {
+          label: "LSO Recalibration",
+          present: Boolean(analytics?.survival_recalibration),
+          detail: analytics?.survival_recalibration
+            ? `${formatCount(analytics.survival_recalibration.n_sites)} folds`
+            : "Requires multi-site + score_col",
+        },
+      ],
     },
     {
-      label: "Survival Endpoints",
-      present: endpointKeys.length > 0,
-      detail: endpointKeys.length > 0 ? endpointKeys.join(", ") : "Default curve only",
+      id: "dca-validation",
+      heading: "Decision Curves & External Validation",
+      gridClass: "grid gap-3 sm:grid-cols-2 lg:grid-cols-3",
+      items: [
+        {
+          label: "Binary DCA",
+          present: Boolean(analytics?.decision_curve),
+          detail: analytics?.decision_curve
+            ? `n=${formatCount(analytics.decision_curve.n_samples)}`
+            : "Requires binary labels + [0,1] probs",
+        },
+        {
+          label: "Survival DCA (Vickers)",
+          present: Boolean(analytics?.survival_dca),
+          detail: analytics?.survival_dca
+            ? `t=${formatDecimal(analytics.survival_dca.horizon_time, 1)}`
+            : "Requires survival + valid event risk",
+        },
+        {
+          label: "External Validation",
+          present: Boolean(analytics?.external_validation),
+          detail: analytics?.external_validation
+            ? `Ref: ${analytics.external_validation.reference_site_name}`
+            : "Not present",
+        },
+      ],
     },
     {
-      label: "Survival Metrics",
-      present: Boolean(analytics?.survival),
-      detail: analytics?.survival
-        ? `C-index: ${formatDecimal(analytics.survival.c_index, 3)}`
-        : "Requires survival + score_col",
-    },
-    {
-      label: "Competing Risks",
-      present: Boolean(analytics?.competing_risks),
-      detail: analytics?.competing_risks
-        ? `Target events: ${formatCount(analytics.competing_risks.n_target_events)}`
-        : "Not present",
-    },
-    {
-      label: "Multi-Site Survival",
-      present: Boolean(analytics?.site_survival),
-      detail: analytics?.site_survival
-        ? `${formatCount(analytics.site_survival.n_sites)} sites`
-        : "Requires site_col + score_col",
-    },
-    {
-      label: "LSO Recalibration",
-      present: Boolean(analytics?.survival_recalibration),
-      detail: analytics?.survival_recalibration
-        ? `${formatCount(analytics.survival_recalibration.n_sites)} folds`
-        : "Requires multi-site + score_col",
-    },
-    {
-      label: "Binary DCA",
-      present: Boolean(analytics?.decision_curve),
-      detail: analytics?.decision_curve
-        ? `n=${formatCount(analytics.decision_curve.n_samples)}`
-        : "Requires binary labels + [0,1] probs",
-    },
-    {
-      label: "Survival DCA (Vickers)",
-      present: Boolean(analytics?.survival_dca),
-      detail: analytics?.survival_dca
-        ? `t=${formatDecimal(analytics.survival_dca.horizon_time, 1)}`
-        : "Requires survival + valid event risk",
-    },
-    {
-      label: "Classification",
-      present: Boolean(analytics?.classification),
-      detail: analytics?.classification
-        ? `AUROC: ${formatDecimal(analytics.classification.auroc, 3)}`
-        : "Requires label_col + score_col",
-    },
-    {
-      label: "Calibration",
-      present: Boolean(analytics?.calibration),
-      detail: analytics?.calibration
-        ? `ECE: ${formatDecimal(analytics.calibration.expected_calibration_error, 3)}`
-        : "Not present",
-    },
-    {
-      label: "Risk–Coverage",
-      present: Boolean(analytics?.risk_coverage),
-      detail: analytics?.risk_coverage
-        ? `AURC: ${formatDecimal(analytics.risk_coverage.aurc, 3)}`
-        : "Not present",
-    },
-    {
-      label: "DVH & Dose Eval",
-      present: dvhKeys.length > 0 || Boolean(analytics?.dose_evaluation),
-      detail:
-        dvhKeys.length > 0 || analytics?.dose_evaluation
-          ? `${formatCount(dvhKeys.length)} ROI DVHs${analytics?.dose_evaluation ? " + dose eval" : ""}`
-          : "Imaging/RT only",
-    },
-    {
-      label: "External Validation",
-      present: Boolean(analytics?.external_validation),
-      detail: analytics?.external_validation
-        ? `Ref: ${analytics.external_validation.reference_site_name}`
-        : "Not present",
+      id: "classification-dose",
+      heading: "Classification, Calibration & Dose",
+      gridClass: "grid gap-3 sm:grid-cols-2 lg:grid-cols-4",
+      items: [
+        {
+          label: "Classification",
+          present: Boolean(analytics?.classification),
+          detail: analytics?.classification
+            ? `AUROC: ${formatDecimal(analytics.classification.auroc, 3)}`
+            : "Requires label_col + score_col",
+        },
+        {
+          label: "Calibration",
+          present: Boolean(analytics?.calibration),
+          detail: analytics?.calibration
+            ? `ECE: ${formatDecimal(analytics.calibration.expected_calibration_error, 3)}`
+            : "Not present",
+        },
+        {
+          label: "Risk–Coverage",
+          present: Boolean(analytics?.risk_coverage),
+          detail: analytics?.risk_coverage
+            ? `AURC: ${formatDecimal(analytics.risk_coverage.aurc, 3)}`
+            : "Not present",
+        },
+        {
+          label: "DVH & Dose Eval",
+          present: dvhKeys.length > 0 || Boolean(analytics?.dose_evaluation),
+          detail:
+            dvhKeys.length > 0 || analytics?.dose_evaluation
+              ? `${formatCount(dvhKeys.length)} ROI DVHs${analytics?.dose_evaluation ? " + dose eval" : ""}`
+              : "Imaging/RT only",
+        },
+      ],
     },
   ];
 
@@ -142,21 +168,30 @@ export function AnalyticsOverviewTab({
         </div>
       ) : null}
 
-      <section aria-label="Analytics Availability" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        {availability.map((item) => (
-          <div
-            key={item.label}
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-[var(--text-primary)]">{item.label}</p>
-              <Badge variant={item.present ? "pass" : "neutral"}>
-                {item.present ? "Available" : "Unavailable"}
-              </Badge>
+      <section aria-label="Analytics Availability" className="space-y-4">
+        {availabilityGroups.map((group) => (
+          <div key={group.id} className="space-y-2">
+            <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              {group.heading}
+            </h3>
+            <div className={group.gridClass}>
+              {group.items.map((item) => (
+                <div
+                  key={item.label}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-[var(--text-primary)]">{item.label}</p>
+                    <Badge variant={item.present ? "pass" : "neutral"}>
+                      {item.present ? "Available" : "Unavailable"}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                    {item.detail}
+                  </p>
+                </div>
+              ))}
             </div>
-            <p className="mt-1 text-[11px] tabular-nums text-[var(--text-secondary)]">
-              {item.detail}
-            </p>
           </div>
         ))}
       </section>

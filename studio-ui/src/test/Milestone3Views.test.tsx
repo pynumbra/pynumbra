@@ -209,6 +209,16 @@ describe("MprView (UC-001, UC-005)", () => {
     expect(screen.getByTestId("mpr-plane-coronal")).toBeInTheDocument();
     expect(screen.getByTestId("mpr-plane-sagittal")).toBeInTheDocument();
 
+    // UC-016: overlay option does not duplicate unit already present in label
+    expect(screen.getByRole("option", { name: "Predicted Dose (Gy)" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Predicted Dose \(Gy\) \(Gy\)/ })).not.toBeInTheDocument();
+
+    // UI-018: orientation markers sit inside dark pill backings above crosshair canvas
+    const axialTop = screen.getByTestId("mpr-marker-axial-top");
+    expect(axialTop).toHaveTextContent("A");
+    expect(axialTop.className).toContain("z-10");
+    expect(axialTop.className).toContain("bg-[#0b0d12]/80");
+
     await waitFor(() => {
       expect(screen.getByText("(6.0, 8.0, 8.0)")).toBeInTheDocument();
       expect(screen.getByText(/255 \(UNEVALUATED\)/)).toBeInTheDocument();
@@ -535,9 +545,13 @@ describe("NeuralExplorerView (UC-002)", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Reused: shared_refine")).toBeInTheDocument();
+      const reusedBadge = screen.getByTestId("reused-modules-badge");
+      expect(reusedBadge).toHaveTextContent("Reused: shared_refine");
+      expect(reusedBadge.className).toContain("border-[var(--accent)]");
       expect(screen.getByText("Unexecuted: unused_aux")).toBeInTheDocument();
       expect(screen.getByTestId("neural-capabilities")).toHaveTextContent("activations");
+      // Visible Slice label paired with sliceIndex
+      expect(screen.getByLabelText("Explorer slice index").closest("label")).toHaveTextContent("Slice");
     });
 
     await user.selectOptions(screen.getByTestId("neural-model-select"), "hu_threshold_blackbox");
@@ -959,7 +973,7 @@ describe("AnalyticsView & CohortView remediation regressions (UC-007, UC-008, UC
     );
     expect(screen.getByTestId("analytics-synthetic-demo-badge")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: /Classification, Calibration/i }));
+    await user.click(screen.getByRole("tab", { name: "Classification & Dose" }));
     const prPath = document.querySelector('[data-step-mode="pre"]');
     expect(prPath).not.toBeNull();
     expect(screen.getByText("Chance (y = x)")).toBeInTheDocument();

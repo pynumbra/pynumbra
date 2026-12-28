@@ -54,7 +54,7 @@ export function FindingsBannerList({
                 <Badge variant={variant} className="uppercase">
                   {finding.severity}
                 </Badge>
-                <span className="font-mono text-[10px] break-all text-[var(--text-secondary)]">
+                <span className="font-mono text-[10px] [overflow-wrap:anywhere] text-[var(--text-secondary)]">
                   {finding.code}
                 </span>
                 {finding.source ? (

@@ -92,6 +92,17 @@ function overlayEntriesFromCase(c: CaseSummary | undefined): Array<[string, Over
   return Object.entries(c.available_overlays).sort(([a], [b]) => a.localeCompare(b));
 }
 
+function formatOverlayOptionLabel(key: string, meta: OverlayMeta): string {
+  const label = meta.label || key;
+  const unit = meta.intensity_unit?.trim();
+  if (!unit) return label;
+  const escaped = unit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`\\(${escaped}\\)`, "i").test(label)) {
+    return label;
+  }
+  return `${label} (${unit})`;
+}
+
 export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprViewProps) {
   const cases = overview.cases;
   const [selectedCaseId, setSelectedCaseId] = useState<string>(cases[0]?.case_id ?? "");
@@ -487,8 +498,7 @@ function MprCaseViewer({
                 <option value="none">Overlay: None</option>
                 {overlayEntries.map(([key, meta]) => (
                   <option key={key} value={key}>
-                    {meta.label || key}
-                    {meta.intensity_unit ? ` (${meta.intensity_unit})` : ""}
+                    {formatOverlayOptionLabel(key, meta)}
                   </option>
                 ))}
               </Select>
@@ -709,16 +719,28 @@ function MprCaseViewer({
                   }}
                 >
                   {/* Anatomical orientation markers */}
-                  <span className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                  <span
+                    data-testid={`mpr-marker-${plane}-top`}
+                    className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#0b0d12]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-white shadow-sm ring-1 ring-white/20 backdrop-blur-[1px]"
+                  >
                     {meta.top}
                   </span>
-                  <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                  <span
+                    data-testid={`mpr-marker-${plane}-bottom`}
+                    className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 z-10 rounded-full bg-[#0b0d12]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-white shadow-sm ring-1 ring-white/20 backdrop-blur-[1px]"
+                  >
                     {meta.bottom}
                   </span>
-                  <span className="pointer-events-none absolute left-1 top-1/2 -translate-y-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                  <span
+                    data-testid={`mpr-marker-${plane}-left`}
+                    className="pointer-events-none absolute left-1 top-1/2 -translate-y-1/2 z-10 rounded-full bg-[#0b0d12]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-white shadow-sm ring-1 ring-white/20 backdrop-blur-[1px]"
+                  >
                     {meta.left}
                   </span>
-                  <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                  <span
+                    data-testid={`mpr-marker-${plane}-right`}
+                    className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 z-10 rounded-full bg-[#0b0d12]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-white shadow-sm ring-1 ring-white/20 backdrop-blur-[1px]"
+                  >
                     {meta.right}
                   </span>
 
