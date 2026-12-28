@@ -10,6 +10,7 @@ import {
   formatSpacing,
 } from "@/lib/format";
 import type {
+  CohortAuditPayload,
   CohortPayload,
   EvaluateCohortResponse,
   FindingItem,
@@ -36,6 +37,7 @@ export interface CohortViewProps {
   overview: OverviewPayload;
   cohort: CohortPayload | null;
   tabular: TabularPayload | null;
+  imagingAudit?: CohortAuditPayload | null;
   activeModelCompatible?: boolean;
   onWorkspaceUpdated?: () => Promise<void>;
 }
@@ -92,6 +94,7 @@ export function CohortView({
   overview,
   cohort,
   tabular,
+  imagingAudit = null,
   activeModelCompatible = true,
   onWorkspaceUpdated,
 }: CohortViewProps) {
@@ -263,7 +266,7 @@ export function CohortView({
   const subgroupDistributionEntries = tabular?.subgroup_distributions
     ? Object.entries(tabular.subgroup_distributions).sort(([a], [b]) => a.localeCompare(b))
     : [];
-  const hasAnyData = Boolean(audit || cohort || tabular || overview.cases.length > 0);
+  const hasAnyData = Boolean(audit || imagingAudit || cohort || tabular || overview.cases.length > 0);
 
   return (
     <div className="space-y-4">
@@ -364,6 +367,102 @@ export function CohortView({
           </CardHeader>
           <CardContent>
             <FindingsBannerList findings={combinedFindings} />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {!audit && imagingAudit ? (
+        <Card data-testid="imaging-cohort-audit-card">
+          <CardHeader className="flex-wrap">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>Imaging Cohort Integrity Audit</CardTitle>
+              <Badge variant="neutral">Backend audit_cohort_integrity</Badge>
+            </div>
+            <Badge variant="neutral" className="tabular-nums">
+              {formatCount(imagingAudit.n_unique_cases)} cases ·{" "}
+              {formatCount(imagingAudit.n_unique_patients)} patients
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                { label: "Unique Cases", value: formatCount(imagingAudit.n_unique_cases) },
+                { label: "Unique Patients", value: formatCount(imagingAudit.n_unique_patients) },
+                {
+                  label: "Repeat Patient Clusters",
+                  value: formatCount(imagingAudit.repeat_patient_clusters.length),
+                },
+                {
+                  label: "Max Cases / Patient",
+                  value: formatCount(imagingAudit.max_cases_per_patient),
+                },
+              ].map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2"
+                >
+                  <p className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    {kpi.label}
+                  </p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--text-primary)]">
+                    {kpi.value}
+                  </p>
+                </div>
+              ))}
+            </div>
+            {imagingAudit.metadata_columns.length > 0 ? (
+              <Table aria-label="Imaging cohort modality and mask missingness">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Field</TableHead>
+                    <TableHead className="text-right">Missing Fraction</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {imagingAudit.metadata_columns.map((field) => (
+                    <TableRow key={field}>
+                      <TableCell className="font-mono text-[11px]">{field}</TableCell>
+                      <TableCell className="text-right font-mono text-[11px] tabular-nums">
+                        {formatPercent(imagingAudit.overall_missingness[field])}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {overview.n_cases > 0 && !tabular && !cohort ? (
+        <Card data-testid="cohort-imaging-scope-note">
+          <CardHeader>
+            <CardTitle>Cohort Scope &amp; Available Metrics</CardTitle>
+            <Badge variant="neutral">Imaging-only cohort</Badge>
+          </CardHeader>
+          <CardContent className="grid gap-3 text-xs sm:grid-cols-2">
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Available now
+              </p>
+              <p className="text-[var(--text-secondary)]">
+                Full-cohort case inventory ({formatCount(overview.n_cases)}{" "}
+                {overview.n_cases === 1 ? "case" : "cases"}), anonymized patient-cluster counts,
+                modality/mask coverage missingness, and <strong>Evaluate Cohort</strong> to run
+                the active model adapter across all loaded cases (Dice / Surface Dice / HD95 when
+                RT/SEG reference masks are present).
+              </p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Requires outcomes / labels / tabular metadata
+              </p>
+              <p className="text-[var(--text-secondary)]">
+                Multi-site prevalence shift, numeric covariate SMD, label discordance (Cohen&apos;s
+                κ), and clinical survival/classification metrics require tabular outcomes or
+                reference labels.
+              </p>
+            </div>
           </CardContent>
         </Card>
       ) : null}

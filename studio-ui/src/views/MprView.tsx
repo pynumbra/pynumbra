@@ -1,4 +1,6 @@
 import {
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   Download,
   Eye,
@@ -513,6 +515,20 @@ function MprCaseViewer({
   const maxC = Math.max(0, (activeCase.shape[2] ?? 1) - 1);
   const isHu = (activeCase.intensity_unit ?? "").toUpperCase() === "HU";
   const canExportSlicer = status?.can_export_slicer ?? false;
+  const activeCaseIdx = Math.max(
+    0,
+    cases.findIndex((c) => c.case_id === selectedCaseId),
+  );
+  const activeCaseMods = Object.entries(activeCase.modalities_present ?? {})
+    .filter(([, ok]) => ok)
+    .map(([k]) => k.toUpperCase());
+  const formatCaseOption = (c: CaseSummary) => {
+    const mods = Object.entries(c.modalities_present ?? {})
+      .filter(([, ok]) => ok)
+      .map(([k]) => k.toUpperCase());
+    const modSuffix = mods.length > 0 ? ` · ${mods.slice(0, 3).join("/")}` : "";
+    return `${c.case_id}${modSuffix}`;
+  };
   const visiblePlanes: PlaneName[] =
     layoutMode === "single" ? [maximizedPlane] : ["axial", "coronal", "sagittal"];
   const paneHeightClass = PANE_HEIGHT_CLASS[layoutMode][viewportSize];
@@ -566,18 +582,20 @@ function MprCaseViewer({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Select
-            aria-label="Select imaging case"
-            value={selectedCaseId}
-            onChange={(e) => onSelectCase(e.target.value)}
-            className="w-44"
-          >
-            {cases.map((c) => (
-              <option key={c.case_id} value={c.case_id}>
-                {c.case_id}
-              </option>
-            ))}
-          </Select>
+          {cases.length < 2 ? (
+            <Select
+              aria-label="Select imaging case"
+              value={selectedCaseId}
+              onChange={(e) => onSelectCase(e.target.value)}
+              className="w-44"
+            >
+              {cases.map((c) => (
+                <option key={c.case_id} value={c.case_id}>
+                  {c.case_id}
+                </option>
+              ))}
+            </Select>
+          ) : null}
           <div
             role="group"
             aria-label="MPR pointer tool"
@@ -654,6 +672,70 @@ function MprCaseViewer({
           </Button>
         </div>
       </div>
+
+      {cases.length >= 2 ? (
+        <div
+          data-testid="mpr-active-case-switcher"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-muted)]/20 px-3 py-2"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+              Active Case
+            </span>
+            <Badge variant="neutral" className="font-mono tabular-nums">
+              {activeCaseIdx + 1} / {cases.length}
+            </Badge>
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={activeCaseIdx <= 0}
+                onClick={() => {
+                  const prev = cases[activeCaseIdx - 1];
+                  if (prev) onSelectCase(prev.case_id);
+                }}
+                aria-label="Previous imaging case"
+                className="h-7 px-2"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <Select
+                aria-label="Select imaging case"
+                value={selectedCaseId}
+                onChange={(e) => onSelectCase(e.target.value)}
+                className="h-7 w-56 font-mono text-xs"
+              >
+                {cases.map((c) => (
+                  <option key={c.case_id} value={c.case_id}>
+                    {formatCaseOption(c)}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={activeCaseIdx >= cases.length - 1}
+                onClick={() => {
+                  const next = cases[activeCaseIdx + 1];
+                  if (next) onSelectCase(next.case_id);
+                }}
+                aria-label="Next imaging case"
+                className="h-7 px-2"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+            {activeCaseMods.map((mod) => (
+              <Badge key={mod} variant="neutral" className="text-[10px]">
+                {mod}
+              </Badge>
+            ))}
+            <span className="font-mono tabular-nums">{formatShape(activeCase.shape)}</span>
+          </div>
+        </div>
+      ) : null}
 
       {errorMsg ? (
         <div

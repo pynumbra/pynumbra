@@ -44,7 +44,11 @@ function deriveSectionAvailability(
   if (!data) return undefined;
   const { overview, cohort, tabular, analytics, manifests } = data;
   const hasCohortData = Boolean(
-    overview.has_cohort || overview.has_tabular || cohort !== null || tabular !== null,
+    overview.has_cohort ||
+      overview.has_tabular ||
+      cohort !== null ||
+      tabular !== null ||
+      overview.n_cases >= 2,
   );
   const hasAnalyticsData = Boolean(overview.has_analytics || hasNonEmptyAnalytics(analytics));
   const hasDiscoverySignal =
@@ -254,6 +258,7 @@ export default function App() {
                 status={data.status}
                 tabular={data.tabular}
                 findings={data.findings}
+                discoveryAvailable={sectionAvailability?.discovery.available}
                 onOpenFindings={() => setFindingsOpen(true)}
                 onOpenLoadData={() => setLoadDataOpen(true)}
               />
@@ -279,6 +284,7 @@ export default function App() {
                 overview={data.overview}
                 cohort={data.cohort}
                 tabular={data.tabular}
+                imagingAudit={data.imagingAudit ?? null}
                 activeModelCompatible={data.status.active_model_compatible !== false}
                 onWorkspaceUpdated={() => reloadWorkspace()}
               />

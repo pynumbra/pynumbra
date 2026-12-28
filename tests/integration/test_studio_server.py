@@ -3984,3 +3984,417 @@ def test_generate_multisite_cohort_csv_example_exercises_inspect_and_track_ab(
     assert an["site_survival"] is not None
     assert an["survival_dca"] is not None
     assert an["survival_recalibration"] is not None
+
+
+def _write_patient_ct_with_optional_rtstruct(
+    target_dir: Path,
+    *,
+    patient_id: str,
+    patient_name: str,
+    uid_seed: int,
+    n_slices: int = 5,
+    include_rtstruct: bool = False,
+    study_uid_override: str | None = None,
+    for_uid_override: str | None = None,
+    orphan_rtstruct_only: bool = False,
+) -> dict[str, str]:
+    """Write a small synthetic patient study with fake PHI tags for privacy testing."""
+    import pydicom
+    from pydicom.dataset import Dataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import UID, ExplicitVRLittleEndian, generate_uid
+
+    from pynumbra.imaging.rt import RTSTRUCT_SOP_CLASS_UID
+    from pynumbra.imaging.synthetic import SyntheticCTSpec, build_synthetic_ct_datasets
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    spec = SyntheticCTSpec(shape=(n_slices, 16, 16), uid_seed=uid_seed)
+    study_uid = study_uid_override or generate_uid(
+        entropy_srcs=["multi-case-test", str(uid_seed), "study"]
+    )
+    for_uid = for_uid_override or generate_uid(
+        entropy_srcs=["multi-case-test", str(uid_seed), "for"]
+    )
+    ct_series_uid = ""
+    if not orphan_rtstruct_only:
+        datasets = build_synthetic_ct_datasets(spec)
+        ct_series_uid = str(datasets[0].SeriesInstanceUID)
+        for idx, ds in enumerate(datasets):
+            ds.PatientID = patient_id
+            ds.PatientName = patient_name
+            ds.StudyInstanceUID = UID(study_uid)
+            ds.FrameOfReferenceUID = UID(for_uid)
+            ds.save_as(target_dir / f"ct_{idx:03d}.dcm", enforce_file_format=True)
+
+    rt_series_uid = ""
+    if include_rtstruct or orphan_rtstruct_only:
+        sop_uid = generate_uid(entropy_srcs=["multi-case-test", str(uid_seed), "rt_sop"])
+        rt_series_uid = str(generate_uid(entropy_srcs=["multi-case-test", str(uid_seed), "rt_ser"]))
+        fm = FileMetaDataset()
+        fm.MediaStorageSOPClassUID = UID(RTSTRUCT_SOP_CLASS_UID)
+        fm.MediaStorageSOPInstanceUID = UID(sop_uid)
+        fm.TransferSyntaxUID = ExplicitVRLittleEndian
+        fm.ImplementationClassUID = UID(generate_uid(entropy_srcs=["pynumbra-test-impl"]))
+
+        rt = Dataset()
+        rt.file_meta = fm
+        rt.SOPClassUID = UID(RTSTRUCT_SOP_CLASS_UID)
+        rt.SOPInstanceUID = UID(sop_uid)
+        rt.StudyInstanceUID = UID(study_uid)
+        rt.SeriesInstanceUID = UID(rt_series_uid)
+        rt.FrameOfReferenceUID = UID(for_uid)
+        rt.Modality = "RTSTRUCT"
+        rt.PatientID = patient_id
+        rt.PatientName = patient_name
+        rt.StructureSetLabel = "TEST_SS"
+
+        roi = Dataset()
+        roi.ROINumber = 1
+        roi.ROIName = f"GTV_{uid_seed}"
+        roi.ReferencedFrameOfReferenceUID = UID(for_uid)
+        rt.StructureSetROISequence = Sequence([roi])
+
+        contour = Dataset()
+        contour.ContourGeometricType = "CLOSED_PLANAR"
+        contour.NumberOfContourPoints = 4
+        contour.ContourData = [
+            -18.0,
+            -13.0,
+            -27.5,
+            -14.0,
+            -13.0,
+            -27.5,
+            -14.0,
+            -9.0,
+            -27.5,
+            -18.0,
+            -9.0,
+            -27.5,
+        ]
+        rc = Dataset()
+        rc.ReferencedROINumber = 1
+        rc.ContourSequence = Sequence([contour])
+        rt.ROIContourSequence = Sequence([rc])
+        rt.save_as(target_dir / "rtstruct.dcm", enforce_file_format=True)
+
+    _ = pydicom
+    return {
+        "study_uid": str(study_uid),
+        "for_uid": str(for_uid),
+        "ct_series_uid": ct_series_uid,
+        "rt_series_uid": rt_series_uid,
+    }
+
+
+def test_studio_multicase_dicom_grouping_privacy_and_isolation(tmp_path: Path) -> None:
+    """Multi-patient scan groups deterministically without PHI/paths and prevents cross-pairing."""
+    root = tmp_path / "private_hospital_export"
+    # Patient A: 2 studies (CT + RTSTRUCT in study 1, CT only in study 2) -> same PAT_XXX cluster!
+    study_a1 = _write_patient_ct_with_optional_rtstruct(
+        root / "pat_a_study1",
+        patient_id="SECRET_MRN_12345",
+        patient_name="DOE^SECRET_ALICE",
+        uid_seed=101,
+        n_slices=5,
+        include_rtstruct=True,
+    )
+    study_a2 = _write_patient_ct_with_optional_rtstruct(
+        root / "pat_a_study2",
+        patient_id="SECRET_MRN_12345",
+        patient_name="DOE^SECRET_ALICE",
+        uid_seed=102,
+        n_slices=6,
+        include_rtstruct=False,
+    )
+    # Patient B: CT only
+    study_b1 = _write_patient_ct_with_optional_rtstruct(
+        root / "pat_b_study1",
+        patient_id="SECRET_MRN_99999",
+        patient_name="SMITH^CONFIDENTIAL_BOB",
+        uid_seed=201,
+        n_slices=4,
+        include_rtstruct=False,
+    )
+    # Orphan RTSTRUCT-only study -> non-loadable
+    study_orphan = _write_patient_ct_with_optional_rtstruct(
+        root / "orphan_rt",
+        patient_id="SECRET_MRN_77777",
+        patient_name="ORPHAN^NO_CT",
+        uid_seed=301,
+        orphan_rtstruct_only=True,
+    )
+
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+    )
+    server = create_studio_server(ws, host="127.0.0.1", port=0)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/scan-dicom",
+            {"path": str(root), "recursive": True},
+        )
+        assert code == 200
+        raw_text = raw.decode("utf-8")
+        scan = json.loads(raw_text)
+
+        # Backward compatibility: top-level series list still present
+        assert len(scan["series"]) == 5
+        assert scan["n_cases"] == 4
+        assert scan["n_loadable_cases"] == 3
+        assert scan["directory_name"] == "private_hospital_export"
+        assert "directory" not in scan
+        assert scan["max_batch_cases"] == 20
+        assert "memory_note" in scan
+
+        # Zero PHI, zero UIDs, zero full host path leaks
+        for forbidden in (
+            "SECRET_MRN_12345",
+            "SECRET_MRN_99999",
+            "SECRET_MRN_77777",
+            "DOE^SECRET_ALICE",
+            "SMITH^CONFIDENTIAL_BOB",
+            "ORPHAN^NO_CT",
+            str(root),
+            str(tmp_path),
+            study_a1["study_uid"],
+            study_a1["ct_series_uid"],
+            study_a1["rt_series_uid"],
+            study_a2["study_uid"],
+            study_b1["study_uid"],
+            study_orphan["study_uid"],
+        ):
+            assert forbidden not in raw_text, f"Leaked sensitive value {forbidden!r}"
+
+        # Deterministic case IDs on repeated scan
+        code2, _, raw2 = _http_post(
+            f"{base}/api/workspace/scan-dicom",
+            {"path": str(root), "recursive": True},
+        )
+        assert code2 == 200
+        assert json.loads(raw2.decode("utf-8"))["cases"] == scan["cases"]
+
+        cases_by_slices = {
+            c["primary_slices"]: c for c in scan["cases"] if c["primary_slices"] is not None
+        }
+        c_a1 = cases_by_slices[5]
+        c_a2 = cases_by_slices[6]
+        c_b1 = cases_by_slices[4]
+        orphans = [c for c in scan["cases"] if not c["loadable"]]
+        assert len(orphans) == 1
+        assert "RTSTRUCT" in orphans[0]["modalities"]
+        assert orphans[0]["unloaded_reason"] is not None
+
+        # Same patient's two studies share anonymized PAT_XXX cluster ID
+        assert c_a1["patient_id"] == c_a2["patient_id"]
+        assert c_a1["patient_id"] != c_b1["patient_id"]
+        assert c_a1["recommended_series"]["rtstruct_series"] is not None
+        assert c_b1["recommended_series"]["rtstruct_series"] is None
+        assert any("FoR matched" in h for h in c_a1["pairing_hints"])
+
+        # Loading Patient B with ct_series ONLY must NOT cross-pair Patient A's RTSTRUCT!
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(root),
+                "ct_series": c_b1["recommended_series"]["ct_series"],
+                "case_id": "CUSTOM_B01",
+                "patient_id": c_b1["patient_id"],
+                "recursive": True,
+                "append": False,
+            },
+        )
+        assert code == 200
+        ov_b = json.loads(raw.decode("utf-8"))
+        assert ov_b["n_cases"] == 1
+        assert ov_b["cases"][0]["case_id"] == "CUSTOM_B01"
+        assert ov_b["cases"][0]["modalities_present"]["rtstruct"] is False
+
+        # Append Patient A study 1 (has RTSTRUCT)
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(root),
+                "ct_series": c_a1["recommended_series"]["ct_series"],
+                "rtstruct_series": c_a1["recommended_series"]["rtstruct_series"],
+                "case_id": c_a1["case_id"],
+                "patient_id": c_a1["patient_id"],
+                "recursive": True,
+                "append": True,
+            },
+        )
+        assert code == 200
+        ov_2 = json.loads(raw.decode("utf-8"))
+        assert ov_2["n_cases"] == 2
+        assert {c["case_id"] for c in ov_2["cases"]} == {"CUSTOM_B01", c_a1["case_id"]}
+
+        # Append Patient A study 2 (same patient_id as c_a1 -> repeat patient cluster!)
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(root),
+                "ct_series": c_a2["recommended_series"]["ct_series"],
+                "rtstruct_series": "none",
+                "case_id": c_a2["case_id"],
+                "patient_id": c_a2["patient_id"],
+                "recursive": True,
+                "append": True,
+            },
+        )
+        assert code == 200
+        assert json.loads(raw.decode("utf-8"))["n_cases"] == 3
+
+        # /api/imaging-audit runs backend audit_cohort_integrity across all 3 loaded cases
+        code, _, raw = _http_get(f"{base}/api/imaging-audit")
+        assert code == 200
+        audit = json.loads(raw.decode("utf-8"))
+        assert audit["n_unique_cases"] == 3
+        assert audit["n_unique_patients"] == 2
+        assert len(audit["repeat_patient_clusters"]) == 1
+        assert audit["repeat_patient_clusters"][0]["patient_id"] == c_a1["patient_id"]
+        assert audit["repeat_patient_clusters"][0]["case_count"] == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_studio_load_dicom_batch_partial_failure_cap_and_capability(tmp_path: Path) -> None:
+    """Batch DICOM loader isolates per-case failures, enforces caps, and protects session state."""
+    root = tmp_path / "batch_root"
+    _write_patient_ct_with_optional_rtstruct(
+        root / "p1", patient_id="RAW_P1", patient_name="NAME_1", uid_seed=1, n_slices=4
+    )
+    _write_patient_ct_with_optional_rtstruct(
+        root / "p2", patient_id="RAW_P2", patient_name="NAME_2", uid_seed=2, n_slices=5
+    )
+
+    from pynumbra.errors import CapabilityError
+
+    ws_no_loader = StudioWorkspace(build_demo_session(), preset_key="rt_demo")
+    with pytest.raises(CapabilityError):
+        ws_no_loader.load_dicom_batch(str(root), [{"case_id": "CASE_001"}])
+
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+    )
+    server = create_studio_server(ws, host="127.0.0.1", port=0)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/scan-dicom", {"path": str(root), "recursive": True}
+        )
+        assert code == 200
+        groups = json.loads(raw.decode("utf-8"))["cases"]
+        assert len(groups) == 2
+
+        # Batch with 1 valid, 1 nonexistent series, 1 duplicate, 1 invalid ID, 1 valid
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom-batch",
+            {
+                "path": str(root),
+                "recursive": True,
+                "append": False,
+                "cases": [
+                    {
+                        "case_id": groups[0]["case_id"],
+                        "patient_id": groups[0]["patient_id"],
+                        "ct_series": groups[0]["recommended_series"]["ct_series"],
+                        "rtstruct_series": "none",
+                        "rtdose_series": "none",
+                        "seg_series": "none",
+                    },
+                    {
+                        "case_id": "BAD_SERIES_01",
+                        "ct_series": "deadbeef1234",
+                    },
+                    {
+                        "case_id": groups[0]["case_id"],
+                        "ct_series": groups[0]["recommended_series"]["ct_series"],
+                    },
+                    {
+                        "case_id": "bad id with spaces",
+                        "ct_series": groups[1]["recommended_series"]["ct_series"],
+                    },
+                    {
+                        "case_id": groups[1]["case_id"],
+                        "patient_id": groups[1]["patient_id"],
+                        "ct_series": groups[1]["recommended_series"]["ct_series"],
+                        "rtstruct_series": "none",
+                        "rtdose_series": "none",
+                        "seg_series": "none",
+                    },
+                ],
+            },
+        )
+        assert code == 200
+        res_text = raw.decode("utf-8")
+        res = json.loads(res_text)
+        assert res["n_requested"] == 5
+        assert res["n_loaded"] == 2
+        assert res["n_skipped"] == 3
+        assert set(res["loaded_case_ids"]) == {groups[0]["case_id"], groups[1]["case_id"]}
+        assert res["overview"]["n_cases"] == 2
+        assert str(root) not in res_text
+        assert "RAW_P1" not in res_text
+        assert "RAW_P2" not in res_text
+        skip_ids = {s["case_id"] for s in res["skipped"]}
+        assert "BAD_SERIES_01" in skip_ids
+        assert groups[0]["case_id"] in skip_ids
+
+        # All-fail batch returns 400 and preserves the 2 previously loaded cases untouched
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom-batch",
+            {
+                "path": str(root),
+                "recursive": True,
+                "append": False,
+                "cases": [{"case_id": "FAIL_ONLY", "ct_series": "000000abcdef"}],
+            },
+        )
+        assert code == 400
+        assert len(ws.session.cases) == 2
+
+        # Safety cap enforcement skips excess cases cleanly
+        code, _, raw = _http_post(
+            f"{base}/api/workspace/load-dicom-batch",
+            {
+                "path": str(root),
+                "recursive": True,
+                "append": False,
+                "max_cases": 1,
+                "cases": [
+                    {
+                        "case_id": g["case_id"],
+                        "patient_id": g["patient_id"],
+                        "ct_series": g["recommended_series"]["ct_series"],
+                        "rtstruct_series": "none",
+                        "rtdose_series": "none",
+                        "seg_series": "none",
+                    }
+                    for g in groups
+                ],
+            },
+        )
+        assert code == 200
+        capped = json.loads(raw.decode("utf-8"))
+        assert capped["n_loaded"] == 1
+        assert capped["n_skipped"] == 1
+        assert capped["batch_cap_applied"] is True
+        assert capped["skipped"][0]["error_code"] == "batch_cap_exceeded"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

@@ -1,4 +1,13 @@
-import { AlertTriangle, ChevronDown, ChevronRight, Cpu, Layers, Loader2, Play } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  Layers,
+  Loader2,
+  Play,
+} from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ablateChannels,
@@ -12,6 +21,7 @@ import { formatDecimal, formatPercent, formatShape } from "@/lib/format";
 import { renderScalarMapToCanvas, sampleColormap, type ColormapName } from "@/lib/mprCanvas";
 import type {
   AvailableModel,
+  CaseSummary,
   ExecutedGraphPayload,
   ExplorerAblationPayload,
   ExplorerLayerMapsPayload,
@@ -547,15 +557,75 @@ export function NeuralExplorerView({
   onWorkspaceUpdated,
 }: NeuralExplorerViewProps) {
   const cases = overview.cases;
-  const models: AvailableModel[] = status?.available_models ?? [];
-
   const [selectedCaseId, setSelectedCaseId] = useState<string>(cases[0]?.case_id ?? "");
-  const effectiveCaseId = useMemo(() => {
-    if (cases.length === 0) return "";
-    return cases.some((c) => c.case_id === selectedCaseId)
-      ? selectedCaseId
-      : (cases[0]?.case_id ?? "");
+  const activeCase = useMemo(() => {
+    if (cases.length === 0) return undefined;
+    return cases.find((c) => c.case_id === selectedCaseId) ?? cases[0];
   }, [cases, selectedCaseId]);
+
+  if (!hasImaging || !activeCase) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center gap-2">
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            Neural Explorer
+          </h1>
+          <Badge variant="neutral">Imaging unavailable</Badge>
+        </div>
+        <Card>
+          <CardContent className="flex flex-col items-start gap-3 p-6">
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <Cpu className="h-4 w-4 text-[var(--text-muted)]" />
+              <span>No spatial imaging volumes in active session</span>
+            </div>
+            <p className="max-w-xl text-xs text-[var(--text-secondary)]">
+              Neural Explorer requires spatial imaging cases. Load a DICOM study or switch to a
+              synthetic imaging preset to inspect executed graphs, feature maps, and interventions.
+            </p>
+            <Button variant="default" size="sm" onClick={onOpenLoadData}>
+              Load Imaging Data
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const explorerKey = `${datasetReloadToken}:${activeCase.case_id}:${activeCase.intensity_unit ?? ""}:${activeCase.shape.join("x")}`;
+
+  return (
+    <NeuralExplorerCaseBody
+      key={explorerKey}
+      activeCase={activeCase}
+      cases={cases}
+      overview={overview}
+      status={status}
+      datasetReloadToken={datasetReloadToken}
+      onSelectCase={setSelectedCaseId}
+      onWorkspaceUpdated={onWorkspaceUpdated}
+    />
+  );
+}
+
+function NeuralExplorerCaseBody({
+  activeCase,
+  cases,
+  overview,
+  status,
+  datasetReloadToken,
+  onSelectCase,
+  onWorkspaceUpdated,
+}: {
+  activeCase: CaseSummary;
+  cases: CaseSummary[];
+  overview: OverviewPayload;
+  status: WorkspaceStatusPayload | null;
+  datasetReloadToken: number;
+  onSelectCase: (caseId: string) => void;
+  onWorkspaceUpdated?: () => Promise<void>;
+}) {
+  const models: AvailableModel[] = status?.available_models ?? [];
+  const effectiveCaseId = activeCase.case_id;
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
     status?.active_model_key ?? models[0]?.key ?? "",
   );
@@ -629,13 +699,7 @@ export function NeuralExplorerView({
     layerReqSeqRef.current += 1;
   };
 
-  const hasValidEffectiveCase =
-    effectiveCaseId !== "" && cases.some((c) => c.case_id === effectiveCaseId);
-
   useEffect(() => {
-    if (!hasImaging || !hasValidEffectiveCase) {
-      return;
-    }
     let cancelled = false;
     setLoading(true);
     setExplorer(null);
@@ -665,7 +729,7 @@ export function NeuralExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [hasImaging, effectiveCaseId, hasValidEffectiveCase, datasetReloadToken]);
+  }, [effectiveCaseId, datasetReloadToken]);
 
   const handleSwitchModel = async (modelKey: string) => {
     if (!effectiveCaseId || !modelKey) return;
@@ -779,34 +843,20 @@ export function NeuralExplorerView({
     activeModelMeta?.capabilities.includes("activations") ?? false;
   const isCompatible = explorer?.compatible_with_case ?? true;
   const controlsEnabled = Boolean(explorer && isCompatible && canInspectActivations);
-
-  if (!hasImaging || cases.length === 0) {
-    return (
-      <div className="space-y-4">
-        <div className="flex items-center gap-2">
-          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-            Neural Explorer
-          </h1>
-          <Badge variant="neutral">Imaging unavailable</Badge>
-        </div>
-        <Card>
-          <CardContent className="flex flex-col items-start gap-3 p-6">
-            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
-              <Cpu className="h-4 w-4 text-[var(--text-muted)]" />
-              <span>No spatial imaging volumes in active session</span>
-            </div>
-            <p className="max-w-xl text-xs text-[var(--text-secondary)]">
-              Neural Explorer requires spatial imaging cases. Load a DICOM study or switch to a
-              synthetic imaging preset to inspect executed graphs, feature maps, and interventions.
-            </p>
-            <Button variant="default" size="sm" onClick={onOpenLoadData}>
-              Load Imaging Data
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
+  const activeCaseIdx = Math.max(
+    0,
+    cases.findIndex((c) => c.case_id === effectiveCaseId),
+  );
+  const activeCaseMods = Object.entries(activeCase.modalities_present ?? {})
+    .filter(([, ok]) => ok)
+    .map(([k]) => k.toUpperCase());
+  const formatCaseOption = (c: CaseSummary) => {
+    const mods = Object.entries(c.modalities_present ?? {})
+      .filter(([, ok]) => ok)
+      .map(([k]) => k.toUpperCase());
+    const modSuffix = mods.length > 0 ? ` · ${mods.slice(0, 3).join("/")}` : "";
+    return `${c.case_id}${modSuffix}`;
+  };
 
   return (
     <div className="space-y-4">
@@ -836,18 +886,20 @@ export function NeuralExplorerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Select
-            aria-label="Select imaging case"
-            value={effectiveCaseId}
-            onChange={(e) => setSelectedCaseId(e.target.value)}
-            className="w-40"
-          >
-            {cases.map((c) => (
-              <option key={c.case_id} value={c.case_id}>
-                {c.case_id}
-              </option>
-            ))}
-          </Select>
+          {cases.length < 2 ? (
+            <Select
+              aria-label="Select imaging case"
+              value={effectiveCaseId}
+              onChange={(e) => onSelectCase(e.target.value)}
+              className="w-40"
+            >
+              {cases.map((c) => (
+                <option key={c.case_id} value={c.case_id}>
+                  {c.case_id}
+                </option>
+              ))}
+            </Select>
+          ) : null}
           <Select
             aria-label="Select active model adapter"
             value={selectedModelKey}
@@ -863,6 +915,70 @@ export function NeuralExplorerView({
           </Select>
         </div>
       </div>
+
+      {cases.length >= 2 ? (
+        <div
+          data-testid="neural-active-case-switcher"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-muted)]/20 px-3 py-2"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+              Active Case
+            </span>
+            <Badge variant="neutral" className="font-mono tabular-nums">
+              {activeCaseIdx + 1} / {cases.length}
+            </Badge>
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={activeCaseIdx <= 0}
+                onClick={() => {
+                  const prev = cases[activeCaseIdx - 1];
+                  if (prev) onSelectCase(prev.case_id);
+                }}
+                aria-label="Previous imaging case"
+                className="h-7 px-2"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <Select
+                aria-label="Select imaging case"
+                value={effectiveCaseId}
+                onChange={(e) => onSelectCase(e.target.value)}
+                className="h-7 w-56 font-mono text-xs"
+              >
+                {cases.map((c) => (
+                  <option key={c.case_id} value={c.case_id}>
+                    {formatCaseOption(c)}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={activeCaseIdx >= cases.length - 1}
+                onClick={() => {
+                  const next = cases[activeCaseIdx + 1];
+                  if (next) onSelectCase(next.case_id);
+                }}
+                aria-label="Next imaging case"
+                className="h-7 px-2"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+            {activeCaseMods.map((mod) => (
+              <Badge key={mod} variant="neutral" className="text-[10px]">
+                {mod}
+              </Badge>
+            ))}
+            <span className="font-mono tabular-nums">{formatShape(activeCase.shape)}</span>
+          </div>
+        </div>
+      ) : null}
 
       {/* Capability & demo warning banners */}
       {activeModelMeta ? (

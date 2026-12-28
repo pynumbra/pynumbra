@@ -1,8 +1,11 @@
 import type {
   AnalyticsPayload,
   BrowseResponse,
+  CohortAuditPayload,
   CohortPayload,
   ComparisonPayload,
+  DicomBatchLoadRequest,
+  DicomBatchLoadResponse,
   DiscoveryPayload,
   EvaluateCohortResponse,
   ExecutedGraphPayload,
@@ -79,6 +82,10 @@ export function fetchCohort(): Promise<CohortPayload | null> {
   return requestJson<CohortPayload | null>("/api/cohort");
 }
 
+export function fetchImagingAudit(): Promise<CohortAuditPayload | null> {
+  return requestJson<CohortAuditPayload | null>("/api/imaging-audit");
+}
+
 export function fetchAnalytics(): Promise<AnalyticsPayload | null> {
   return requestJson<AnalyticsPayload | null>("/api/analytics");
 }
@@ -119,6 +126,10 @@ export function loadDicom(payload: {
   patient_id: string | null;
 }): Promise<OverviewPayload> {
   return postJson<OverviewPayload>("/api/workspace/load-dicom", payload);
+}
+
+export function loadDicomBatch(payload: DicomBatchLoadRequest): Promise<DicomBatchLoadResponse> {
+  return postJson<DicomBatchLoadResponse>("/api/workspace/load-dicom-batch", payload);
 }
 
 export function loadSessionDir(path: string): Promise<OverviewPayload> {
@@ -379,12 +390,13 @@ export function collectSessionFindings(
 export async function fetchAllStudioData(
   extraFindings: FindingItem[] = [],
 ): Promise<StudioAppData> {
-  const [overview, status, tabular, cohort, analytics, manifests, discovery, nlp] =
+  const [overview, status, tabular, cohort, imagingAudit, analytics, manifests, discovery, nlp] =
     await Promise.all([
       fetchOverview(),
       fetchWorkspaceStatus(),
       fetchTabular(),
       fetchCohort(),
+      fetchImagingAudit().catch(() => null),
       fetchAnalytics(),
       fetchManifests(),
       fetchDiscovery().catch(() => undefined),
@@ -399,6 +411,7 @@ export async function fetchAllStudioData(
     status,
     tabular,
     cohort,
+    imagingAudit,
     analytics,
     discovery,
     nlp,

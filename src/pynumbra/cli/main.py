@@ -68,7 +68,11 @@ from pynumbra.evaluation.survival import (
 )
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.datasets import load_cbioportal_study_json, load_cohort_csv
-from pynumbra.imaging.dicom_discovery import discover_dicom_series
+from pynumbra.imaging.dicom_discovery import (
+    DicomSeriesSummary,
+    discover_dicom_series,
+    group_dicom_cases,
+)
 from pynumbra.imaging.dicom_series import DicomVolumeSeries, load_mr_series, load_pet_series
 from pynumbra.imaging.nifti import save_nifti
 from pynumbra.imaging.pipeline import AlignedRTVolume, align_rt_volume, export_for_slicer
@@ -88,6 +92,7 @@ from pynumbra.studio import (
     build_demo_session,
     serve_studio,
 )
+from pynumbra.studio.workspace import DICOM_BATCH_MEMORY_NOTE, MAX_DICOM_BATCH_CASES
 
 __all__ = ["main"]
 
@@ -835,9 +840,10 @@ def _handle_rt_export_slicer(args: argparse.Namespace) -> int:
 def _scan_dicom_for_studio(path_str: str, recursive: bool) -> dict[str, Any]:
     target = Path(path_str).expanduser()
     discovery = discover_dicom_series(target, recursive=recursive)
+    groups = group_dicom_cases(discovery)
     skipped = dict(Counter(reason for _, reason in discovery.skipped))
     return {
-        "directory": str(target.resolve()),
+        "directory_name": target.resolve().name,
         "series": [
             {
                 "series_key": s.series_key,
@@ -849,6 +855,11 @@ def _scan_dicom_for_studio(path_str: str, recursive: bool) -> dict[str, Any]:
             }
             for s in discovery.series
         ],
+        "cases": [grp.to_sanitized_dict() for grp in groups],
+        "n_cases": len(groups),
+        "n_loadable_cases": sum(1 for grp in groups if grp.loadable),
+        "max_batch_cases": MAX_DICOM_BATCH_CASES,
+        "memory_note": DICOM_BATCH_MEMORY_NOTE,
         "skipped": skipped,
     }
 
@@ -946,6 +957,20 @@ def _load_and_align_dicom_case(
             f"Unsupported primary imaging modality {primary_mod!r}; choose CT, MR, or PT."
         )
 
+    # Scope auxiliary auto-selection to the selected series' case/study group so
+    # multi-patient directories never cross-pair one patient's RT/SEG onto another.
+    case_series_pool: tuple[DicomSeriesSummary, ...] = discovery.series
+    if ct_series is not None:
+        for grp in group_dicom_cases(discovery):
+            if any(s.series_key == selected.series_key for s in grp.series):
+                case_series_pool = grp.series
+                break
+    case_seg_pool = [
+        s
+        for s in discovery.seg_series()
+        if s.files and any(c.series_key == s.series_key for c in case_series_pool)
+    ]
+
     rtstruct: RTStruct | None = None
     if rtstruct_series is not None:
         if rtstruct_series.strip().lower() not in {"none", ""}:
@@ -957,7 +982,7 @@ def _load_and_align_dicom_case(
                 )
             rtstruct = load_rtstruct(found_rt.files[0])
     else:
-        for s in discovery.series:
+        for s in case_series_pool:
             if s.modality == "RTSTRUCT" and s.files:
                 rtstruct = load_rtstruct(s.files[0])
                 break
@@ -973,7 +998,7 @@ def _load_and_align_dicom_case(
                 )
             rtdose = load_rtdose(found_dose.files[0])
     else:
-        for s in discovery.series:
+        for s in case_series_pool:
             if s.modality == "RTDOSE" and s.files:
                 rtdose = load_rtdose(s.files[0])
                 break
@@ -982,7 +1007,7 @@ def _load_and_align_dicom_case(
     ref_for = primary_vol.image.geometry.frame_of_reference_uid
 
     rtplan: RTPlan | None = None
-    rtplan_candidates = [s for s in discovery.series if s.modality == "RTPLAN" and s.files]
+    rtplan_candidates = [s for s in case_series_pool if s.modality == "RTPLAN" and s.files]
     if len(rtplan_candidates) == 1:
         try:
             rtplan = load_rtplan(rtplan_candidates[0].files[0])
@@ -1006,7 +1031,7 @@ def _load_and_align_dicom_case(
             )
         )
 
-    seg_candidates = [s for s in discovery.seg_series() if s.files]
+    seg_candidates = case_seg_pool
     selected_seg_entry = None
     if seg_series is not None:
         if seg_series.strip().lower() not in {"none", ""}:

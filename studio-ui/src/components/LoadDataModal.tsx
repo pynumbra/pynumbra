@@ -14,6 +14,7 @@ import {
   browseDirectory,
   inspectCsv,
   loadDicom,
+  loadDicomBatch,
   loadSessionDir,
   loadTabularCohort,
   saveSessionDir,
@@ -24,6 +25,9 @@ import { folderBasename, formatDims } from "@/lib/format";
 import type {
   BrowseResponse,
   CsvSuggestedMapping,
+  DicomBatchCaseSpec,
+  DicomBatchLoadResponse,
+  DicomCaseGroup,
   DicomSeriesItem,
   FindingItem,
   InspectCsvResponse,
@@ -76,6 +80,24 @@ const EMPTY_MAPPING: CsvSuggestedMapping = {
   site_col: null,
   patient_col: null,
 };
+
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function validateNonPhiId(label: string, value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!ID_PATTERN.test(trimmed)) {
+    return `${label} must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ (pseudonymous ID, no spaces or PHI characters).`;
+  }
+  return null;
+}
+
+function seriesFromListByModalities(
+  list: DicomSeriesItem[],
+  modalities: string[],
+): DicomSeriesItem[] {
+  return list.filter((s) => modalities.includes((s.modality ?? "").toUpperCase()));
+}
 
 function parseOptionalPositiveNumber(raw: string): {
   valid: boolean;
@@ -165,6 +187,9 @@ export function LoadDataModal({
   const [dicomPath, setDicomPath] = useState("");
   const [dicomRecursive, setDicomRecursive] = useState(true);
   const [dicomScan, setDicomScan] = useState<ScanDicomResponse | null>(null);
+  const [focusedCaseId, setFocusedCaseId] = useState<string | null>(null);
+  const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
+  const [batchSummary, setBatchSummary] = useState<DicomBatchLoadResponse | null>(null);
   const [pickCt, setPickCt] = useState("");
   const [pickRt, setPickRt] = useState("");
   const [pickDose, setPickDose] = useState("");
@@ -195,14 +220,29 @@ export function LoadDataModal({
     }
   };
 
+  const applyFocusedCase = (grp: DicomCaseGroup) => {
+    setFocusedCaseId(grp.case_id);
+    setPickCt(grp.recommended_series.ct_series ?? "");
+    setPickRt(grp.recommended_series.rtstruct_series ?? "");
+    setPickDose(grp.recommended_series.rtdose_series ?? "");
+    setPickSeg(grp.recommended_series.seg_series ?? "");
+    setDicomCaseId(grp.case_id);
+    setDicomPatientId(grp.patient_id);
+  };
+
   const updateDicomPath = (next: string) => {
     setDicomPath(next);
     if (next !== dicomPath) {
       setDicomScan(null);
+      setFocusedCaseId(null);
+      setSelectedCaseIds([]);
+      setBatchSummary(null);
       setPickCt("");
       setPickRt("");
       setPickDose("");
       setPickSeg("");
+      setDicomCaseId("DICOM_CASE_01");
+      setDicomPatientId("");
     }
   };
 
@@ -326,25 +366,102 @@ export function LoadDataModal({
     setActiveAction("scan-dicom");
     setErrorMsg(null);
     setNoticeMsg(null);
+    setBatchSummary(null);
     try {
       const scan = await scanDicom(dicomPath.trim(), dicomRecursive);
       setDicomScan(scan);
-      const cts = seriesListFromScan(scan, "ct_series", ["CT", "MR", "PT", "PET", "CBCT"]);
-      const rts = seriesListFromScan(scan, "rtstruct_series", ["RTSTRUCT"]);
-      const doses = seriesListFromScan(scan, "rtdose_series", ["RTDOSE"]);
-      const segs = seriesListFromScan(scan, "seg_series", ["SEG"]);
-      const plans = rtplanListFromScan(scan);
-      setPickCt(cts[0]?.series_key ?? "");
-      setPickRt(rts[0]?.series_key ?? "");
-      setPickDose(doses[0]?.series_key ?? "");
-      setPickSeg(segs[0]?.series_key ?? "");
-      const label = folderBasename(scan.directory || dicomPath);
-      setNoticeMsg(
-        `Scanned ${label || "folder"}: ${cts.length} MR/CT/PT · ${rts.length} RTSTRUCT · ${doses.length} RTDOSE · ${plans.length} RTPLAN · ${segs.length} SEG`,
-      );
+      const scannedCases = Array.isArray(scan.cases) ? scan.cases : [];
+      if (scannedCases.length > 0) {
+        const firstLoadable = scannedCases.find((c) => c.loadable) ?? scannedCases[0];
+        if (firstLoadable) {
+          applyFocusedCase(firstLoadable);
+          setSelectedCaseIds(firstLoadable.loadable ? [firstLoadable.case_id] : []);
+        }
+        const loadableCount = scannedCases.filter((c) => c.loadable).length;
+        const label = folderBasename(scan.directory_name || scan.directory || dicomPath);
+        setNoticeMsg(
+          `Scanned ${label || "folder"}: ${scannedCases.length} ${scannedCases.length === 1 ? "case" : "cases"} (${loadableCount} loadable)`,
+        );
+      } else {
+        setFocusedCaseId(null);
+        setSelectedCaseIds([]);
+        const cts = seriesListFromScan(scan, "ct_series", ["CT", "MR", "PT", "PET", "CBCT"]);
+        const rts = seriesListFromScan(scan, "rtstruct_series", ["RTSTRUCT"]);
+        const doses = seriesListFromScan(scan, "rtdose_series", ["RTDOSE"]);
+        const segs = seriesListFromScan(scan, "seg_series", ["SEG"]);
+        const plans = rtplanListFromScan(scan);
+        setPickCt(cts[0]?.series_key ?? "");
+        setPickRt(rts[0]?.series_key ?? "");
+        setPickDose(doses[0]?.series_key ?? "");
+        setPickSeg(segs[0]?.series_key ?? "");
+        const label = folderBasename(scan.directory_name || scan.directory || dicomPath);
+        setNoticeMsg(
+          `Scanned ${label || "folder"}: ${cts.length} MR/CT/PT · ${rts.length} RTSTRUCT · ${doses.length} RTDOSE · ${plans.length} RTPLAN · ${segs.length} SEG`,
+        );
+      }
     } catch (err) {
       setDicomScan(null);
+      setFocusedCaseId(null);
+      setSelectedCaseIds([]);
       setErrorMsg(err instanceof Error ? err.message : "Failed to scan DICOM directory.");
+    } finally {
+      setActiveAction(null);
+    }
+  };
+
+  const buildBatchSpecFromGroup = (grp: DicomCaseGroup): DicomBatchCaseSpec => ({
+    case_id: grp.case_id,
+    patient_id: grp.patient_id,
+    ct_series: grp.recommended_series.ct_series,
+    rtstruct_series: grp.recommended_series.rtstruct_series ?? "none",
+    rtdose_series: grp.recommended_series.rtdose_series ?? "none",
+    seg_series: grp.recommended_series.seg_series ?? "none",
+  });
+
+  const executeBatchLoad = async (targets: DicomCaseGroup[], actionKey: string) => {
+    if (!dicomPath.trim()) {
+      setErrorMsg("Enter a local DICOM folder path.");
+      return;
+    }
+    if (targets.length === 0) {
+      setErrorMsg("Select at least one discovered case to load.");
+      return;
+    }
+    setActiveAction(actionKey);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setBatchSummary(null);
+    try {
+      const specs = targets.map(buildBatchSpecFromGroup);
+      const res = await loadDicomBatch({
+        path: dicomPath.trim(),
+        cases: specs,
+        recursive: dicomRecursive,
+        append: dicomAppend,
+      });
+      setBatchSummary(res);
+      const summaryFinding: FindingItem[] = [
+        ...(res.overview.findings ?? []),
+        ...(res.n_skipped > 0
+          ? [
+              {
+                code: "dicom_batch_partial_skip",
+                severity: "warning" as const,
+                message: `Batch DICOM load imported ${res.n_loaded} of ${res.n_requested} case(s); skipped ${res.n_skipped}.`,
+              },
+            ]
+          : []),
+      ];
+      await onWorkspaceUpdated(summaryFinding);
+      if (res.n_skipped === 0) {
+        onClose();
+      } else {
+        setNoticeMsg(
+          `Loaded ${res.n_loaded} of ${res.n_requested} cases · Skipped ${res.n_skipped}. Review per-case reasons below.`,
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Batch DICOM load failed.");
     } finally {
       setActiveAction(null);
     }
@@ -355,20 +472,50 @@ export function LoadDataModal({
       setErrorMsg("Enter a local DICOM folder path.");
       return;
     }
+    const scannedCases = Array.isArray(dicomScan?.cases) ? dicomScan.cases : [];
+    if (scannedCases.length > 0 && selectedCaseIds.length >= 2) {
+      const selectedGroups = scannedCases.filter((c) => selectedCaseIds.includes(c.case_id));
+      await executeBatchLoad(selectedGroups, "load-dicom");
+      return;
+    }
+
+    const cidErr = validateNonPhiId("Case ID", dicomCaseId);
+    if (cidErr) {
+      setErrorMsg(cidErr);
+      return;
+    }
+    const pidErr = validateNonPhiId("Patient ID", dicomPatientId);
+    if (pidErr) {
+      setErrorMsg(pidErr);
+      return;
+    }
+
+    const activeGroup =
+      scannedCases.length > 0
+        ? scannedCases.find((c) => c.case_id === (selectedCaseIds[0] ?? focusedCaseId)) ?? null
+        : null;
+
     setActiveAction("load-dicom");
     setErrorMsg(null);
     setNoticeMsg(null);
+    setBatchSummary(null);
     try {
       const ov = await loadDicom({
         path: dicomPath.trim(),
-        ct_series: pickCt.trim() || null,
-        rtstruct_series: pickRt.trim() || null,
-        rtdose_series: pickDose.trim() || null,
-        seg_series: pickSeg.trim() || null,
-        case_id: dicomCaseId.trim() || "DICOM_CASE_01",
+        ct_series: pickCt.trim() || activeGroup?.recommended_series.ct_series || null,
+        rtstruct_series: activeGroup
+          ? pickRt.trim() || "none"
+          : pickRt.trim() || null,
+        rtdose_series: activeGroup
+          ? pickDose.trim() || "none"
+          : pickDose.trim() || null,
+        seg_series: activeGroup
+          ? pickSeg.trim() || "none"
+          : pickSeg.trim() || null,
+        case_id: dicomCaseId.trim() || activeGroup?.case_id || "DICOM_CASE_01",
         recursive: dicomRecursive,
         append: dicomAppend,
-        patient_id: dicomPatientId.trim() || null,
+        patient_id: dicomPatientId.trim() || activeGroup?.patient_id || null,
       });
       await onWorkspaceUpdated(ov.findings ?? []);
       onClose();
@@ -377,6 +524,17 @@ export function LoadDataModal({
     } finally {
       setActiveAction(null);
     }
+  };
+
+  const handleLoadAllCases = async () => {
+    const scannedCases = Array.isArray(dicomScan?.cases) ? dicomScan.cases : [];
+    const loadable = scannedCases.filter((c) => c.loadable);
+    if (loadable.length === 0) {
+      setErrorMsg("No loadable CT/MR/PT cases were discovered in this folder.");
+      return;
+    }
+    setSelectedCaseIds(loadable.map((c) => c.case_id));
+    await executeBatchLoad(loadable, "load-all-dicom");
   };
 
   const handleLoadSession = async () => {
@@ -452,17 +610,54 @@ export function LoadDataModal({
     }
   };
 
-  const ctOptions = dicomScan
-    ? seriesListFromScan(dicomScan, "ct_series", ["CT", "MR", "PT", "PET", "CBCT"])
-    : [];
-  const rtOptions = dicomScan
-    ? seriesListFromScan(dicomScan, "rtstruct_series", ["RTSTRUCT"])
-    : [];
-  const doseOptions = dicomScan
-    ? seriesListFromScan(dicomScan, "rtdose_series", ["RTDOSE"])
-    : [];
-  const segOptions = dicomScan ? seriesListFromScan(dicomScan, "seg_series", ["SEG"]) : [];
-  const rtplanOptions = dicomScan ? rtplanListFromScan(dicomScan) : [];
+  const scannedCases: DicomCaseGroup[] = Array.isArray(dicomScan?.cases) ? dicomScan.cases : [];
+  const loadableCases = scannedCases.filter((c) => c.loadable);
+  const focusedCase =
+    scannedCases.length > 0
+      ? (scannedCases.find((c) => c.case_id === focusedCaseId) ?? loadableCases[0] ?? scannedCases[0] ?? null)
+      : null;
+  const maxBatchCases = dicomScan?.max_batch_cases ?? status?.max_batch_cases ?? 20;
+  const memoryNote =
+    dicomScan?.memory_note ??
+    status?.memory_note ??
+    `Sessions hold loaded 3D volumes in memory; batch loading is capped at ${maxBatchCases} cases per request.`;
+
+  const ctOptions = focusedCase
+    ? seriesFromListByModalities(focusedCase.series, ["CT", "MR", "PT", "PET", "CBCT"])
+    : dicomScan
+      ? seriesListFromScan(dicomScan, "ct_series", ["CT", "MR", "PT", "PET", "CBCT"])
+      : [];
+  const rtOptions = focusedCase
+    ? seriesFromListByModalities(focusedCase.series, ["RTSTRUCT"])
+    : dicomScan
+      ? seriesListFromScan(dicomScan, "rtstruct_series", ["RTSTRUCT"])
+      : [];
+  const doseOptions = focusedCase
+    ? seriesFromListByModalities(focusedCase.series, ["RTDOSE"])
+    : dicomScan
+      ? seriesListFromScan(dicomScan, "rtdose_series", ["RTDOSE"])
+      : [];
+  const segOptions = focusedCase
+    ? seriesFromListByModalities(focusedCase.series, ["SEG"])
+    : dicomScan
+      ? seriesListFromScan(dicomScan, "seg_series", ["SEG"])
+      : [];
+  const rtplanOptions = focusedCase
+    ? seriesFromListByModalities(focusedCase.series, ["RTPLAN"])
+    : dicomScan
+      ? rtplanListFromScan(dicomScan)
+      : [];
+
+  const isMultiSelect = scannedCases.length > 0 && selectedCaseIds.length >= 2;
+  const toggleCaseSelection = (grp: DicomCaseGroup) => {
+    if (!grp.loadable) return;
+    setSelectedCaseIds((prev) => {
+      if (prev.includes(grp.case_id)) {
+        return prev.filter((id) => id !== grp.case_id);
+      }
+      return [...prev, grp.case_id];
+    });
+  };
 
   let stickyFooter: ReactNode = null;
   if (tab === "csv") {
@@ -485,25 +680,46 @@ export function LoadDataModal({
       </div>
     );
   } else if (tab === "dicom") {
+    const loadLabel = isMultiSelect
+      ? `Load ${selectedCaseIds.length} Cases`
+      : "Load DICOM Study";
     stickyFooter = (
-      <div className="flex items-center justify-between gap-2">
-        <label className="inline-flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-          <input
-            type="checkbox"
-            checked={dicomAppend}
-            onChange={(e) => setDicomAppend(e.target.checked)}
-          />
-          <span>Append to active cohort</span>
-        </label>
-        <Button
-          variant="default"
-          disabled={isBusy || (status !== null && !status.can_scan_dicom)}
-          onClick={() => void handleLoadDicom()}
-          data-testid="btn-load-dicom"
-        >
-          {activeAction === "load-dicom" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          Load DICOM Study
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] text-[var(--text-muted)]">
+          {dicomAppend
+            ? "Append mode: keeps existing loaded cases."
+            : "Replace mode: replaces active session."}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {loadableCases.length >= 2 ? (
+            <Button
+              variant="secondary"
+              disabled={isBusy || (status !== null && !status.can_scan_dicom)}
+              onClick={() => void handleLoadAllCases()}
+              data-testid="btn-load-all-dicom"
+            >
+              {activeAction === "load-all-dicom" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : null}
+              Load All Cases ({Math.min(loadableCases.length, maxBatchCases)})
+            </Button>
+          ) : null}
+          <Button
+            variant="default"
+            disabled={
+              isBusy ||
+              (status !== null && !status.can_scan_dicom) ||
+              (scannedCases.length > 0 && selectedCaseIds.length === 0 && !focusedCase?.loadable)
+            }
+            onClick={() => void handleLoadDicom()}
+            data-testid="btn-load-dicom"
+          >
+            {activeAction === "load-dicom" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : null}
+            {loadLabel}
+          </Button>
+        </div>
       </div>
     );
   } else if (tab === "session") {
@@ -1004,9 +1220,171 @@ export function LoadDataModal({
             ) : null}
           </div>
 
+          {scannedCases.length > 0 ? (
+            <section
+              aria-label="Discovered DICOM cases"
+              data-testid="dicom-case-list"
+              className="space-y-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)]/40 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                    Discovered Cases / Studies
+                  </h3>
+                  <Badge variant="neutral" className="tabular-nums">
+                    {scannedCases.length} {scannedCases.length === 1 ? "case" : "cases"}
+                  </Badge>
+                  <Badge variant="neutral" className="tabular-nums">
+                    {loadableCases.length} loadable
+                  </Badge>
+                  <Badge variant="neutral" className="tabular-nums">
+                    Cap: {maxBatchCases} in memory
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={isBusy || loadableCases.length === 0}
+                    onClick={() =>
+                      setSelectedCaseIds(
+                        loadableCases.slice(0, maxBatchCases).map((c) => c.case_id),
+                      )
+                    }
+                    data-testid="btn-select-all-cases"
+                  >
+                    Select all
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={isBusy || selectedCaseIds.length === 0}
+                    onClick={() => setSelectedCaseIds([])}
+                    data-testid="btn-clear-selected-cases"
+                  >
+                    Clear
+                  </Button>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-[var(--text-muted)]" data-testid="dicom-memory-note">
+                {memoryNote} Case IDs and Patient IDs are deterministic anonymized labels (no raw
+                DICOM PHI or host paths).
+              </p>
+
+              <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                {scannedCases.map((grp) => {
+                  const isChecked = selectedCaseIds.includes(grp.case_id);
+                  const isFocused = focusedCase?.case_id === grp.case_id;
+                  return (
+                    <div
+                      key={grp.case_id}
+                      data-testid={`dicom-case-row-${grp.case_id}`}
+                      className={`flex items-start gap-2.5 rounded-md border px-2.5 py-2 text-xs transition-colors ${
+                        !grp.loadable
+                          ? "border-[var(--sem-warning-border)] bg-[var(--sem-warning-bg)]/40 opacity-85"
+                          : isFocused || isChecked
+                            ? "border-[var(--accent)] bg-[var(--accent-muted)]/30"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`Select case ${grp.case_id}`}
+                        checked={isChecked}
+                        disabled={!grp.loadable || isBusy}
+                        onChange={() => toggleCaseSelection(grp)}
+                        className="mt-0.5 cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyFocusedCase(grp);
+                          if (grp.loadable && selectedCaseIds.length <= 1) {
+                            setSelectedCaseIds([grp.case_id]);
+                          }
+                        }}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-[var(--text-primary)]">
+                            {grp.case_id}
+                          </span>
+                          <Badge variant="neutral" className="font-mono text-[10px]">
+                            {grp.patient_id}
+                          </Badge>
+                          {grp.modalities.map((mod) => (
+                            <Badge key={mod} variant="neutral" className="text-[10px]">
+                              {mod}
+                            </Badge>
+                          ))}
+                          {!grp.loadable ? (
+                            <Badge variant="warning" className="text-[10px]">
+                              Not loadable
+                            </Badge>
+                          ) : null}
+                          <span className="ml-auto font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
+                            {grp.primary_slices != null ? `${grp.primary_slices} slices · ` : ""}
+                            {grp.total_instances} inst
+                          </span>
+                        </div>
+                        {grp.pairing_hints.length > 0 ? (
+                          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            {grp.pairing_hints.join(" · ")}
+                          </p>
+                        ) : null}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {batchSummary ? (
+            <div
+              role="status"
+              data-testid="dicom-batch-summary"
+              className={`space-y-2 rounded-md border px-3 py-2.5 text-xs ${
+                batchSummary.n_skipped > 0
+                  ? "border-[var(--sem-warning-border)] bg-[var(--sem-warning-bg)] text-[var(--sem-warning-text)]"
+                  : "border-[var(--sem-pass-border)] bg-[var(--sem-pass-bg)] text-[var(--sem-pass-text)]"
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2 font-medium tabular-nums">
+                <span>
+                  Loaded {batchSummary.n_loaded} / {batchSummary.n_requested} cases
+                </span>
+                <Badge variant={batchSummary.n_skipped > 0 ? "warning" : "pass"} className="tabular-nums">
+                  Skipped: {batchSummary.n_skipped}
+                </Badge>
+                {batchSummary.batch_cap_applied ? (
+                  <Badge variant="warning">Safety cap applied</Badge>
+                ) : null}
+              </div>
+              {batchSummary.skipped.length > 0 ? (
+                <ul className="space-y-1 text-[11px]">
+                  {batchSummary.skipped.map((item, idx) => (
+                    <li key={`${item.case_id}-${idx}`}>
+                      <code className="font-mono font-semibold">{item.case_id}</code>:{" "}
+                      {item.reason}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+
           {dicomScan ? (
             <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3">
               <div className="flex flex-wrap items-center gap-1.5" data-testid="dicom-scan-counts">
+                {focusedCase ? (
+                  <Badge variant="neutral" className="font-mono">
+                    Series for {focusedCase.case_id}
+                  </Badge>
+                ) : null}
                 <Badge variant="neutral" className="tabular-nums">
                   {ctOptions.length} MR/CT/PT
                 </Badge>
@@ -1030,12 +1408,25 @@ export function LoadDataModal({
                 )}
               </div>
 
+              {isMultiSelect ? (
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Batch mode ({selectedCaseIds.length} cases selected): each case uses its
+                  recommended Frame-of-Reference matched series pairing automatically. Uncheck cases
+                  to override a single case&apos;s series below.
+                </p>
+              ) : null}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="pick-ct" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
                     Primary Volume (CT/MR/PT)
                   </label>
-                  <Select id="pick-ct" value={pickCt} onChange={(e) => setPickCt(e.target.value)}>
+                  <Select
+                    id="pick-ct"
+                    value={pickCt}
+                    disabled={isMultiSelect}
+                    onChange={(e) => setPickCt(e.target.value)}
+                  >
                     <option value="">(Auto-select)</option>
                     {ctOptions.map((s, i) => (
                       <option key={s.series_key ?? i} value={s.series_key ?? ""}>
@@ -1048,7 +1439,12 @@ export function LoadDataModal({
                   <label htmlFor="pick-rt" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
                     RTSTRUCT (optional)
                   </label>
-                  <Select id="pick-rt" value={pickRt} onChange={(e) => setPickRt(e.target.value)}>
+                  <Select
+                    id="pick-rt"
+                    value={pickRt}
+                    disabled={isMultiSelect}
+                    onChange={(e) => setPickRt(e.target.value)}
+                  >
                     <option value="">(None)</option>
                     {rtOptions.map((s, i) => (
                       <option key={s.series_key ?? i} value={s.series_key ?? ""}>
@@ -1061,7 +1457,12 @@ export function LoadDataModal({
                   <label htmlFor="pick-dose" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
                     RTDOSE (optional)
                   </label>
-                  <Select id="pick-dose" value={pickDose} onChange={(e) => setPickDose(e.target.value)}>
+                  <Select
+                    id="pick-dose"
+                    value={pickDose}
+                    disabled={isMultiSelect}
+                    onChange={(e) => setPickDose(e.target.value)}
+                  >
                     <option value="">(None)</option>
                     {doseOptions.map((s, i) => (
                       <option key={s.series_key ?? i} value={s.series_key ?? ""}>
@@ -1074,7 +1475,12 @@ export function LoadDataModal({
                   <label htmlFor="pick-seg" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
                     DICOM SEG (optional)
                   </label>
-                  <Select id="pick-seg" value={pickSeg} onChange={(e) => setPickSeg(e.target.value)}>
+                  <Select
+                    id="pick-seg"
+                    value={pickSeg}
+                    disabled={isMultiSelect}
+                    onChange={(e) => setPickSeg(e.target.value)}
+                  >
                     <option value="">(None)</option>
                     {segOptions.map((s, i) => (
                       <option key={s.series_key ?? i} value={s.series_key ?? ""}>
@@ -1087,39 +1493,72 @@ export function LoadDataModal({
             </div>
           ) : null}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="dicom-case-id" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                Case ID (pseudonymous)
+          <fieldset className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/25 p-3">
+            <legend className="px-1 text-[11px] font-medium text-[var(--text-secondary)]">
+              Session Load Mode
+            </legend>
+            <div className="flex flex-wrap gap-4 text-xs">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
+                <input
+                  type="radio"
+                  name="dicom-load-mode"
+                  checked={!dicomAppend}
+                  onChange={() => setDicomAppend(false)}
+                />
+                <span>Replace session</span>
               </label>
-              <Input
-                id="dicom-case-id"
-                value={dicomCaseId}
-                onChange={(e) => setDicomCaseId(e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="dicom-patient-id" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                Patient ID (optional, for clustering)
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
+                <input
+                  type="radio"
+                  name="dicom-load-mode"
+                  checked={dicomAppend}
+                  onChange={() => setDicomAppend(true)}
+                />
+                <span>Append to active cohort</span>
               </label>
-              <Input
-                id="dicom-patient-id"
-                value={dicomPatientId}
-                onChange={(e) => setDicomPatientId(e.target.value)}
-                placeholder="Defaults to Case ID"
-              />
             </div>
-          </div>
+          </fieldset>
+
+          {!isMultiSelect ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="dicom-case-id" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                  Case ID (pseudonymous non-PHI label)
+                </label>
+                <Input
+                  id="dicom-case-id"
+                  value={dicomCaseId}
+                  onChange={(e) => setDicomCaseId(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="dicom-patient-id" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                  Patient ID (optional, for clustering)
+                </label>
+                <Input
+                  id="dicom-patient-id"
+                  value={dicomPatientId}
+                  onChange={(e) => setDicomPatientId(e.target.value)}
+                  placeholder="Defaults to Case ID"
+                />
+              </div>
+            </div>
+          ) : null}
 
           {!dicomAppend ? (
             <p
               data-testid="dicom-replace-hint"
               className="rounded-md border border-[var(--sem-warning-border)] bg-[var(--sem-warning-bg)] px-3 py-2 text-[11px] text-[var(--sem-warning-text)]"
             >
-              Replace mode is active: loading will replace the active cohort under{" "}
-              <code className="font-mono">{dicomCaseId.trim() || "DICOM_CASE_01"}</code>. Check{" "}
-              <strong>Append to active cohort</strong> or set a distinct Case ID to keep existing
-              studies.
+              Replace mode is active: loading will replace the active cohort{" "}
+              {isMultiSelect ? (
+                <>with {selectedCaseIds.length} selected cases</>
+              ) : (
+                <>
+                  under <code className="font-mono">{dicomCaseId.trim() || "DICOM_CASE_01"}</code>
+                </>
+              )}
+              . Switch to <strong>Append to active cohort</strong> to keep existing studies.
             </p>
           ) : null}
         </div>

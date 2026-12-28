@@ -215,6 +215,9 @@ def create_studio_server(
             if path == "/api/cohort":
                 self._send_json(HTTPStatus.OK, session.cohort_payload())
                 return
+            if path == "/api/imaging-audit":
+                self._send_json(HTTPStatus.OK, workspace.imaging_cohort_audit())
+                return
             if path == "/api/graph":
                 self._send_json(HTTPStatus.OK, session.graph_payload())
                 return
@@ -390,6 +393,40 @@ def create_studio_server(
                             recursive=rec,
                             append=append_raw,
                             patient_id=pid_raw,
+                        ),
+                    )
+                    return
+                if path == "/api/workspace/load-dicom-batch":
+                    raw_path = body.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        raise InputError("Field 'path' must be a non-empty string.")
+                    raw_cases = body.get("cases")
+                    if not isinstance(raw_cases, list) or not raw_cases:
+                        raise InputError("Field 'cases' must be a non-empty list of objects.")
+                    validated_cases: list[dict[str, Any]] = []
+                    for idx, item in enumerate(cast(list[Any], raw_cases)):
+                        if not isinstance(item, dict):
+                            raise InputError(f"Field 'cases[{idx}]' must be a JSON object.")
+                        validated_cases.append(cast(dict[str, Any], item))
+                    rec_raw = body.get("recursive", True)
+                    if not isinstance(rec_raw, bool):
+                        raise InputError("Field 'recursive' must be a boolean.")
+                    append_raw = body.get("append", False)
+                    if not isinstance(append_raw, bool):
+                        raise InputError("Field 'append' must be a boolean.")
+                    max_cases_raw = body.get("max_cases")
+                    if max_cases_raw is not None and (
+                        isinstance(max_cases_raw, bool) or not isinstance(max_cases_raw, int)
+                    ):
+                        raise InputError("Field 'max_cases' must be a positive integer or null.")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        workspace.load_dicom_batch(
+                            raw_path.strip(),
+                            validated_cases,
+                            recursive=rec_raw,
+                            append=append_raw,
+                            max_cases=max_cases_raw,
                         ),
                     )
                     return

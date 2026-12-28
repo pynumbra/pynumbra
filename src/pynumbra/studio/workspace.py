@@ -35,6 +35,7 @@ from pynumbra.analysis.representation import fit_reference_pca
 from pynumbra.analysis.uncertainty import calibration_metrics, risk_coverage_curve
 from pynumbra.artifacts.hashing import sha256_array
 from pynumbra.artifacts.run_manifest import build_run_manifest
+from pynumbra.core.cohort_audit import CohortRow, audit_cohort_integrity
 from pynumbra.core.dvh import compute_dvh
 from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
@@ -82,6 +83,8 @@ from pynumbra.studio.session import (
 )
 
 __all__ = [
+    "DICOM_BATCH_MEMORY_NOTE",
+    "MAX_DICOM_BATCH_CASES",
     "DicomLoadFn",
     "DicomScanFn",
     "SlicerExportFn",
@@ -90,6 +93,12 @@ __all__ = [
     "build_brain_multimodal_session",
     "inspect_csv_header",
 ]
+
+MAX_DICOM_BATCH_CASES = 20
+DICOM_BATCH_MEMORY_NOTE = (
+    f"Studio holds loaded 3D float32 volumes in memory; batch loading is capped at "
+    f"{MAX_DICOM_BATCH_CASES} cases per request to protect workstation RAM."
+)
 
 _CSV_MAX_INSPECT_BYTES = 65_536
 _CSV_MAX_PREVIEW_ROWS = 5
@@ -1580,6 +1589,8 @@ class StudioWorkspace:
                 "can_load_tabular": self._tabular_loader is not None,
                 "can_inspect_csv": True,
                 "has_torch": self._has_torch,
+                "max_batch_cases": MAX_DICOM_BATCH_CASES,
+                "memory_note": DICOM_BATCH_MEMORY_NOTE,
                 "local_data_hints": data_hints,
                 "local_tabular_hints": tabular_hints,
             }
@@ -1614,6 +1625,309 @@ class StudioWorkspace:
                 "Local DICOM scanning unavailable unless Studio runs via `pynumbra studio`.",
             )
         return self._dicom_scanner(path, recursive)
+
+    def _apply_adapter_compatibility_check(
+        self,
+        new_sess: StudioSession,
+        overview: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Auto-switch away from brain fusion adapter when replacing with non-brain DICOM."""
+        active_adp = self._adapters[self._active_model_key]
+        if not _is_brain_fusion_adapter(active_adp):
+            return overview
+        all_incompat = bool(new_sess.cases) and all(
+            not any(_brain_branch_availability(b)[0].values()) for b in new_sess.cases.values()
+        )
+        if not all_incompat:
+            return overview
+        prev_key = self._active_model_key
+        first_bundle = next(iter(new_sess.cases.values()))
+        mods_present = sorted(k for k, ok in first_bundle.modalities_present.items() if ok)
+        is_non_hu = any(m in {"mr", "pt", "pet"} for m in mods_present) or (
+            first_bundle.image.intensity_unit.upper() != "HU"
+        )
+        fallback_key: str | None = None
+        if "pytorch_3d_cnn" in self._adapters:
+            fallback_key = "pytorch_3d_cnn"
+        elif "hu_threshold_blackbox" in self._adapters:
+            fallback_key = "hu_threshold_blackbox"
+        else:
+            for cand_key in sorted(self._adapters):
+                if not _is_brain_fusion_adapter(self._adapters[cand_key]):
+                    fallback_key = cand_key
+                    break
+        mod_desc = ", ".join(m.upper() for m in mods_present) or (
+            first_bundle.image.intensity_unit or "single-modality"
+        )
+        if fallback_key is not None:
+            self._active_model_key = fallback_key
+            hu_note = (
+                " Note: hu_threshold_blackbox assumes CT HU units (>60 HU) "
+                "and is for software-wiring verification only on non-HU scans."
+                if fallback_key == "hu_threshold_blackbox" and is_non_hu
+                else ""
+            )
+            reason = (
+                f"Active adapter {prev_key!r} requires brain fusion branches "
+                f"absent on {mod_desc} DICOM study; switched automatically to "
+                f"{fallback_key!r}.{hu_note}"
+            )
+            overview["adapter_switch"] = {
+                "previous_model_key": prev_key,
+                "active_model_key": fallback_key,
+                "reason": reason,
+                "non_hu_warning": bool(fallback_key == "hu_threshold_blackbox" and is_non_hu),
+            }
+            overview["findings"] = [
+                *overview.get("findings", []),
+                Finding(
+                    code="adapter_auto_switched_incompatible_modalities",
+                    severity="warning" if is_non_hu else "info",
+                    message=reason,
+                ).to_dict(),
+            ]
+        else:
+            warn_msg = (
+                f"Active adapter {prev_key!r} requires brain fusion branches "
+                f"absent on {mod_desc} DICOM study, and no compatible "
+                "single-modality adapter is registered."
+            )
+            overview["adapter_compatibility_warning"] = warn_msg
+            overview["findings"] = [
+                *overview.get("findings", []),
+                Finding(
+                    code="adapter_incompatible_no_fallback",
+                    severity="warning",
+                    message=warn_msg,
+                ).to_dict(),
+            ]
+        return overview
+
+    def _merge_dicom_sessions(
+        self,
+        existing: StudioSession,
+        new_sess: StudioSession,
+        *,
+        case_id: str,
+        resolved_pid: str | None,
+    ) -> StudioSession:
+        """Merge ``new_sess`` into ``existing`` with disambiguated DVH keys and manifests."""
+        for new_cid in new_sess.cases:
+            if new_cid in existing.cases:
+                raise InputError(
+                    f"Duplicate case_id {new_cid!r} already exists in the current cohort."
+                )
+
+        merged_cases = {**existing.cases, **new_sess.cases}
+        cached_sections: dict[str, Any] = {}
+        existing_cached_analytics_raw = existing._cached_sections.get("analytics")  # pyright: ignore[reportPrivateUsage]  # internal studio merge
+        existing_cached_analytics: dict[str, Any] = (
+            dict(cast(Mapping[str, Any], existing_cached_analytics_raw))
+            if isinstance(existing_cached_analytics_raw, Mapping)
+            else {}
+        )
+        preserved_keys_list: list[str] = ["stratified_km", "survival_endpoints"]
+        if existing.tabular_cohort is not None:
+            if existing.kaplan_meier is None:
+                preserved_keys_list.append("kaplan_meier")
+            preserved_keys_list.extend(("site_survival", "survival_dca", "survival_recalibration"))
+        preserved_keys: tuple[str, ...] = tuple(preserved_keys_list)
+        preserved_tabular_analytics = {
+            k: existing_cached_analytics[k]
+            for k in preserved_keys
+            if existing_cached_analytics.get(k)
+        }
+
+        existing_has_live_dvhs = bool(existing.dvh_curves)
+        existing_cached_dvhs_raw: object = (
+            None if existing_has_live_dvhs else existing.analytics_payload().get("dvh_curves")
+        )
+        existing_cached_dvhs: dict[str, Any] = (
+            dict(cast(Mapping[str, Any], existing_cached_dvhs_raw))
+            if isinstance(existing_cached_dvhs_raw, Mapping)
+            else {}
+        )
+        use_cached_dvhs = (not existing_has_live_dvhs) and bool(existing_cached_dvhs)
+
+        def _prefix_dvh_keys(
+            source: Mapping[str, Any],
+            cases_map: Mapping[str, StudioCaseBundle],
+            *,
+            fallback_cid: str | None = None,
+            existing_keys: Mapping[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            prefixed: dict[str, Any] = {}
+            if len(cases_map) == 1:
+                only_cid = next(iter(cases_map))
+                prefix = f"{only_cid}:"
+                for roi, val in source.items():
+                    key = roi if roi.startswith(prefix) else f"{prefix}{roi}"
+                    prefixed[key] = val
+            elif fallback_cid is not None and existing_keys is not None:
+                for roi, val in source.items():
+                    key = roi if roi not in existing_keys else f"{fallback_cid}:{roi}"
+                    prefixed[key] = val
+            else:
+                prefixed.update(source)
+            return prefixed
+
+        merged_live_dvhs: dict[str, Any] = {}
+        if use_cached_dvhs:
+            merged_cached_dvhs = _prefix_dvh_keys(existing_cached_dvhs, existing.cases)
+            raw_new_dvh: object = new_sess.analytics_payload().get("dvh_curves")
+            new_dvh_src: Mapping[str, Any] = (
+                cast(Mapping[str, Any], raw_new_dvh) if isinstance(raw_new_dvh, Mapping) else {}
+            )
+            merged_cached_dvhs.update(
+                _prefix_dvh_keys(
+                    new_dvh_src,
+                    new_sess.cases,
+                    fallback_cid=case_id,
+                    existing_keys=merged_cached_dvhs,
+                )
+            )
+            merged_analytics: dict[str, Any] = {
+                **preserved_tabular_analytics,
+                "dvh_curves": merged_cached_dvhs,
+            }
+            cached_sections["analytics"] = merged_analytics
+        else:
+            if preserved_tabular_analytics:
+                cached_sections["analytics"] = preserved_tabular_analytics
+            merged_live_dvhs = _prefix_dvh_keys(existing.dvh_curves, existing.cases)
+            merged_live_dvhs.update(
+                _prefix_dvh_keys(
+                    new_sess.dvh_curves,
+                    new_sess.cases,
+                    fallback_cid=case_id,
+                    existing_keys=merged_live_dvhs,
+                )
+            )
+
+        existing_cached_manifests = [] if existing.manifests else existing.manifests_payload()
+        if existing_cached_manifests:
+            merged_manifests: tuple[Any, ...] = ()
+            cached_sections["manifests"] = [
+                *existing_cached_manifests,
+                *new_sess.manifests_payload(),
+            ]
+        else:
+            merged_manifests = (*existing.manifests, *new_sess.manifests)
+
+        existing_cached_case_manifests = (
+            [] if existing.case_manifests else existing.case_manifests_payload()
+        )
+        if existing_cached_case_manifests:
+            merged_case_manifests: tuple[Any, ...] = ()
+            cached_sections["case_manifests"] = [
+                *existing_cached_case_manifests,
+                *new_sess.case_manifests_payload(),
+            ]
+        else:
+            merged_case_manifests = (*existing.case_manifests, *new_sess.case_manifests)
+
+        self._sync_patient_ids(existing, reset=False)
+        for new_cid in new_sess.cases:
+            self._patient_ids_by_case[new_cid] = (
+                resolved_pid if resolved_pid is not None else new_cid
+            )
+
+        return StudioSession(
+            title=f"PyNumbra Studio — DICOM Cohort ({len(merged_cases)} cases)",
+            cases=merged_cases,
+            cohort=None,
+            model_spec=None,
+            executed_graph=None,
+            channel_diagnostics=None,
+            channel_ablation=None,
+            checkpoint_comparison=None,
+            manifests=merged_manifests,
+            calibration=None,
+            risk_coverage=None,
+            dvh_curves=merged_live_dvhs,
+            dose_evaluation=None,
+            classification=None,
+            classification_curves=None,
+            classification_ci=None,
+            survival=None,
+            kaplan_meier=(existing.kaplan_meier if existing.tabular_cohort is not None else None),
+            competing_risks=None,
+            decision_curve=None,
+            external_validation=None,
+            occlusion_result=None,
+            attribution_result=None,
+            modality_ablation=None,
+            failure_discovery=None,
+            representation_points=(),
+            extraction_audit=None,
+            case_manifests=merged_case_manifests,
+            is_synthetic_demo=False,
+            modality_ablation_meta={},
+            tabular_cohort=existing.tabular_cohort,
+            stratified_km=existing.stratified_km,
+            survival_endpoints=existing.survival_endpoints,
+            site_survival=existing.site_survival,
+            survival_dca=existing.survival_dca,
+            survival_recalibration=existing.survival_recalibration,
+            _cached_sections=cached_sections,
+        )
+
+    @staticmethod
+    def _sanitize_batch_error(message: str, folder_path: str) -> str:
+        """Strip raw filesystem path prefixes from per-case batch skip reasons."""
+        cleaned = " ".join(message.strip().split())
+        if folder_path.strip():
+            raw_root = folder_path.strip()
+            resolved_root = str(Path(raw_root).expanduser().resolve(strict=False))
+            for candidate in (resolved_root, raw_root):
+                if candidate and candidate in cleaned:
+                    cleaned = cleaned.replace(candidate, "<dicom_dir>")
+        return cleaned[:240] if len(cleaned) > 240 else cleaned
+
+    def imaging_cohort_audit(self) -> dict[str, Any] | None:
+        """Run :func:`audit_cohort_integrity` across all loaded imaging cases.
+
+        Uses only pseudonymous ``case_id`` / ``patient_id`` cluster mappings,
+        modality presence flags, and physical geometry summary fields (no PHI or paths).
+
+        Returns
+        -------
+        dict[str, Any] | None
+            Serialized :class:`~pynumbra.core.cohort_audit.CohortAuditResult`, or
+            ``None`` when no spatial imaging cases are loaded.
+        """
+        with self._lock:
+            if not self._session.cases:
+                return None
+            self._sync_patient_ids(self._session, reset=False)
+            rows: list[CohortRow] = []
+            for cid in sorted(self._session.cases):
+                bundle = self._session.cases[cid]
+                pid = self._patient_ids_by_case.get(cid, cid)
+                geom = bundle.image.geometry
+                spacing = [float(x) for x in geom.spacing]
+                metadata: dict[str, Any] = {
+                    "n_slices": int(geom.shape[0]),
+                    "spacing_s_mm": spacing[0] if len(spacing) > 0 else None,
+                    "spacing_r_mm": spacing[1] if len(spacing) > 1 else None,
+                    "spacing_c_mm": spacing[2] if len(spacing) > 2 else None,
+                    "has_rtstruct": (1.0 if bundle.modalities_present.get("rtstruct") else None),
+                    "has_rtdose": (1.0 if bundle.modalities_present.get("rtdose") else None),
+                    "has_seg": (1.0 if bundle.modalities_present.get("seg") else None),
+                    "has_reference_mask": (1.0 if bundle.reference_mask is not None else None),
+                    "has_prediction_mask": (1.0 if bundle.prediction_mask is not None else None),
+                    "n_reference_masks": float(len(bundle.reference_masks)),
+                }
+                rows.append(
+                    CohortRow(
+                        case_id=cid,
+                        patient_id=pid,
+                        site_id=bundle.subgroup,
+                        timepoint=bundle.timepoint,
+                        metadata=metadata,
+                    )
+                )
+            return audit_cohort_integrity(rows).to_dict()
 
     def load_dicom_directory(
         self,
@@ -1687,246 +2001,226 @@ class StudioWorkspace:
                         resolved_pid if resolved_pid is not None else new_cid
                     )
                 overview = self._session.overview_dict()
-                active_adp = self._adapters[self._active_model_key]
-                if _is_brain_fusion_adapter(active_adp):
-                    all_incompat = bool(new_sess.cases) and all(
-                        not any(_brain_branch_availability(b)[0].values())
-                        for b in new_sess.cases.values()
-                    )
-                    if all_incompat:
-                        prev_key = self._active_model_key
-                        first_bundle = next(iter(new_sess.cases.values()))
-                        mods_present = sorted(
-                            k for k, ok in first_bundle.modalities_present.items() if ok
-                        )
-                        is_non_hu = any(m in {"mr", "pt", "pet"} for m in mods_present) or (
-                            first_bundle.image.intensity_unit.upper() != "HU"
-                        )
-                        fallback_key: str | None = None
-                        if "pytorch_3d_cnn" in self._adapters:
-                            fallback_key = "pytorch_3d_cnn"
-                        elif "hu_threshold_blackbox" in self._adapters:
-                            fallback_key = "hu_threshold_blackbox"
-                        else:
-                            for cand_key in sorted(self._adapters):
-                                if not _is_brain_fusion_adapter(self._adapters[cand_key]):
-                                    fallback_key = cand_key
-                                    break
-                        mod_desc = ", ".join(m.upper() for m in mods_present) or (
-                            first_bundle.image.intensity_unit or "single-modality"
-                        )
-                        if fallback_key is not None:
-                            self._active_model_key = fallback_key
-                            hu_note = (
-                                " Note: hu_threshold_blackbox assumes CT HU units (>60 HU) "
-                                "and is for software-wiring verification only on non-HU scans."
-                                if fallback_key == "hu_threshold_blackbox" and is_non_hu
-                                else ""
-                            )
-                            reason = (
-                                f"Active adapter {prev_key!r} requires brain fusion branches "
-                                f"absent on {mod_desc} DICOM study; switched automatically to "
-                                f"{fallback_key!r}.{hu_note}"
-                            )
-                            overview["adapter_switch"] = {
-                                "previous_model_key": prev_key,
-                                "active_model_key": fallback_key,
-                                "reason": reason,
-                                "non_hu_warning": bool(
-                                    fallback_key == "hu_threshold_blackbox" and is_non_hu
-                                ),
-                            }
-                            overview["findings"] = [
-                                *overview.get("findings", []),
-                                Finding(
-                                    code="adapter_auto_switched_incompatible_modalities",
-                                    severity="warning" if is_non_hu else "info",
-                                    message=reason,
-                                ).to_dict(),
-                            ]
-                        else:
-                            warn_msg = (
-                                f"Active adapter {prev_key!r} requires brain fusion branches "
-                                f"absent on {mod_desc} DICOM study, and no compatible "
-                                "single-modality adapter is registered."
-                            )
-                            overview["adapter_compatibility_warning"] = warn_msg
-                            overview["findings"] = [
-                                *overview.get("findings", []),
-                                Finding(
-                                    code="adapter_incompatible_no_fallback",
-                                    severity="warning",
-                                    message=warn_msg,
-                                ).to_dict(),
-                            ]
-                return overview
+                return self._apply_adapter_compatibility_check(new_sess, overview)
 
-            existing = self._session
-            for new_cid in new_sess.cases:
-                if new_cid in existing.cases:
-                    raise InputError(
-                        f"Duplicate case_id {new_cid!r} already exists in the current cohort."
-                    )
-
-            merged_cases = {**existing.cases, **new_sess.cases}
-            cached_sections: dict[str, Any] = {}
-            existing_cached_analytics_raw = existing._cached_sections.get("analytics")  # pyright: ignore[reportPrivateUsage]  # internal studio merge
-            existing_cached_analytics: dict[str, Any] = (
-                dict(cast(Mapping[str, Any], existing_cached_analytics_raw))
-                if isinstance(existing_cached_analytics_raw, Mapping)
-                else {}
-            )
-            preserved_keys_list: list[str] = ["stratified_km", "survival_endpoints"]
-            if existing.tabular_cohort is not None:
-                if existing.kaplan_meier is None:
-                    preserved_keys_list.append("kaplan_meier")
-                preserved_keys_list.extend(
-                    ("site_survival", "survival_dca", "survival_recalibration")
-                )
-            preserved_keys: tuple[str, ...] = tuple(preserved_keys_list)
-            preserved_tabular_analytics = {
-                k: existing_cached_analytics[k]
-                for k in preserved_keys
-                if existing_cached_analytics.get(k)
-            }
-
-            existing_has_live_dvhs = bool(existing.dvh_curves)
-            existing_cached_dvhs_raw: object = (
-                None if existing_has_live_dvhs else existing.analytics_payload().get("dvh_curves")
-            )
-            existing_cached_dvhs: dict[str, Any] = (
-                dict(cast(Mapping[str, Any], existing_cached_dvhs_raw))
-                if isinstance(existing_cached_dvhs_raw, Mapping)
-                else {}
-            )
-            use_cached_dvhs = (not existing_has_live_dvhs) and bool(existing_cached_dvhs)
-
-            def _prefix_dvh_keys(
-                source: Mapping[str, Any],
-                cases_map: Mapping[str, StudioCaseBundle],
-                *,
-                fallback_cid: str | None = None,
-                existing_keys: Mapping[str, Any] | None = None,
-            ) -> dict[str, Any]:
-                prefixed: dict[str, Any] = {}
-                if len(cases_map) == 1:
-                    only_cid = next(iter(cases_map))
-                    prefix = f"{only_cid}:"
-                    for roi, val in source.items():
-                        key = roi if roi.startswith(prefix) else f"{prefix}{roi}"
-                        prefixed[key] = val
-                elif fallback_cid is not None and existing_keys is not None:
-                    for roi, val in source.items():
-                        key = roi if roi not in existing_keys else f"{fallback_cid}:{roi}"
-                        prefixed[key] = val
-                else:
-                    prefixed.update(source)
-                return prefixed
-
-            merged_live_dvhs: dict[str, Any] = {}
-            if use_cached_dvhs:
-                merged_cached_dvhs = _prefix_dvh_keys(existing_cached_dvhs, existing.cases)
-                raw_new_dvh: object = new_sess.analytics_payload().get("dvh_curves")
-                new_dvh_src: Mapping[str, Any] = (
-                    cast(Mapping[str, Any], raw_new_dvh) if isinstance(raw_new_dvh, Mapping) else {}
-                )
-                merged_cached_dvhs.update(
-                    _prefix_dvh_keys(
-                        new_dvh_src,
-                        new_sess.cases,
-                        fallback_cid=case_id,
-                        existing_keys=merged_cached_dvhs,
-                    )
-                )
-                merged_analytics: dict[str, Any] = {
-                    **preserved_tabular_analytics,
-                    "dvh_curves": merged_cached_dvhs,
-                }
-                cached_sections["analytics"] = merged_analytics
-            else:
-                if preserved_tabular_analytics:
-                    cached_sections["analytics"] = preserved_tabular_analytics
-                merged_live_dvhs = _prefix_dvh_keys(existing.dvh_curves, existing.cases)
-                merged_live_dvhs.update(
-                    _prefix_dvh_keys(
-                        new_sess.dvh_curves,
-                        new_sess.cases,
-                        fallback_cid=case_id,
-                        existing_keys=merged_live_dvhs,
-                    )
-                )
-
-            existing_cached_manifests = [] if existing.manifests else existing.manifests_payload()
-            if existing_cached_manifests:
-                merged_manifests: tuple[Any, ...] = ()
-                cached_sections["manifests"] = [
-                    *existing_cached_manifests,
-                    *new_sess.manifests_payload(),
-                ]
-            else:
-                merged_manifests = (*existing.manifests, *new_sess.manifests)
-
-            existing_cached_case_manifests = (
-                [] if existing.case_manifests else existing.case_manifests_payload()
-            )
-            if existing_cached_case_manifests:
-                merged_case_manifests: tuple[Any, ...] = ()
-                cached_sections["case_manifests"] = [
-                    *existing_cached_case_manifests,
-                    *new_sess.case_manifests_payload(),
-                ]
-            else:
-                merged_case_manifests = (*existing.case_manifests, *new_sess.case_manifests)
-
-            self._sync_patient_ids(existing, reset=False)
-            for new_cid in new_sess.cases:
-                self._patient_ids_by_case[new_cid] = (
-                    resolved_pid if resolved_pid is not None else new_cid
-                )
-
-            self._session = StudioSession(
-                title=f"PyNumbra Studio — DICOM Cohort ({len(merged_cases)} cases)",
-                cases=merged_cases,
-                cohort=None,
-                model_spec=None,
-                executed_graph=None,
-                channel_diagnostics=None,
-                channel_ablation=None,
-                checkpoint_comparison=None,
-                manifests=merged_manifests,
-                calibration=None,
-                risk_coverage=None,
-                dvh_curves=merged_live_dvhs,
-                dose_evaluation=None,
-                classification=None,
-                classification_curves=None,
-                classification_ci=None,
-                survival=None,
-                kaplan_meier=(
-                    existing.kaplan_meier if existing.tabular_cohort is not None else None
-                ),
-                competing_risks=None,
-                decision_curve=None,
-                external_validation=None,
-                occlusion_result=None,
-                attribution_result=None,
-                modality_ablation=None,
-                failure_discovery=None,
-                representation_points=(),
-                extraction_audit=None,
-                case_manifests=merged_case_manifests,
-                is_synthetic_demo=False,
-                modality_ablation_meta={},
-                tabular_cohort=existing.tabular_cohort,
-                stratified_km=existing.stratified_km,
-                survival_endpoints=existing.survival_endpoints,
-                site_survival=existing.site_survival,
-                survival_dca=existing.survival_dca,
-                survival_recalibration=existing.survival_recalibration,
-                _cached_sections=cached_sections,
+            self._session = self._merge_dicom_sessions(
+                self._session,
+                new_sess,
+                case_id=case_id,
+                resolved_pid=resolved_pid,
             )
             self._preset_key = "dicom_study"
             return self._session.overview_dict()
+
+    def load_dicom_batch(
+        self,
+        path: str,
+        cases: Sequence[Mapping[str, Any]],
+        *,
+        recursive: bool = True,
+        append: bool = False,
+        max_cases: int | None = None,
+    ) -> dict[str, Any]:
+        """Batch-load multiple DICOM cases with per-case fault isolation and safety cap.
+
+        Because ``StudioSession`` currently holds loaded 3D float32 volumes in memory,
+        batches are bounded by :data:`MAX_DICOM_BATCH_CASES`. Invalid, duplicate, or
+        over-cap entries are skipped with clear path-free reasons rather than aborting
+        valid cases. If zero cases load successfully, raises :class:`InputError` and
+        leaves the active session untouched.
+
+        Parameters
+        ----------
+        path : str
+            Directory containing DICOM files.
+        cases : Sequence[Mapping[str, Any]]
+            Ordered case specifications, each containing ``case_id`` and optional
+            ``patient_id``, ``ct_series``, ``rtstruct_series``, ``rtdose_series``,
+            and ``seg_series`` keys.
+        recursive : bool, optional
+            Whether to scan subdirectories recursively. Defaults to ``True``.
+        append : bool, optional
+            When ``True``, merge loaded cases into the active cohort; otherwise
+            replace the active session atomically with the loaded batch.
+        max_cases : int | None, optional
+            Optional positive batch cap clamped to :data:`MAX_DICOM_BATCH_CASES`.
+
+        Returns
+        -------
+        dict[str, Any]
+            Summary containing ``n_requested``, ``n_loaded``, ``n_skipped``,
+            ``loaded_case_ids``, ``skipped``, ``append``, ``max_batch_cases``,
+            ``batch_cap_applied``, ``memory_note``, and updated ``overview``.
+        """
+        if self._dicom_loader is None:
+            raise CapabilityError(
+                "dicom_loader",
+                "studio_workspace",
+                "Local DICOM loading unavailable unless Studio runs via `pynumbra studio`.",
+            )
+        if type(path) is not str or not path.strip():
+            raise InputError("Field 'path' must be a non-empty string.")
+        if not cases:
+            raise InputError("Field 'cases' must contain at least one case specification.")
+
+        effective_cap = MAX_DICOM_BATCH_CASES
+        if max_cases is not None:
+            raw_max: Any = max_cases
+            if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max < 1:
+                raise InputError(
+                    f"Field 'max_cases' must be an integer between 1 and {MAX_DICOM_BATCH_CASES}."
+                )
+            effective_cap = min(raw_max, MAX_DICOM_BATCH_CASES)
+
+        with self._lock:
+            existing_ids: set[str] = set(self._session.cases) if append else set()
+            base_session: StudioSession | None = self._session if append else None
+            original_patient_ids = dict(self._patient_ids_by_case)
+
+        seen_batch_ids: set[str] = set()
+        loaded_ids: list[str] = []
+        skipped_items: list[dict[str, str]] = []
+        staged_session: StudioSession | None = base_session
+        staged_pids: dict[str, str] = dict(original_patient_ids) if append else {}
+        cap_applied = False
+
+        def _opt_series(spec: Mapping[str, Any], key: str) -> str | None:
+            val = spec.get(key)
+            if val is None:
+                return None
+            if not isinstance(val, str):
+                raise InputError(f"Field {key!r} must be a string or null.")
+            stripped = val.strip()
+            return stripped or None
+
+        for idx, spec in enumerate(cases):
+            raw_cid = spec.get("case_id")
+            fallback_cid = (
+                raw_cid.strip()
+                if isinstance(raw_cid, str) and raw_cid.strip()
+                else f"ENTRY_{idx + 1}"
+            )
+            if len(loaded_ids) >= effective_cap:
+                cap_applied = True
+                skipped_items.append(
+                    {
+                        "case_id": fallback_cid,
+                        "error_code": "batch_cap_exceeded",
+                        "reason": (
+                            f"Skipped because batch safety cap ({effective_cap} in-memory cases) "
+                            "was reached."
+                        ),
+                    }
+                )
+                continue
+
+            try:
+                if not isinstance(raw_cid, str) or not raw_cid.strip():
+                    raise InputError("Missing required non-empty 'case_id'.")
+                cid = validate_identifier("case_id", raw_cid.strip())
+
+                raw_pid = spec.get("patient_id")
+                resolved_pid: str | None = None
+                if raw_pid is not None:
+                    if not isinstance(raw_pid, str):
+                        raise InputError("Field 'patient_id' must be a string or null.")
+                    stripped_pid = raw_pid.strip()
+                    if stripped_pid:
+                        resolved_pid = validate_identifier("patient_id", stripped_pid)
+
+                if cid in seen_batch_ids:
+                    skipped_items.append(
+                        {
+                            "case_id": cid,
+                            "error_code": "duplicate_case_id",
+                            "reason": f"Duplicate case_id {cid!r} within batch request.",
+                        }
+                    )
+                    continue
+                if cid in existing_ids:
+                    skipped_items.append(
+                        {
+                            "case_id": cid,
+                            "error_code": "duplicate_case_id",
+                            "reason": f"Duplicate case_id {cid!r} already exists in cohort.",
+                        }
+                    )
+                    continue
+
+                ct_s = _opt_series(spec, "ct_series")
+                rt_s = _opt_series(spec, "rtstruct_series")
+                dose_s = _opt_series(spec, "rtdose_series")
+                seg_s = _opt_series(spec, "seg_series")
+
+                if seg_s is None:
+                    new_sess = self._dicom_loader(path, ct_s, rt_s, dose_s, cid, recursive)
+                else:
+                    new_sess = self._dicom_loader(path, ct_s, rt_s, dose_s, cid, recursive, seg_s)
+
+                if staged_session is None:
+                    staged_session = new_sess
+                    for new_cid in new_sess.cases:
+                        staged_pids[new_cid] = resolved_pid if resolved_pid is not None else new_cid
+                else:
+                    with self._lock:
+                        prev_pids = self._patient_ids_by_case
+                        self._patient_ids_by_case = dict(staged_pids)
+                        try:
+                            staged_session = self._merge_dicom_sessions(
+                                staged_session,
+                                new_sess,
+                                case_id=cid,
+                                resolved_pid=resolved_pid,
+                            )
+                            staged_pids = dict(self._patient_ids_by_case)
+                        finally:
+                            self._patient_ids_by_case = prev_pids
+
+                seen_batch_ids.add(cid)
+                loaded_ids.extend(sorted(new_sess.cases))
+            except Exception as exc:
+                err_code = type(exc).__name__
+                if isinstance(exc, ContractViolationError | InputError | UnsupportedInputError):
+                    err_code = type(exc).__name__
+                skipped_items.append(
+                    {
+                        "case_id": fallback_cid,
+                        "error_code": err_code,
+                        "reason": self._sanitize_batch_error(str(exc), path),
+                    }
+                )
+
+        if not loaded_ids or staged_session is None:
+            summary_reasons = "; ".join(
+                f"{item['case_id']}: {item['reason']}" for item in skipped_items[:5]
+            )
+            raise InputError(
+                f"Batch DICOM load imported 0 of {len(cases)} case(s). "
+                f"Skipped reasons: {summary_reasons or 'none'}"
+            )
+
+        with self._lock:
+            self._session = staged_session
+            self._preset_key = "dicom_study"
+            if not append:
+                self._active_modalities_by_case.clear()
+            self._patient_ids_by_case = dict(staged_pids)
+            overview = self._session.overview_dict()
+            if not append:
+                overview = self._apply_adapter_compatibility_check(staged_session, overview)
+
+        return {
+            "n_requested": len(cases),
+            "n_loaded": len(loaded_ids),
+            "n_skipped": len(skipped_items),
+            "loaded_case_ids": loaded_ids,
+            "skipped": skipped_items,
+            "append": append,
+            "max_batch_cases": MAX_DICOM_BATCH_CASES,
+            "batch_cap_applied": cap_applied,
+            "memory_note": DICOM_BATCH_MEMORY_NOTE,
+            "overview": overview,
+        }
 
     def load_tabular_cohort(
         self,

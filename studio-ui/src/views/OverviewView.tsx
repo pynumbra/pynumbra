@@ -32,6 +32,7 @@ export interface OverviewViewProps {
   status: WorkspaceStatusPayload | null;
   tabular: TabularPayload | null;
   findings: FindingItem[];
+  discoveryAvailable?: boolean;
   onOpenFindings: () => void;
   onOpenLoadData: () => void;
 }
@@ -41,11 +42,13 @@ export function OverviewView({
   status,
   tabular,
   findings,
+  discoveryAvailable,
   onOpenFindings,
   onOpenLoadData,
 }: OverviewViewProps) {
   const mode = resolveSessionMode(overview);
   const hasImaging = mode === "imaging" || mode === "imaging_tabular";
+  const showDiscoveryPill = discoveryAvailable ?? overview.has_discovery;
   const counts = countFindingsBySeverity(findings);
   const severeCount = counts.critical + counts.error;
 
@@ -271,12 +274,12 @@ export function OverviewView({
                   {overview.has_cohort ? <Badge variant="neutral">Cohort</Badge> : null}
                   {overview.has_analytics ? <Badge variant="neutral">Analytics</Badge> : null}
                   {overview.has_graph ? <Badge variant="neutral">Graph</Badge> : null}
-                  {overview.has_discovery ? <Badge variant="neutral">Discovery</Badge> : null}
+                  {showDiscoveryPill ? <Badge variant="neutral">Discovery</Badge> : null}
                   {overview.has_nlp ? <Badge variant="neutral">NLP</Badge> : null}
                   {!overview.has_cohort &&
                   !overview.has_analytics &&
                   !overview.has_graph &&
-                  !overview.has_discovery &&
+                  !showDiscoveryPill &&
                   !overview.has_nlp ? (
                     <span className="text-[var(--text-muted)]">—</span>
                   ) : null}
@@ -462,6 +465,38 @@ export function OverviewView({
               );
             })}
           </div>
+        </Card>
+      ) : null}
+
+      {hasImaging && !overview.has_tabular && !overview.is_synthetic_demo ? (
+        <Card data-testid="overview-imaging-scope-note">
+          <CardHeader>
+            <CardTitle>Cohort Scope &amp; Metric Availability</CardTitle>
+            <Badge variant="neutral">Imaging-only DICOM session</Badge>
+          </CardHeader>
+          <CardContent className="grid gap-3 text-xs sm:grid-cols-2">
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Available now
+              </p>
+              <p className="text-[var(--text-secondary)]">
+                3-View MPR and Neural Explorer (per-case via the active-case switcher), full-cohort
+                imaging case inventory and modality coverage matrix, backend integrity/cluster audit
+                in <strong>Cohort &amp; Integrity</strong>, DVH curves when RTSTRUCT + RTDOSE are
+                aligned, and cohort segmentation evaluation when GT/SEG masks exist.
+              </p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Requires clinical outcomes / labels / predictions
+              </p>
+              <p className="text-[var(--text-secondary)]">
+                Kaplan–Meier survival curves, Harrell C-index, classification ROC/PR, calibration,
+                decision curve analysis, multi-site LSO recalibration, failure-mode discovery PCA,
+                and clinical NLP span audits require tabular outcomes, predictions, or reports.
+              </p>
+            </div>
+          </CardContent>
         </Card>
       ) : null}
 

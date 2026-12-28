@@ -128,6 +128,8 @@ export interface WorkspaceStatusPayload {
   can_load_tabular: boolean;
   can_inspect_csv?: boolean;
   has_torch: boolean;
+  max_batch_cases?: number;
+  memory_note?: string;
   local_data_hints: string[];
   local_tabular_hints: string[];
 }
@@ -748,12 +750,79 @@ export interface DicomSeriesItem {
   rows?: number | null;
   columns?: number | null;
   sop_class_name?: string;
+  frame_of_reference_key?: string | null;
   label?: string;
+}
+
+export interface DicomCaseRecommendedSeries {
+  ct_series: string | null;
+  rtstruct_series: string | null;
+  rtdose_series: string | null;
+  seg_series: string | null;
+}
+
+export interface DicomCaseGroup {
+  case_id: string;
+  patient_id: string;
+  patient_key?: string | null;
+  study_key?: string | null;
+  modalities: string[];
+  modality_counts: Record<string, number>;
+  primary_series_count: number;
+  total_instances: number;
+  primary_slices: number | null;
+  recommended_series: DicomCaseRecommendedSeries;
+  pairing_hints: string[];
+  loadable: boolean;
+  unloaded_reason?: string | null;
+  series: DicomSeriesItem[];
+}
+
+export interface DicomBatchCaseSpec {
+  case_id: string;
+  patient_id?: string | null;
+  ct_series?: string | null;
+  rtstruct_series?: string | null;
+  rtdose_series?: string | null;
+  seg_series?: string | null;
+}
+
+export interface DicomBatchLoadRequest {
+  path: string;
+  cases: DicomBatchCaseSpec[];
+  recursive: boolean;
+  append: boolean;
+  max_cases?: number | null;
+}
+
+export interface DicomBatchSkippedItem {
+  case_id: string;
+  error_code: string;
+  reason: string;
+}
+
+export interface DicomBatchLoadResponse {
+  n_requested: number;
+  n_loaded: number;
+  n_skipped: number;
+  loaded_case_ids: string[];
+  skipped: DicomBatchSkippedItem[];
+  append: boolean;
+  max_batch_cases: number;
+  batch_cap_applied: boolean;
+  memory_note: string;
+  overview: OverviewPayload;
 }
 
 export interface ScanDicomResponse {
   directory?: string;
+  directory_name?: string;
   series?: DicomSeriesItem[];
+  cases?: DicomCaseGroup[];
+  n_cases?: number;
+  n_loadable_cases?: number;
+  max_batch_cases?: number;
+  memory_note?: string;
   ct_series?: DicomSeriesItem[];
   rtstruct_series?: DicomSeriesItem[];
   rtdose_series?: DicomSeriesItem[];
@@ -1142,6 +1211,7 @@ export interface StudioAppData {
   status: WorkspaceStatusPayload;
   tabular: TabularPayload | null;
   cohort: CohortPayload | null;
+  imagingAudit?: CohortAuditPayload | null;
   analytics: AnalyticsPayload | null;
   discovery?: DiscoveryPayload | null;
   nlp?: NlpPayload | null;

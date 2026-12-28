@@ -305,6 +305,21 @@ export function DiscoveryNlpView({ overview, refreshToken }: DiscoveryNlpViewPro
         </Card>
       ) : (
         <>
+          {overview.n_cases > 0 && !fd && pcaPoints.length === 0 && !nlp ? (
+            <Card data-testid="discovery-imaging-scope-note">
+              <CardHeader>
+                <CardTitle>Discovery Scope &amp; Prerequisites</CardTitle>
+                <Badge variant="neutral">Imaging-only cohort</Badge>
+              </CardHeader>
+              <CardContent className="text-xs text-[var(--text-secondary)]">
+                Showing modality coverage across all {formatCount(overview.n_cases)} loaded imaging{" "}
+                {overview.n_cases === 1 ? "case" : "cases"}. Failure-mode clustering, PCA
+                representation scatter plots, and clinical NLP span provenance audits require model
+                embeddings/predictions with error scores or clinical document extraction outputs.
+              </CardContent>
+            </Card>
+          ) : null}
+
           {/* PCA Scatter */}
           {pcaPoints.length > 0 ? (
             <Card>

@@ -177,6 +177,24 @@ export function AnalyticsOverviewTab({
         </div>
       ) : null}
 
+      {!tabular && !analytics?.kaplan_meier && !analytics?.classification ? (
+        <Card data-testid="analytics-imaging-scope-note">
+          <CardHeader>
+            <CardTitle>Imaging-Only Analytics Scope</CardTitle>
+            <Badge variant="neutral">Outcomes required for survival/classification</Badge>
+          </CardHeader>
+          <CardContent className="text-xs text-[var(--text-secondary)]">
+            {dvhKeys.length > 0
+              ? `Cumulative DVH curves are available for ${formatCount(dvhKeys.length)} ROI(s) across the loaded RT cohort (see Classification & Dose tab). `
+              : "No RTSTRUCT + RTDOSE DVH curves are available for the loaded imaging cases yet. "}
+            Kaplan–Meier survival curves, Harrell C-index, classification ROC/PR, calibration,
+            decision curve analysis, and multi-site LSO recalibration require clinical outcome
+            columns or risk predictions (load a CSV/cBioPortal cohort with outcomes to enable
+            those tabs).
+          </CardContent>
+        </Card>
+      ) : null}
+
       <section aria-label="Analytics Availability" className="space-y-4">
         {availabilityGroups.map((group) => (
           <div key={group.id} className="space-y-2">
