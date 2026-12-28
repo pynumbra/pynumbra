@@ -35,7 +35,8 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -285,7 +286,7 @@ function ExecutedGraphSvg({
         ) : null}
         {graph.mermaid ? (
           <Button
-            size="sm"
+            size="xs"
             variant="ghost"
             onClick={() => setShowMermaid((v) => !v)}
             className="ml-auto"
@@ -919,7 +920,7 @@ function NeuralExplorerCaseBody({
       {cases.length >= 2 ? (
         <div
           data-testid="neural-active-case-switcher"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-muted)]/20 px-3 py-2"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
         >
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
@@ -930,7 +931,7 @@ function NeuralExplorerCaseBody({
             </Badge>
             <div className="flex items-center gap-1">
               <Button
-                size="sm"
+                size="icon"
                 variant="secondary"
                 disabled={activeCaseIdx <= 0}
                 onClick={() => {
@@ -938,7 +939,7 @@ function NeuralExplorerCaseBody({
                   if (prev) onSelectCase(prev.case_id);
                 }}
                 aria-label="Previous imaging case"
-                className="h-7 px-2"
+                title="Previous imaging case"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </Button>
@@ -946,7 +947,7 @@ function NeuralExplorerCaseBody({
                 aria-label="Select imaging case"
                 value={effectiveCaseId}
                 onChange={(e) => onSelectCase(e.target.value)}
-                className="h-7 w-56 font-mono text-xs"
+                className="w-56 font-mono"
               >
                 {cases.map((c) => (
                   <option key={c.case_id} value={c.case_id}>
@@ -955,7 +956,7 @@ function NeuralExplorerCaseBody({
                 ))}
               </Select>
               <Button
-                size="sm"
+                size="icon"
                 variant="secondary"
                 disabled={activeCaseIdx >= cases.length - 1}
                 onClick={() => {
@@ -963,7 +964,7 @@ function NeuralExplorerCaseBody({
                   if (next) onSelectCase(next.case_id);
                 }}
                 aria-label="Next imaging case"
-                className="h-7 px-2"
+                title="Next imaging case"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </Button>
@@ -1245,7 +1246,7 @@ function NeuralExplorerCaseBody({
               />
             </label>
             <Button
-              size="sm"
+              size="default"
               variant="secondary"
               disabled={!controlsEnabled || layerBusy || !selectedLayer}
               onClick={() => void handleLoadLayer()}
@@ -1294,9 +1295,9 @@ function NeuralExplorerCaseBody({
                       ) : null}
                     </div>
                     <Button
-                      size="sm"
+                      size="xs"
                       variant="ghost"
-                      className="w-full h-6 text-[10px]"
+                      className="w-full"
                       disabled={!controlsEnabled || ablateBusy}
                       onClick={() => void handleAblate(ch.channel_index)}
                     >
@@ -1382,7 +1383,7 @@ function NeuralExplorerCaseBody({
                 </Select>
               </label>
               <Button
-                size="sm"
+                size="default"
                 variant="secondary"
                 disabled={!controlsEnabled || ablateBusy || !selectedLayer}
                 onClick={() => void handleAblate()}
@@ -1507,7 +1508,7 @@ function NeuralExplorerCaseBody({
                 />
               </label>
               <Button
-                size="sm"
+                size="default"
                 variant="secondary"
                 disabled={!controlsEnabled || occBusy}
                 onClick={() => void handleOcclude()}

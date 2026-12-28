@@ -1,5 +1,6 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { AnalyticsPayload, FindingItem, TabularPayload } from "@/lib/types";
 import { AnalyticsOverviewTab } from "./analytics/OverviewTab";
 import { SurvivalTab } from "./analytics/SurvivalTab";
@@ -31,7 +32,6 @@ export function AnalyticsView({
   isSyntheticDemo = false,
 }: AnalyticsViewProps) {
   const [activeTab, setActiveTab] = useState<AnalyticsTabId>("overview");
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const analyticsFindings = findings.filter(
     (f) =>
@@ -39,27 +39,6 @@ export function AnalyticsView({
       (f.source ?? "").startsWith("Analytics") ||
       f.source === "Tabular Cohort",
   );
-
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex = -1;
-    if (event.key === "ArrowRight") {
-      nextIndex = (index + 1) % ANALYTICS_TABS.length;
-    } else if (event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + ANALYTICS_TABS.length) % ANALYTICS_TABS.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = ANALYTICS_TABS.length - 1;
-    }
-    if (nextIndex !== -1) {
-      event.preventDefault();
-      const targetTab = ANALYTICS_TABS[nextIndex];
-      if (targetTab) {
-        setActiveTab(targetTab.id);
-        tabRefs.current[nextIndex]?.focus();
-      }
-    }
-  };
 
   return (
     <div className="space-y-4">
@@ -82,37 +61,20 @@ export function AnalyticsView({
       </div>
 
       {/* Accessible 5-tab bar */}
-      <div
-        role="tablist"
-        aria-label="Analytics sections"
-        className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2"
-      >
-        {ANALYTICS_TABS.map((tab, index) => {
-          const isActive = tab.id === activeTab;
-          return (
-            <button
-              key={tab.id}
-              ref={(el) => {
-                tabRefs.current[index] = el;
-              }}
-              id={`analytics-tab-${tab.id}`}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              aria-controls={`analytics-panel-${tab.id}`}
-              tabIndex={isActive ? 0 : -1}
-              onClick={() => setActiveTab(tab.id)}
-              onKeyDown={(e) => onTabKeyDown(e, index)}
-              className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                isActive
-                  ? "border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                  : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center border-b border-[var(--border-subtle)] pb-3">
+        <SegmentedControl<AnalyticsTabId>
+          mode="tablist"
+          ariaLabel="Analytics sections"
+          value={activeTab}
+          onValueChange={setActiveTab}
+          className="h-auto min-h-8 flex-wrap"
+          options={ANALYTICS_TABS.map((tab) => ({
+            value: tab.id,
+            id: `analytics-tab-${tab.id}`,
+            label: tab.label,
+            ariaControls: `analytics-panel-${tab.id}`,
+          }))}
+        />
       </div>
 
       <div

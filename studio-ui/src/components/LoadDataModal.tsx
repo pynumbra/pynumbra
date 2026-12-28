@@ -9,7 +9,7 @@ import {
   Sparkles,
   Table as TableIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   browseDirectory,
   inspectCsv,
@@ -37,7 +37,9 @@ import type {
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
-import { Input, Select } from "./ui/input";
+import { Input } from "./ui/input";
+import { SegmentedControl } from "./ui/segmented-control";
+import { Select } from "./ui/select";
 import {
   Table,
   TableBody,
@@ -169,7 +171,6 @@ export function LoadDataModal({
   initialTab = "presets",
 }: LoadDataModalProps) {
   const [tab, setTab] = useState<LoadDataTab>(initialTab);
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -611,27 +612,6 @@ export function LoadDataModal({
     setBrowserTarget(null);
   };
 
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex = -1;
-    if (event.key === "ArrowRight") {
-      nextIndex = (index + 1) % tabs.length;
-    } else if (event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + tabs.length) % tabs.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = tabs.length - 1;
-    }
-    if (nextIndex !== -1) {
-      event.preventDefault();
-      const targetTab = tabs[nextIndex];
-      if (targetTab) {
-        selectTab(targetTab.id);
-        tabRefs.current[nextIndex]?.focus();
-      }
-    }
-  };
-
   const scannedCases: DicomCaseGroup[] = Array.isArray(dicomScan?.cases) ? dicomScan.cases : [];
   const loadableCases = scannedCases.filter((c) => c.loadable);
   const focusedCase =
@@ -796,40 +776,25 @@ export function LoadDataModal({
       description="Switch built-in synthetic phantoms, inspect and load CSV cohorts, scan local DICOM folders, or manage saved sessions."
       footer={stickyFooter}
     >
-      <div
-        className="mb-4 flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2"
-        role="tablist"
-        aria-label="Load data sources"
-      >
-        {tabs.map((item, index) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              ref={(el) => {
-                tabRefs.current[index] = el;
-              }}
-              id={`load-data-tab-${item.id}`}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              aria-controls={`load-data-panel-${item.id}`}
-              tabIndex={active ? 0 : -1}
-              data-autofocus={active ? "" : undefined}
-              onClick={() => selectTab(item.id)}
-              onKeyDown={(e) => onTabKeyDown(e, index)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                active
-                  ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+      <div className="mb-4 flex flex-wrap items-center border-b border-[var(--border-subtle)] pb-3">
+        <SegmentedControl<LoadDataTab>
+          mode="tablist"
+          ariaLabel="Load data sources"
+          value={tab}
+          onValueChange={selectTab}
+          className="flex-wrap h-auto min-h-8"
+          options={tabs.map((item) => {
+            const Icon = item.icon;
+            return {
+              value: item.id,
+              id: `load-data-tab-${item.id}`,
+              label: item.label,
+              icon: <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+              ariaControls: `load-data-panel-${item.id}`,
+              autoFocus: tab === item.id,
+            };
+          })}
+        />
       </div>
 
       <div
@@ -958,11 +923,13 @@ export function LoadDataModal({
                 {status?.local_tabular_hints.map((hint) => {
                   const extBadge = tabularHintType(hint);
                   return (
-                    <button
+                    <Button
                       key={hint}
                       type="button"
+                      variant="secondary"
+                      size="xs"
                       onClick={() => updateCsvPath(hint)}
-                      className="inline-flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     >
                       <span>{folderBasename(hint)}</span>
                       {extBadge ? (
@@ -970,7 +937,7 @@ export function LoadDataModal({
                           {extBadge}
                         </span>
                       ) : null}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -1144,7 +1111,7 @@ export function LoadDataModal({
             <label htmlFor="dicom-path-input" className="block text-[11px] font-medium text-[var(--text-secondary)]">
               DICOM Folder Path
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2 sm:flex-nowrap">
               <Input
                 id="dicom-path-input"
                 value={dicomPath}
@@ -1177,11 +1144,12 @@ export function LoadDataModal({
                 Scan
               </Button>
             </div>
-            <label className="inline-flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-secondary)]">
               <input
                 type="checkbox"
                 checked={dicomRecursive}
                 onChange={(e) => setDicomRecursive(e.target.checked)}
+                className="accent-[var(--accent)]"
               />
               <span>Scan subfolders recursively</span>
             </label>
@@ -1189,7 +1157,7 @@ export function LoadDataModal({
               <section
                 aria-label="Detected local DICOM datasets"
                 data-testid="dicom-detected-datasets"
-                className="space-y-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)]/60 p-3"
+                className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -1259,7 +1227,7 @@ export function LoadDataModal({
             <section
               aria-label="Discovered DICOM cases"
               data-testid="dicom-case-list"
-              className="space-y-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)]/40 p-3"
+              className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1276,11 +1244,11 @@ export function LoadDataModal({
                     Cap: {maxBatchCases} in memory
                   </Badge>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
                   <Button
                     type="button"
-                    size="sm"
-                    variant="ghost"
+                    size="xs"
+                    variant="secondary"
                     disabled={isBusy || loadableCases.length === 0}
                     onClick={() => {
                       const nextIds = loadableCases
@@ -1297,7 +1265,7 @@ export function LoadDataModal({
                   </Button>
                   <Button
                     type="button"
-                    size="sm"
+                    size="xs"
                     variant="ghost"
                     disabled={isBusy || selectedCaseIds.length === 0}
                     onClick={() => {
@@ -1543,31 +1511,30 @@ export function LoadDataModal({
             </div>
           ) : null}
 
-          <fieldset className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/25 p-3">
-            <legend className="px-1 text-[11px] font-medium text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/25 px-3 py-2.5">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
               Session Load Mode
-            </legend>
-            <div className="flex flex-wrap gap-4 text-xs">
-              <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
-                <input
-                  type="radio"
-                  name="dicom-load-mode"
-                  checked={!dicomAppend}
-                  onChange={() => setDicomAppend(false)}
-                />
-                <span>Replace session</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
-                <input
-                  type="radio"
-                  name="dicom-load-mode"
-                  checked={dicomAppend}
-                  onChange={() => setDicomAppend(true)}
-                />
-                <span>Append to active cohort</span>
-              </label>
-            </div>
-          </fieldset>
+            </span>
+            <SegmentedControl<"replace" | "append">
+              ariaLabel="Session load mode"
+              value={dicomAppend ? "append" : "replace"}
+              onValueChange={(next) => setDicomAppend(next === "append")}
+              options={[
+                {
+                  value: "replace",
+                  label: "Replace session",
+                  ariaLabel: "Replace session",
+                  testId: "dicom-mode-replace",
+                },
+                {
+                  value: "append",
+                  label: "Append to active cohort",
+                  ariaLabel: "Append to active cohort",
+                  testId: "dicom-mode-append",
+                },
+              ]}
+            />
+          </div>
 
           {!isMultiSelect ? (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -1620,7 +1587,7 @@ export function LoadDataModal({
             <label htmlFor="session-path-input" className="block text-[11px] font-medium text-[var(--text-secondary)]">
               Session Directory (contains <code>session.json</code>)
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2 sm:flex-nowrap">
               <Input
                 id="session-path-input"
                 value={sessionPath}

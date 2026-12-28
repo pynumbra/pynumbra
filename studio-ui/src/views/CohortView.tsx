@@ -23,7 +23,8 @@ import { FindingsBannerList } from "@/components/FindingsBannerList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -308,7 +309,7 @@ export function CohortView({
               </Badge>
             ) : null}
             <Button
-              size="sm"
+              size="default"
               variant="secondary"
               disabled={evalBusy || !activeModelCompatible}
               onClick={() => void handleEvaluateCohort()}
@@ -1060,7 +1061,7 @@ export function CohortView({
           <CardContent className="space-y-3">
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <Input
                   aria-label="Search cohort rows"
                   placeholder="Search case, patient, subgroup…"
@@ -1340,7 +1341,7 @@ export function CohortView({
           <CardContent className="space-y-3">
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <Input
                   aria-label="Search imaging cases"
                   placeholder="Search case ID or subgroup…"

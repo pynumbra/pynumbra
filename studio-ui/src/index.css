@@ -116,6 +116,17 @@ html.light {
       monospace;
   }
 
+  select,
+  input,
+  textarea {
+    color-scheme: inherit;
+  }
+
+  select option {
+    background-color: var(--bg-elevated);
+    color: var(--text-primary);
+  }
+
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;

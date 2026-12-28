@@ -8,7 +8,8 @@ import {
 import { FindingsBannerList } from "@/components/FindingsBannerList";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Select } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Select } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -161,27 +162,17 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
               </Badge>
             </div>
             {endpointKeys.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Survival endpoint switcher">
-                {endpointKeys.map((key) => {
-                  const ep = analytics?.survival_endpoints?.[key];
-                  const active = key === selectedEndpoint;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setSelectedEndpoint(key)}
-                      aria-pressed={active}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                        active
-                          ? "border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {ep?.label ?? key}
-                    </button>
-                  );
-                })}
-              </div>
+              <SegmentedControl<string>
+                ariaLabel="Survival endpoint switcher"
+                size="sm"
+                value={selectedEndpoint}
+                onValueChange={setSelectedEndpoint}
+                className="flex-wrap h-auto min-h-7"
+                options={endpointKeys.map((key) => ({
+                  value: key,
+                  label: analytics?.survival_endpoints?.[key]?.label ?? key,
+                }))}
+              />
             ) : null}
           </CardHeader>
           <CardContent className="space-y-4">

@@ -475,23 +475,20 @@ describe("Studio UI v2 UX Polish", () => {
 
     const container = screen.getByTestId("mpr-planes-container");
     expect(container).toHaveAttribute("data-layout-mode", "grid");
-    expect(container).toHaveAttribute("data-viewport-size", "standard");
-    expect(container).toHaveClass("xl:grid-cols-3", "max-w-5xl");
-    expect(screen.getByTestId("mpr-viewport-axial")).toHaveClass("h-64");
+    expect(container).not.toHaveAttribute("data-viewport-size");
+    expect(container).toHaveClass("w-full", "xl:grid-cols-3");
+    expect(container).not.toHaveClass("max-w-5xl");
+    expect(screen.getByTestId("mpr-viewport-axial")).toHaveClass("h-[20rem]", "xl:h-[24rem]");
 
-    // Switch to Wide & Full sizes
-    await user.click(screen.getByTestId("mpr-size-wide"));
-    expect(container).toHaveAttribute("data-viewport-size", "wide");
-    expect(screen.getByTestId("mpr-viewport-axial")).toHaveClass("h-80");
-
-    await user.click(screen.getByTestId("mpr-size-full"));
-    expect(container).toHaveAttribute("data-viewport-size", "full");
-    expect(container).toHaveClass("max-w-none");
+    // Size selector controls are completely removed
+    expect(screen.queryByTestId("mpr-size-standard")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mpr-size-wide")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mpr-size-full")).not.toBeInTheDocument();
 
     // Switch to Stacked layout (1 full-width column, all 3 planes visible)
     await user.click(screen.getByTestId("mpr-layout-stacked"));
     expect(container).toHaveAttribute("data-layout-mode", "stacked");
-    expect(container).toHaveClass("grid-cols-1");
+    expect(container).toHaveClass("w-full", "grid-cols-1");
     expect(screen.getByTestId("mpr-plane-axial")).toBeInTheDocument();
     expect(screen.getByTestId("mpr-plane-coronal")).toBeInTheDocument();
     expect(screen.getByTestId("mpr-plane-sagittal")).toBeInTheDocument();

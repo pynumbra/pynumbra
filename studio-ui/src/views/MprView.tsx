@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Rows3,
   Square,
+  ZoomIn,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportSlicer, fetchSlice, fetchVoxel } from "@/lib/api";
@@ -30,7 +31,9 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Select } from "@/components/ui/select";
 
 export interface MprViewProps {
   overview: OverviewPayload;
@@ -42,30 +45,11 @@ export interface MprViewProps {
 
 type PlaneName = "axial" | "coronal" | "sagittal";
 type MprLayoutMode = "grid" | "stacked" | "single";
-type MprViewportSize = "standard" | "wide" | "full";
 
-const VIEWPORT_CONTAINER_CLASS: Record<MprViewportSize, string> = {
-  standard: "w-full max-w-5xl mx-auto",
-  wide: "w-full max-w-[1440px] mx-auto",
-  full: "w-full max-w-none",
-};
-
-const PANE_HEIGHT_CLASS: Record<MprLayoutMode, Record<MprViewportSize, string>> = {
-  grid: {
-    standard: "h-64",
-    wide: "h-80",
-    full: "h-[26rem]",
-  },
-  stacked: {
-    standard: "h-[24rem]",
-    wide: "h-[32rem]",
-    full: "h-[40rem]",
-  },
-  single: {
-    standard: "h-[28rem]",
-    wide: "h-[36rem]",
-    full: "h-[72vh] min-h-[30rem]",
-  },
+const PANE_HEIGHT_CLASS: Record<MprLayoutMode, string> = {
+  grid: "h-[20rem] xl:h-[24rem]",
+  stacked: "h-[30rem]",
+  single: "h-[68vh] min-h-[28rem] max-h-[48rem]",
 };
 
 interface WindowPreset {
@@ -258,7 +242,6 @@ function MprCaseViewer({
   const [showCrosshairs, setShowCrosshairs] = useState(true);
   const [layoutMode, setLayoutMode] = useState<MprLayoutMode>("grid");
   const [maximizedPlane, setMaximizedPlane] = useState<PlaneName>("axial");
-  const [viewportSize, setViewportSize] = useState<MprViewportSize>("standard");
   const previousMultiLayoutRef = useRef<"grid" | "stacked">("grid");
   const [overlayOpacity, setOverlayOpacity] = useState(0.5);
   const [zoom, setZoom] = useState(1);
@@ -519,9 +502,6 @@ function MprCaseViewer({
     0,
     cases.findIndex((c) => c.case_id === selectedCaseId),
   );
-  const activeCaseMods = Object.entries(activeCase.modalities_present ?? {})
-    .filter(([, ok]) => ok)
-    .map(([k]) => k.toUpperCase());
   const formatCaseOption = (c: CaseSummary) => {
     const mods = Object.entries(c.modalities_present ?? {})
       .filter(([, ok]) => ok)
@@ -531,9 +511,9 @@ function MprCaseViewer({
   };
   const visiblePlanes: PlaneName[] =
     layoutMode === "single" ? [maximizedPlane] : ["axial", "coronal", "sagittal"];
-  const paneHeightClass = PANE_HEIGHT_CLASS[layoutMode][viewportSize];
+  const paneHeightClass = PANE_HEIGHT_CLASS[layoutMode];
   const planeGridClass =
-    layoutMode === "grid" ? "grid gap-4 xl:grid-cols-3" : "grid gap-4 grid-cols-1";
+    layoutMode === "grid" ? "grid w-full gap-4 xl:grid-cols-3" : "grid w-full gap-4 grid-cols-1";
 
   const handleSetLayoutMode = (next: MprLayoutMode) => {
     if (next === "grid" || next === "stacked") {
@@ -555,39 +535,97 @@ function MprCaseViewer({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-              3-View MPR
-            </h1>
-            {isSyntheticDemo ? <Badge variant="neutral">SYNTHETIC DEMO</Badge> : null}
-            {activeCase.coordinate_system ? (
-              <Badge variant="neutral" className="font-mono">
-                {activeCase.coordinate_system} · mm
-              </Badge>
-            ) : null}
-            {activeCase.intensity_unit ? (
-              <Badge variant="neutral" className="font-mono">
-                {activeCase.intensity_unit}
-              </Badge>
-            ) : null}
-          </div>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Synchronized axial, coronal, and sagittal HTML5 canvas planes honoring physical voxel
-            aspect ratio and backend LPS coordinates.
-          </p>
-        </div>
-
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {cases.length < 2 ? (
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            3-View MPR
+          </h1>
+          {isSyntheticDemo ? <Badge variant="neutral">SYNTHETIC DEMO</Badge> : null}
+          {activeCase.coordinate_system ? (
+            <Badge variant="neutral" className="font-mono">
+              {activeCase.coordinate_system} · mm
+            </Badge>
+          ) : null}
+          {activeCase.intensity_unit ? (
+            <Badge variant="neutral" className="font-mono">
+              {activeCase.intensity_unit}
+            </Badge>
+          ) : null}
+        </div>
+        <p className="hidden text-xs text-[var(--text-secondary)] lg:block">
+          Full-width orthogonal planes honoring physical voxel aspect ratio and backend LPS coordinates.
+        </p>
+      </div>
+
+      {/* Compact Single-Row MPR Toolbar */}
+      <div
+        data-testid="mpr-toolbar"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+      >
+        {/* Group 1: Case / Overlay */}
+        <div className="flex flex-wrap items-center gap-1 pr-0.5 min-[1360px]:border-r min-[1360px]:border-[var(--border-subtle)] min-[1360px]:pr-2">
+          {cases.length >= 2 ? (
+            <div
+              data-testid="mpr-active-case-switcher"
+              className="inline-flex items-center gap-1"
+            >
+              <Button
+                size="icon"
+                variant="secondary"
+                disabled={activeCaseIdx <= 0}
+                onClick={() => {
+                  const prev = cases[activeCaseIdx - 1];
+                  if (prev) onSelectCase(prev.case_id);
+                }}
+                aria-label="Previous imaging case"
+                title="Previous imaging case"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <Select
+                aria-label="Select imaging case"
+                title={formatCaseOption(activeCase)}
+                value={selectedCaseId}
+                onChange={(e) => onSelectCase(e.target.value)}
+                className="w-[6.75rem] font-mono"
+                selectClassName="pl-2 pr-5 text-[11px]"
+              >
+                {cases.map((c) => (
+                  <option key={c.case_id} value={c.case_id} title={formatCaseOption(c)}>
+                    {c.case_id}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="icon"
+                variant="secondary"
+                disabled={activeCaseIdx >= cases.length - 1}
+                onClick={() => {
+                  const next = cases[activeCaseIdx + 1];
+                  if (next) onSelectCase(next.case_id);
+                }}
+                aria-label="Next imaging case"
+                title="Next imaging case"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+              <Badge
+                variant="neutral"
+                className="px-1.5 font-mono text-[10px] tabular-nums"
+                title={`Active case ${activeCaseIdx + 1} of ${cases.length}`}
+              >
+                {activeCaseIdx + 1} / {cases.length}
+              </Badge>
+            </div>
+          ) : (
             <Select
               aria-label="Select imaging case"
               value={selectedCaseId}
               onChange={(e) => onSelectCase(e.target.value)}
-              className="w-44"
+              className="w-28 font-mono"
+              selectClassName="pl-2 pr-5 text-[11px]"
             >
               {cases.map((c) => (
                 <option key={c.case_id} value={c.case_id}>
@@ -595,51 +633,103 @@ function MprCaseViewer({
                 </option>
               ))}
             </Select>
-          ) : null}
-          <div
-            role="group"
-            aria-label="MPR pointer tool"
-            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
+          )}
+          <Select
+            aria-label="Scalar overlay map"
+            value={selectedOverlay}
+            onChange={(e) => setSelectedOverlay(e.target.value)}
+            className="w-[7.25rem]"
+            selectClassName="pl-2 pr-5 text-[11px]"
           >
-            <button
-              type="button"
-              data-testid="mpr-tool-crosshair"
-              aria-pressed={interactionMode === "crosshair"}
-              onClick={() => setInteractionMode("crosshair")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                interactionMode === "crosshair"
-                  ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Crosshair className="h-3 w-3" aria-hidden="true" />
-              Crosshair
-            </button>
-            <button
-              type="button"
-              data-testid="mpr-tool-pan"
-              aria-pressed={interactionMode === "pan"}
-              disabled={zoom <= 1}
-              onClick={() => setInteractionMode("pan")}
-              title={
-                zoom <= 1
-                  ? "Zoom above 1.0× to enable panning (or hold Shift while dragging when zoomed)"
-                  : "Drag to pan zoomed planes (or hold Shift + drag in Crosshair mode)"
-              }
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-                zoom <= 1
-                  ? "cursor-not-allowed text-[var(--text-muted)] opacity-50"
-                  : interactionMode === "pan"
-                    ? "cursor-pointer bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                    : "cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Move className="h-3 w-3" aria-hidden="true" />
-              Pan
-            </button>
-          </div>
-          <button
+            <option value="none">Overlay: None</option>
+            {overlayEntries.map(([key, meta]) => (
+              <option key={key} value={key}>
+                {formatOverlayOptionLabel(key, meta)}
+              </option>
+            ))}
+          </Select>
+        </div>
+
+        {/* Group 2: Layout (& inline Single plane picker) */}
+        <div className="flex flex-wrap items-center gap-1 pr-0.5 min-[1360px]:border-r min-[1360px]:border-[var(--border-subtle)] min-[1360px]:pr-2">
+          <SegmentedControl<MprLayoutMode>
+            ariaLabel="MPR layout mode"
+            value={layoutMode}
+            onValueChange={handleSetLayoutMode}
+            options={[
+              {
+                value: "grid",
+                label: (
+                  <>
+                    <span>3-Up</span>
+                    <span className="hidden 2xl:inline"> Grid</span>
+                  </>
+                ),
+                ariaLabel: "3-Up Grid",
+                title: "3-Up Grid layout",
+                icon: <LayoutGrid className="h-3 w-3 shrink-0" aria-hidden="true" />,
+                testId: "mpr-layout-grid",
+              },
+              {
+                value: "stacked",
+                label: "Stacked",
+                title: "Stacked full-width layout",
+                icon: <Rows3 className="h-3 w-3 shrink-0" aria-hidden="true" />,
+                testId: "mpr-layout-stacked",
+              },
+              {
+                value: "single",
+                label: "Single",
+                title: "Single maximized plane",
+                icon: <Square className="h-3 w-3 shrink-0" aria-hidden="true" />,
+                testId: "mpr-layout-single",
+              },
+            ]}
+          />
+          {layoutMode === "single" ? (
+            <SegmentedControl<PlaneName>
+              ariaLabel="Active single plane"
+              value={maximizedPlane}
+              onValueChange={setMaximizedPlane}
+              options={(["axial", "coronal", "sagittal"] as PlaneName[]).map((p) => ({
+                value: p,
+                label: PLANE_META[p].label,
+                testId: `mpr-single-plane-${p}`,
+              }))}
+            />
+          ) : null}
+        </div>
+
+        {/* Group 3: Crosshairs / Interaction / Zoom / Reset */}
+        <div className="flex flex-wrap items-center gap-1">
+          <SegmentedControl<"crosshair" | "pan">
+            ariaLabel="MPR pointer tool"
+            value={interactionMode}
+            onValueChange={setInteractionMode}
+            options={[
+              {
+                value: "crosshair",
+                label: "Crosshair",
+                icon: <Crosshair className="h-3 w-3 shrink-0" aria-hidden="true" />,
+                testId: "mpr-tool-crosshair",
+              },
+              {
+                value: "pan",
+                label: "Pan",
+                icon: <Move className="h-3 w-3 shrink-0" aria-hidden="true" />,
+                disabled: zoom <= 1,
+                title:
+                  zoom <= 1
+                    ? "Zoom above 1.0× to enable panning (or hold Shift while dragging when zoomed)"
+                    : "Drag to pan zoomed planes (or hold Shift + drag in Crosshair mode)",
+                testId: "mpr-tool-pan",
+              },
+            ]}
+          />
+          <Button
             type="button"
+            variant="secondary"
+            size="default"
             data-testid="mpr-toggle-crosshairs"
             aria-pressed={showCrosshairs}
             onClick={() => setShowCrosshairs((v) => !v)}
@@ -648,94 +738,53 @@ function MprCaseViewer({
                 ? "Hide rendered crosshair lines across all 3 planes"
                 : "Show rendered crosshair lines across all 3 planes"
             }
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+            className={
               showCrosshairs
-                ? "border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            }`}
+                ? "px-2 border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent-text)] hover:bg-[var(--accent-muted)] hover:border-[var(--accent)]"
+                : "px-2 text-[var(--text-secondary)]"
+            }
           >
             {showCrosshairs ? (
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              <Eye className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             ) : (
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             )}
-            <span>Crosshairs</span>
-          </button>
+            <span className="hidden 2xl:inline">Crosshairs</span>
+            <span className="2xl:hidden">Lines</span>
+          </Button>
+          <label
+            title={`Zoom factor: ${zoom.toFixed(1)}×`}
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-secondary)]"
+          >
+            <ZoomIn className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            <span className="sr-only">Zoom</span>
+            <input
+              type="range"
+              aria-label="Zoom factor"
+              min={1}
+              max={2.5}
+              step={0.1}
+              value={zoom}
+              onChange={(e) => handleZoomChange(Number(e.target.value))}
+              className="w-12 cursor-pointer accent-[var(--accent)]"
+            />
+            <span className="w-7 text-right font-mono text-[11px] tabular-nums text-[var(--text-primary)]">
+              {zoom.toFixed(1)}×
+            </span>
+          </label>
           <Button
             variant="ghost"
-            size="sm"
+            size="default"
             onClick={resetZoomAndPan}
+            aria-label="Reset Zoom"
             title="Reset zoom and pan to 100%"
+            className="px-2"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset Zoom
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden 2xl:inline">Reset</span>
           </Button>
         </div>
       </div>
-
-      {cases.length >= 2 ? (
-        <div
-          data-testid="mpr-active-case-switcher"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/50 bg-[var(--accent-muted)]/20 px-3 py-2"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
-              Active Case
-            </span>
-            <Badge variant="neutral" className="font-mono tabular-nums">
-              {activeCaseIdx + 1} / {cases.length}
-            </Badge>
-            <div className="flex items-center gap-1">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={activeCaseIdx <= 0}
-                onClick={() => {
-                  const prev = cases[activeCaseIdx - 1];
-                  if (prev) onSelectCase(prev.case_id);
-                }}
-                aria-label="Previous imaging case"
-                className="h-7 px-2"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </Button>
-              <Select
-                aria-label="Select imaging case"
-                value={selectedCaseId}
-                onChange={(e) => onSelectCase(e.target.value)}
-                className="h-7 w-56 font-mono text-xs"
-              >
-                {cases.map((c) => (
-                  <option key={c.case_id} value={c.case_id}>
-                    {formatCaseOption(c)}
-                  </option>
-                ))}
-              </Select>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={activeCaseIdx >= cases.length - 1}
-                onClick={() => {
-                  const next = cases[activeCaseIdx + 1];
-                  if (next) onSelectCase(next.case_id);
-                }}
-                aria-label="Next imaging case"
-                className="h-7 px-2"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-            {activeCaseMods.map((mod) => (
-              <Badge key={mod} variant="neutral" className="text-[10px]">
-                {mod}
-              </Badge>
-            ))}
-            <span className="font-mono tabular-nums">{formatShape(activeCase.shape)}</span>
-          </div>
-        </div>
-      ) : null}
 
       {errorMsg ? (
         <div
@@ -746,367 +795,11 @@ function MprCaseViewer({
         </div>
       ) : null}
 
-      {/* Controls Bar */}
-      <Card>
-        <CardContent className="grid gap-4 p-3.5 lg:grid-cols-4">
-          {/* Overlays & masks */}
-          <div className="space-y-2">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Masks &amp; Overlays
-            </p>
-            <div className="grid gap-2">
-              <Select
-                aria-label="Reference GT or SEG mask"
-                value={selectedMask}
-                onChange={(e) => setSelectedMask(e.target.value)}
-              >
-                {maskKeys.length === 0 ? <option value="">(No reference mask)</option> : null}
-                {maskKeys.map((mk) => (
-                  <option key={mk} value={mk}>
-                    GT Mask: {mk}
-                  </option>
-                ))}
-              </Select>
-              <Select
-                aria-label="Scalar overlay map"
-                value={selectedOverlay}
-                onChange={(e) => setSelectedOverlay(e.target.value)}
-              >
-                <option value="none">Overlay: None</option>
-                {overlayEntries.map(([key, meta]) => (
-                  <option key={key} value={key}>
-                    {formatOverlayOptionLabel(key, meta)}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
-
-          {/* Toggles */}
-          <div className="space-y-2">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Layer Visibility
-            </p>
-            <div className="grid grid-cols-2 gap-1.5 text-xs">
-              <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={showRefMask}
-                  onChange={(e) => setShowRefMask(e.target.checked)}
-                />
-                <span>GT / SEG</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={showPredMask}
-                  onChange={(e) => setShowPredMask(e.target.checked)}
-                  disabled={!activeCase?.has_prediction_mask}
-                />
-                <span>Prediction</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={showErrorMap}
-                  onChange={(e) => setShowErrorMap(e.target.checked)}
-                  disabled={!activeCase?.has_error_map}
-                />
-                <span>Error Map</span>
-              </label>
-              <div className="col-span-2 flex items-center gap-2 pt-0.5 text-[11px] text-[var(--text-muted)]">
-                <span>Opacity</span>
-                <input
-                  type="range"
-                  aria-label="Overlay opacity"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={overlayOpacity}
-                  onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                  className="flex-1"
-                />
-                <span className="w-8 text-right font-mono tabular-nums">
-                  {Math.round(overlayOpacity * 100)}%
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Window / Level */}
-          <div className="space-y-2">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Window / Level &amp; Zoom
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-0.5 text-[10px] text-[var(--text-muted)]">
-                <span>Level (Center)</span>
-                <Input
-                  type="number"
-                  value={winCenter}
-                  onChange={(e) => {
-                    const parsed = Number(e.target.value);
-                    if (Number.isFinite(parsed)) setWinCenter(parsed);
-                  }}
-                  className="h-7 font-mono text-xs tabular-nums"
-                />
-              </label>
-              <label className="space-y-0.5 text-[10px] text-[var(--text-muted)]">
-                <span>Width</span>
-                <Input
-                  type="number"
-                  value={winWidth}
-                  min={0.001}
-                  onChange={(e) => {
-                    const parsed = Number(e.target.value);
-                    if (Number.isFinite(parsed)) setWinWidth(Math.max(0.001, parsed));
-                  }}
-                  className="h-7 font-mono text-xs tabular-nums"
-                />
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center gap-1">
-              {isHu
-                ? HU_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setWinCenter(p.center);
-                        setWinWidth(p.width);
-                      }}
-                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      {p.label.split(" ")[0]}
-                    </button>
-                  ))
-                : null}
-              <button
-                type="button"
-                onClick={handleAutoWindow}
-                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                Auto
-              </button>
-            </div>
-            <label className="flex items-center gap-2 pt-0.5 text-[11px] text-[var(--text-muted)]">
-              <span>Zoom</span>
-              <input
-                type="range"
-                aria-label="Zoom factor"
-                min={1}
-                max={2.5}
-                step={0.1}
-                value={zoom}
-                onChange={(e) => handleZoomChange(Number(e.target.value))}
-                className="flex-1"
-              />
-              <span className="w-9 text-right font-mono tabular-nums">{zoom.toFixed(1)}×</span>
-            </label>
-          </div>
-
-          {/* LPS Voxel Readout */}
-          <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5 text-[11px] tabular-nums">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Crosshair Readout (LPS)
-              </p>
-              {voxelLoading ? (
-                <span
-                  role="status"
-                  data-testid="voxel-loading-indicator"
-                  className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]"
-                >
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  Loading…
-                </span>
-              ) : null}
-            </div>
-            {voxelError ? (
-              <p
-                role="alert"
-                data-testid="voxel-error-notice"
-                className="rounded border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] px-2 py-1 text-[10px] text-[var(--sem-error-text)]"
-              >
-                {voxelError}
-              </p>
-            ) : null}
-            <div className="flex justify-between gap-2">
-              <span className="text-[var(--text-secondary)]">Index (s,r,c):</span>
-              <span className="font-mono text-[var(--text-primary)]">
-                ({curS}, {curR}, {curC})
-              </span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-[var(--text-secondary)]">LPS (mm):</span>
-              <span className="font-mono text-[var(--text-primary)]">
-                {voxel
-                  ? `(${formatDecimal(voxel.lps_mm[0], 1)}, ${formatDecimal(voxel.lps_mm[1], 1)}, ${formatDecimal(voxel.lps_mm[2], 1)})`
-                  : voxelLoading
-                    ? "Loading…"
-                    : "—"}
-              </span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-[var(--text-secondary)]">Intensity:</span>
-              <span className="font-mono text-[var(--text-primary)]">
-                {voxel
-                  ? `${formatDecimal(voxel.intensity, 2)} ${voxel.intensity_unit}`
-                  : voxelLoading
-                    ? "Loading…"
-                    : "—"}
-              </span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-[var(--text-secondary)]">Masks / Err:</span>
-              <span className="font-mono text-[var(--text-primary)]">
-                {voxel
-                  ? `GT:${voxel.in_reference_mask ? "1" : "0"} · P:${voxel.in_prediction_mask ? "1" : "0"} · ${formatErrorCodeLabel(voxel.error_code)}`
-                  : "—"}
-              </span>
-            </div>
-            {voxel && selectedOverlay !== "none" && voxel.overlays[selectedOverlay] ? (
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--text-secondary)]">Overlay:</span>
-                <span className="font-mono text-[var(--text-primary)]">
-                  {formatDecimal(voxel.overlays[selectedOverlay].value, 3)}{" "}
-                  {voxel.overlays[selectedOverlay].unit}
-                </span>
-              </div>
-            ) : null}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Layout & Viewport Size Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Layout
-            </span>
-            <div
-              role="group"
-              aria-label="MPR layout mode"
-              className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
-            >
-              <button
-                type="button"
-                data-testid="mpr-layout-grid"
-                aria-pressed={layoutMode === "grid"}
-                onClick={() => handleSetLayoutMode("grid")}
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                  layoutMode === "grid"
-                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <LayoutGrid className="h-3 w-3" aria-hidden="true" />
-                3-Up Grid
-              </button>
-              <button
-                type="button"
-                data-testid="mpr-layout-stacked"
-                aria-pressed={layoutMode === "stacked"}
-                onClick={() => handleSetLayoutMode("stacked")}
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                  layoutMode === "stacked"
-                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Rows3 className="h-3 w-3" aria-hidden="true" />
-                Stacked
-              </button>
-              <button
-                type="button"
-                data-testid="mpr-layout-single"
-                aria-pressed={layoutMode === "single"}
-                onClick={() => handleSetLayoutMode("single")}
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                  layoutMode === "single"
-                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Square className="h-3 w-3" aria-hidden="true" />
-                Single
-              </button>
-            </div>
-          </div>
-
-          {layoutMode === "single" ? (
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Plane
-              </span>
-              <div
-                role="group"
-                aria-label="Active single plane"
-                className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
-              >
-                {(["axial", "coronal", "sagittal"] as PlaneName[]).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    data-testid={`mpr-single-plane-${p}`}
-                    aria-pressed={maximizedPlane === p}
-                    onClick={() => setMaximizedPlane(p)}
-                    className={`rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                      maximizedPlane === p
-                        ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {PLANE_META[p].label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Size
-          </span>
-          <div
-            role="group"
-            aria-label="MPR viewport size"
-            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
-          >
-            {(
-              [
-                { id: "standard", label: "Standard" },
-                { id: "wide", label: "Wide" },
-                { id: "full", label: "Full" },
-              ] as Array<{ id: MprViewportSize; label: string }>
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                data-testid={`mpr-size-${opt.id}`}
-                aria-pressed={viewportSize === opt.id}
-                onClick={() => setViewportSize(opt.id)}
-                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                  viewportSize === opt.id
-                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* 3-Plane Canvas Grid */}
+      {/* Full-Width 3-Plane Canvas Grid */}
       <div
         data-testid="mpr-planes-container"
         data-layout-mode={layoutMode}
-        data-viewport-size={viewportSize}
-        className={`${VIEWPORT_CONTAINER_CLASS[viewportSize]} ${planeGridClass}`}
+        className={planeGridClass}
       >
         {visiblePlanes.map((plane) => {
           const meta = PLANE_META[plane];
@@ -1123,7 +816,7 @@ function MprCaseViewer({
 
           return (
             <Card key={plane} data-testid={`mpr-plane-${plane}`}>
-              <CardHeader className="py-2.5">
+              <CardHeader className="py-2">
                 <div className="flex items-center gap-2">
                   <span
                     aria-hidden="true"
@@ -1146,8 +839,10 @@ function MprCaseViewer({
                       ? ` · ${formatDecimal(payload.physical_width_mm, 0)}×${formatDecimal(payload.physical_height_mm, 0)} mm`
                       : ""}
                   </span>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="xs"
                     data-testid={isSingle ? `mpr-restore-${plane}` : `mpr-expand-${plane}`}
                     aria-label={
                       isSingle
@@ -1160,7 +855,6 @@ function MprCaseViewer({
                         : `Maximize ${meta.label} plane`
                     }
                     onClick={() => handleTogglePlaneMaximize(plane)}
-                    className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                   >
                     {isSingle ? (
                       <>
@@ -1170,10 +864,10 @@ function MprCaseViewer({
                     ) : (
                       <Maximize2 className="h-3 w-3" aria-hidden="true" />
                     )}
-                  </button>
+                  </Button>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-2.5 p-3">
+              <CardContent className="space-y-2 p-2.5">
                 <div
                   data-testid={`mpr-viewport-${plane}`}
                   style={{ containerType: "size" }}
@@ -1297,7 +991,7 @@ function MprCaseViewer({
                         return [s, r, next];
                       });
                     }}
-                    className="flex-1"
+                    className="flex-1 cursor-pointer accent-[var(--accent)]"
                   />
                   <span className="w-10 text-right font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                     {idx}
@@ -1308,6 +1002,208 @@ function MprCaseViewer({
           );
         })}
       </div>
+
+      {/* Inspector Controls: Masks / Window-Level / LPS Readout */}
+      <Card>
+        <CardContent className="grid gap-4 p-3.5 md:grid-cols-3">
+          {/* Reference Mask & Layer Visibility */}
+          <div className="space-y-2.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Masks &amp; Layer Visibility
+            </p>
+            <Select
+              aria-label="Reference GT or SEG mask"
+              value={selectedMask}
+              onChange={(e) => setSelectedMask(e.target.value)}
+            >
+              {maskKeys.length === 0 ? <option value="">(No reference mask)</option> : null}
+              {maskKeys.map((mk) => (
+                <option key={mk} value={mk}>
+                  GT Mask: {mk}
+                </option>
+              ))}
+            </Select>
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={showRefMask}
+                  onChange={(e) => setShowRefMask(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>GT / SEG</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={showPredMask}
+                  onChange={(e) => setShowPredMask(e.target.checked)}
+                  disabled={!activeCase?.has_prediction_mask}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Prediction</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={showErrorMap}
+                  onChange={(e) => setShowErrorMap(e.target.checked)}
+                  disabled={!activeCase?.has_error_map}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Error Map</span>
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              <span>Opacity</span>
+              <input
+                type="range"
+                aria-label="Overlay opacity"
+                min={0}
+                max={1}
+                step={0.05}
+                value={overlayOpacity}
+                onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+                className="flex-1 cursor-pointer accent-[var(--accent)]"
+              />
+              <span className="w-8 text-right font-mono tabular-nums text-[var(--text-primary)]">
+                {Math.round(overlayOpacity * 100)}%
+              </span>
+            </label>
+          </div>
+
+          {/* Window / Level */}
+          <div className="space-y-2.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Window / Level
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span className="block">Level (Center)</span>
+                <Input
+                  type="number"
+                  value={winCenter}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed)) setWinCenter(parsed);
+                  }}
+                  className="font-mono tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span className="block">Width</span>
+                <Input
+                  type="number"
+                  value={winWidth}
+                  min={0.001}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed)) setWinWidth(Math.max(0.001, parsed));
+                  }}
+                  className="font-mono tabular-nums"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isHu
+                ? HU_PRESETS.map((p) => (
+                    <Button
+                      key={p.id}
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        setWinCenter(p.center);
+                        setWinWidth(p.width);
+                      }}
+                    >
+                      {p.label.split(" ")[0]}
+                    </Button>
+                  ))
+                : null}
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={handleAutoWindow}
+              >
+                Auto
+              </Button>
+            </div>
+          </div>
+
+          {/* LPS Voxel Readout */}
+          <div className="space-y-1.5 rounded-md bg-[var(--bg-elevated)]/50 p-2.5 text-[11px] tabular-nums">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Crosshair Readout (LPS)
+              </p>
+              {voxelLoading ? (
+                <span
+                  role="status"
+                  data-testid="voxel-loading-indicator"
+                  className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  Loading…
+                </span>
+              ) : null}
+            </div>
+            {voxelError ? (
+              <p
+                role="alert"
+                data-testid="voxel-error-notice"
+                className="rounded border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] px-2 py-1 text-[10px] text-[var(--sem-error-text)]"
+              >
+                {voxelError}
+              </p>
+            ) : null}
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Index (s,r,c):</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                ({curS}, {curR}, {curC})
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">LPS (mm):</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                {voxel
+                  ? `(${formatDecimal(voxel.lps_mm[0], 1)}, ${formatDecimal(voxel.lps_mm[1], 1)}, ${formatDecimal(voxel.lps_mm[2], 1)})`
+                  : voxelLoading
+                    ? "Loading…"
+                    : "—"}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Intensity:</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                {voxel
+                  ? `${formatDecimal(voxel.intensity, 2)} ${voxel.intensity_unit}`
+                  : voxelLoading
+                    ? "Loading…"
+                    : "—"}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Masks / Err:</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                {voxel
+                  ? `GT:${voxel.in_reference_mask ? "1" : "0"} · P:${voxel.in_prediction_mask ? "1" : "0"} · ${formatErrorCodeLabel(voxel.error_code)}`
+                  : "—"}
+              </span>
+            </div>
+            {voxel && selectedOverlay !== "none" && voxel.overlays[selectedOverlay] ? (
+              <div className="flex justify-between gap-2">
+                <span className="text-[var(--text-secondary)]">Overlay:</span>
+                <span className="font-mono text-[var(--text-primary)]">
+                  {formatDecimal(voxel.overlays[selectedOverlay].value, 3)}{" "}
+                  {voxel.overlays[selectedOverlay].unit}
+                </span>
+              </div>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Error Map Legend & Case Metadata */}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -1466,7 +1362,7 @@ function MprCaseViewer({
                     placeholder="/path/to/slicer_bundle"
                   />
                   <Button
-                    size="sm"
+                    size="default"
                     variant="secondary"
                     disabled={slicerBusy}
                     onClick={() => void handleExportSlicer()}

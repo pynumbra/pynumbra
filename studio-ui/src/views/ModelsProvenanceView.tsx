@@ -31,7 +31,8 @@ import { FindingsBannerList } from "@/components/FindingsBannerList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -611,7 +612,7 @@ export function ModelsProvenanceView({
                 </Select>
               </label>
               <Button
-                size="sm"
+                size="default"
                 variant="secondary"
                 disabled={compBusy || !hasImaging || !modelA || !modelB}
                 onClick={() => void handleCompare()}
@@ -989,7 +990,7 @@ export function ModelsProvenanceView({
                     placeholder="/path/to/slicer_bundle"
                   />
                   <Button
-                    size="sm"
+                    size="default"
                     variant="secondary"
                     disabled={slicerBusy}
                     onClick={() => void handleExportSlicer()}

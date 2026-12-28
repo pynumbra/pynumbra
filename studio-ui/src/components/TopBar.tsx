@@ -90,7 +90,7 @@ export function TopBar({
 
         <Button
           variant="default"
-          size="sm"
+          size="default"
           onClick={onOpenLoadData}
           data-testid="btn-open-load-data"
         >
@@ -111,9 +111,9 @@ export function TopBar({
         <a
           href="/api/export/session.json"
           download="pynumbra-studio-session.json"
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]"
+          className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         >
-          <Download className="h-3 w-3" />
+          <Download className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Export JSON</span>
         </a>
       </div>
