@@ -53,10 +53,6 @@ jobs:
             python-version: "3.14"
           - os: ubuntu-latest
             python-version: "3.15"
-          - os: macos-latest
-            python-version: "3.11"
-          - os: macos-latest
-            python-version: "3.14"
           - os: windows-latest
             python-version: "3.11"
           - os: windows-latest
@@ -169,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@v4
@@ -186,3 +182,44 @@ jobs:
       - name: Verify clean wheel installation and CLI/tests
         shell: bash
         run: python scripts/verify_wheel.py --dist dist --python ${{ matrix.python-version }}
+
+  macos:
+    name: Test and clean wheel install (macos-latest, Python 3.11 & 3.14)
+    needs: [build]
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Python versions
+        run: uv python install 3.11 3.14
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Test (Python 3.11)
+        shell: bash
+        run: |
+          uv sync --locked --python 3.11
+          uv run --no-sync pytest tests/unit tests/contracts
+          uv run --no-sync pytest tests/scientific
+          uv run --no-sync pytest tests/integration
+      - name: Verify clean wheel install (Python 3.11)
+        shell: bash
+        run: uv run --no-project --python 3.11 python scripts/verify_wheel.py --dist dist --python 3.11
+      - name: Test (Python 3.14)
+        shell: bash
+        run: |
+          rm -rf .venv
+          uv sync --locked --python 3.14
+          uv run --no-sync pytest tests/unit tests/contracts
+          uv run --no-sync pytest tests/scientific
+          uv run --no-sync pytest tests/integration
+      - name: Verify clean wheel install (Python 3.14)
+        shell: bash
+        run: uv run --no-project --python 3.14 python scripts/verify_wheel.py --dist dist --python 3.14
