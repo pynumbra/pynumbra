@@ -1,5 +1,5 @@
 import { AlertTriangle, ChevronDown, ChevronRight, Cpu, Layers, Loader2, Play } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ablateChannels,
   fetchExplorerLayer,
@@ -9,7 +9,7 @@ import {
   runModelOnCase,
 } from "@/lib/api";
 import { formatDecimal, formatPercent, formatShape } from "@/lib/format";
-import { renderScalarMapToCanvas, type ColormapName } from "@/lib/mprCanvas";
+import { renderScalarMapToCanvas, sampleColormap, type ColormapName } from "@/lib/mprCanvas";
 import type {
   AvailableModel,
   ExecutedGraphPayload,
@@ -43,6 +43,30 @@ export interface NeuralExplorerViewProps {
   onWorkspaceUpdated?: () => Promise<void>;
 }
 
+function formatScaleBound(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  if (abs === 0) return "0";
+  if (abs >= 100) return formatDecimal(value, 0);
+  if (abs >= 1) return formatDecimal(value, 2);
+  if (abs >= 0.01) return formatDecimal(value, 3);
+  return value.toExponential(1);
+}
+
+function colormapGradient(colormap: ColormapName): string {
+  const stops = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const [r, g, b] = sampleColormap(colormap, t);
+    return `rgb(${r}, ${g}, ${b}) ${Math.round(t * 100)}%`;
+  });
+  return `linear-gradient(to right, ${stops.join(", ")})`;
+}
+
+function truncateGraphLabel(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 1) return "…";
+  return `${text.slice(0, maxChars - 1)}…`;
+}
+
 function ScalarCanvas({
   grid,
   label,
@@ -73,6 +97,17 @@ function ScalarCanvas({
         className="block h-28 w-full rounded border border-[var(--border-subtle)] bg-black object-contain"
         style={{ imageRendering: "pixelated" }}
       />
+      <div className="space-y-0.5" data-testid="scalar-colorbar">
+        <div
+          aria-hidden="true"
+          className="h-1.5 w-full rounded-sm border border-[var(--border-subtle)]"
+          style={{ background: colormapGradient(colormap) }}
+        />
+        <div className="flex items-center justify-between gap-1 font-mono text-[9px] leading-none text-[var(--text-muted)] tabular-nums">
+          <span data-testid="scalar-colorbar-vmin">{formatScaleBound(vmin)}</span>
+          <span data-testid="scalar-colorbar-vmax">{formatScaleBound(vmax)}</span>
+        </div>
+      </div>
       <p className="truncate text-center text-[10px] text-[var(--text-muted)]">{label}</p>
     </div>
   );
@@ -80,6 +115,8 @@ function ScalarCanvas({
 
 function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
   const [showMermaid, setShowMermaid] = useState(false);
+  const rawClipPrefix = useId();
+  const clipPrefix = useMemo(() => rawClipPrefix.replace(/[^a-zA-Z0-9_-]/g, ""), [rawClipPrefix]);
   const reusedSet = useMemo(() => new Set(graph.reused_modules), [graph.reused_modules]);
 
   const layout = useMemo(() => {
@@ -310,12 +347,24 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
             if (!node) return null;
             const isReused = reusedSet.has(node.module_name);
             const outShape = node.output_shapes[0] ? formatShape(node.output_shapes[0]) : "—";
+            const titleLine = `#${node.execution_order} ${node.module_name}`;
+            const typeLine = `${node.module_type}${isReused ? ` (call ${node.call_index})` : ""}`;
+            const fullTooltip = `${titleLine} · ${typeLine} · ${outShape}`;
+            const clipId = `graph-node-clip-${clipPrefix}-${node.execution_order}-${node.call_index}`;
             return (
               <g key={node.node_id} data-node-id={node.node_id}>
-                <title>
-                  #{node.execution_order} {node.module_name} · {node.module_type}
-                  {isReused ? ` (call ${node.call_index})` : ""} · {outShape}
-                </title>
+                <title>{fullTooltip}</title>
+                <defs>
+                  <clipPath id={clipId}>
+                    <rect
+                      x={rect.x + 3}
+                      y={rect.y + 2}
+                      width={Math.max(0, rect.w - 6)}
+                      height={Math.max(0, rect.h - 4)}
+                      rx="4"
+                    />
+                  </clipPath>
+                </defs>
                 <rect
                   x={rect.x}
                   y={rect.y}
@@ -327,34 +376,38 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   strokeWidth={isReused ? "2" : "1"}
                   data-reused={isReused ? "true" : "false"}
                 />
-                <text
-                  x={rect.x + 6}
-                  y={rect.y + 18}
-                  fontSize="9.5"
-                  fontWeight="600"
-                  fill="var(--text-primary)"
-                  className="font-mono"
-                >
-                  #{node.execution_order} {node.module_name}
-                </text>
-                <text
-                  x={rect.x + 6}
-                  y={rect.y + 33}
-                  fontSize="9.5"
-                  fill="var(--text-secondary)"
-                >
-                  {node.module_type}
-                  {isReused ? ` (call ${node.call_index})` : ""}
-                </text>
-                <text
-                  x={rect.x + 6}
-                  y={rect.y + 46}
-                  fontSize="9.5"
-                  fill="var(--text-muted)"
-                  className="font-mono"
-                >
-                  {outShape}
-                </text>
+                <g clipPath={`url(#${clipId})`}>
+                  <text
+                    x={rect.x + 6}
+                    y={rect.y + 18}
+                    fontSize="9.5"
+                    fontWeight="600"
+                    fill="var(--text-primary)"
+                    className="font-mono"
+                    data-testid={`graph-node-label-${node.node_id}`}
+                  >
+                    {truncateGraphLabel(titleLine, 18)}
+                  </text>
+                  <text
+                    x={rect.x + 6}
+                    y={rect.y + 33}
+                    fontSize="9.5"
+                    fill="var(--text-secondary)"
+                    data-testid={`graph-node-type-${node.node_id}`}
+                  >
+                    {truncateGraphLabel(typeLine, 21)}
+                  </text>
+                  <text
+                    x={rect.x + 6}
+                    y={rect.y + 46}
+                    fontSize="9"
+                    fill="var(--text-muted)"
+                    className="font-mono"
+                    data-testid={`graph-node-shape-${node.node_id}`}
+                  >
+                    {truncateGraphLabel(outShape, 20)}
+                  </text>
+                </g>
               </g>
             );
           })}
@@ -402,6 +455,12 @@ export function NeuralExplorerView({
   const models: AvailableModel[] = status?.available_models ?? [];
 
   const [selectedCaseId, setSelectedCaseId] = useState<string>(cases[0]?.case_id ?? "");
+  const effectiveCaseId = useMemo(() => {
+    if (cases.length === 0) return "";
+    return cases.some((c) => c.case_id === selectedCaseId)
+      ? selectedCaseId
+      : (cases[0]?.case_id ?? "");
+  }, [cases, selectedCaseId]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
     status?.active_model_key ?? models[0]?.key ?? "",
   );
@@ -440,12 +499,6 @@ export function NeuralExplorerView({
   const [mmBusy, setMmBusy] = useState(false);
 
   useEffect(() => {
-    if (cases.length > 0 && !cases.some((c) => c.case_id === selectedCaseId)) {
-      setSelectedCaseId(cases[0]?.case_id ?? "");
-    }
-  }, [cases, selectedCaseId]);
-
-  useEffect(() => {
     if (status?.active_model_key && !selectedModelKey) {
       setSelectedModelKey(status.active_model_key);
     }
@@ -478,8 +531,13 @@ export function NeuralExplorerView({
     setMmError(null);
   };
 
+  const hasValidEffectiveCase =
+    effectiveCaseId !== "" && cases.some((c) => c.case_id === effectiveCaseId);
+
   useEffect(() => {
-    if (!hasImaging || !selectedCaseId) return;
+    if (!hasImaging || !hasValidEffectiveCase) {
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setExplorer(null);
@@ -492,7 +550,7 @@ export function NeuralExplorerView({
     setAblateError(null);
     setOccError(null);
     setMmError(null);
-    fetchExplorerOverview(selectedCaseId)
+    fetchExplorerOverview(effectiveCaseId)
       .then((res) => {
         if (cancelled) return;
         applyExplorerPayload(res);
@@ -507,14 +565,14 @@ export function NeuralExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [hasImaging, selectedCaseId, datasetReloadToken]);
+  }, [hasImaging, effectiveCaseId, hasValidEffectiveCase, datasetReloadToken]);
 
   const handleSwitchModel = async (modelKey: string) => {
-    if (!selectedCaseId || !modelKey) return;
+    if (!effectiveCaseId || !modelKey) return;
     setLoading(true);
     setExplorerError(null);
     try {
-      const res = await runModelOnCase(modelKey, selectedCaseId);
+      const res = await runModelOnCase(modelKey, effectiveCaseId);
       applyExplorerPayload(res);
       if (onWorkspaceUpdated) {
         await onWorkspaceUpdated();
@@ -527,11 +585,11 @@ export function NeuralExplorerView({
   };
 
   const handleLoadLayer = async () => {
-    if (!selectedCaseId || !selectedLayer) return;
+    if (!effectiveCaseId || !selectedLayer) return;
     setLayerBusy(true);
     setLayerError(null);
     try {
-      const res = await fetchExplorerLayer(selectedCaseId, selectedLayer, sliceIndex);
+      const res = await fetchExplorerLayer(effectiveCaseId, selectedLayer, sliceIndex);
       setLayerMaps(res);
       setAblateChannel(0);
     } catch (err) {
@@ -543,12 +601,12 @@ export function NeuralExplorerView({
 
   const handleAblate = async (chIdx?: number) => {
     const targetCh = chIdx ?? ablateChannel;
-    if (!selectedCaseId || !selectedLayer) return;
+    if (!effectiveCaseId || !selectedLayer) return;
     setAblateBusy(true);
     setAblateError(null);
     try {
       const res = await ablateChannels({
-        case_id: selectedCaseId,
+        case_id: effectiveCaseId,
         layer_name: selectedLayer,
         channels: [targetCh],
         mode: ablateMode,
@@ -564,12 +622,12 @@ export function NeuralExplorerView({
   };
 
   const handleOcclude = async () => {
-    if (!selectedCaseId) return;
+    if (!effectiveCaseId) return;
     setOccBusy(true);
     setOccError(null);
     try {
       const res = await occludeRegion({
-        case_id: selectedCaseId,
+        case_id: effectiveCaseId,
         s: occS,
         r: occR,
         c: occC,
@@ -585,13 +643,13 @@ export function NeuralExplorerView({
   };
 
   const handleProbeMultimodal = async (nextBranches?: Record<string, boolean>) => {
-    if (!selectedCaseId) return;
+    if (!effectiveCaseId) return;
     const payloadBranches = nextBranches ?? branchStates;
     setMmBusy(true);
     setMmError(null);
     try {
       const res = await multimodalProbe({
-        case_id: selectedCaseId,
+        case_id: effectiveCaseId,
         active_modalities: payloadBranches,
       });
       setMmResult(res);
@@ -670,7 +728,7 @@ export function NeuralExplorerView({
         <div className="flex flex-wrap items-center gap-2">
           <Select
             aria-label="Select imaging case"
-            value={selectedCaseId}
+            value={effectiveCaseId}
             onChange={(e) => setSelectedCaseId(e.target.value)}
             className="w-40"
           >
@@ -781,7 +839,7 @@ export function NeuralExplorerView({
         <Card>
           <CardContent className="flex items-center gap-2 p-6 text-xs text-[var(--text-secondary)]">
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Tracing model graph on {selectedCaseId}…</span>
+            <span>Tracing model graph on {effectiveCaseId}…</span>
           </CardContent>
         </Card>
       ) : null}
@@ -828,9 +886,11 @@ export function NeuralExplorerView({
                   <div
                     key={branch}
                     className={`rounded-md border p-2.5 text-xs ${
-                      present
-                        ? "border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40"
-                        : "border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40"
+                      !present
+                        ? "border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40"
+                        : checked
+                          ? "border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 opacity-85"
                     }`}
                   >
                     <label className="flex items-center justify-between gap-2">
@@ -847,8 +907,16 @@ export function NeuralExplorerView({
                         />
                         {branch}
                       </span>
-                      <Badge variant={present ? "neutral" : "warning"}>
-                        {present ? "PRESENT" : "MISSING/UNAVAILABLE"}
+                      <Badge
+                        variant={!present ? "warning" : "neutral"}
+                        data-testid={`branch-status-badge-${branch}`}
+                        className={
+                          present && !checked
+                            ? "border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                            : undefined
+                        }
+                      >
+                        {!present ? "MISSING/UNAVAILABLE" : checked ? "PRESENT" : "GATED OFF"}
                       </Badge>
                     </label>
                     <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-muted)]">

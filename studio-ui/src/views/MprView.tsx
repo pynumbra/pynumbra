@@ -817,10 +817,16 @@ function MprCaseViewer({
               <CardHeader className="py-2.5">
                 <div className="flex items-center gap-2">
                   <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: meta.accentColor }}
                     aria-hidden="true"
-                  />
+                    data-testid={`mpr-header-dot-chip-${plane}`}
+                    className="inline-flex items-center justify-center rounded-full bg-[#0b0d12] p-[2px] ring-1 ring-[#313d57]"
+                  >
+                    <span
+                      data-testid={`mpr-header-dot-${plane}`}
+                      className="block h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: meta.accentColor }}
+                    />
+                  </span>
                   <CardTitle>{meta.label}</CardTitle>
                   {loading ? <Loader2 className="h-3 w-3 animate-spin text-[var(--text-muted)]" /> : null}
                 </div>
@@ -974,60 +980,90 @@ function MprCaseViewer({
               <Badge variant="neutral" className="gap-1.5">
                 <span
                   aria-hidden="true"
-                  data-testid="legend-swatch-ref"
-                  className="inline-block h-2.5 w-2.5 rounded-[2px] border border-white/25"
-                  style={{ backgroundColor: MPR_COLORS.refMask.css }}
-                />
+                  data-testid="legend-swatch-chip-ref"
+                  className="inline-flex items-center justify-center rounded-[3px] bg-[#0b0d12] p-[2px] ring-1 ring-[#313d57]"
+                >
+                  <span
+                    data-testid="legend-swatch-ref"
+                    className="block h-2.5 w-2.5 rounded-[1px]"
+                    style={{ backgroundColor: MPR_COLORS.refMask.css }}
+                  />
+                </span>
                 GT / SEG: Sky Tint
               </Badge>
               <Badge variant="neutral" className="gap-1.5">
                 <span
                   aria-hidden="true"
-                  data-testid="legend-swatch-pred"
-                  className="inline-block h-2.5 w-2.5 rounded-[2px] border-2"
-                  style={{
-                    borderColor: MPR_COLORS.predMask.css,
-                    backgroundColor: "rgba(232, 121, 249, 0.18)",
-                  }}
-                />
+                  data-testid="legend-swatch-chip-pred"
+                  className="inline-flex items-center justify-center rounded-[3px] bg-[#0b0d12] p-[2px] ring-1 ring-[#313d57]"
+                >
+                  <span
+                    data-testid="legend-swatch-pred"
+                    className="block h-2.5 w-2.5 rounded-[1px] border-2"
+                    style={{
+                      borderColor: MPR_COLORS.predMask.css,
+                      backgroundColor: "rgba(232, 121, 249, 0.25)",
+                    }}
+                  />
+                </span>
                 Prediction: Magenta Contour
               </Badge>
               <Badge variant="pass" className="gap-1.5">
                 <span
                   aria-hidden="true"
-                  data-testid="legend-swatch-tp"
-                  className="inline-block h-2.5 w-2.5 rounded-[2px]"
-                  style={{ backgroundColor: MPR_COLORS.tp.css }}
-                />
+                  data-testid="legend-swatch-chip-tp"
+                  className="inline-flex items-center justify-center rounded-[3px] bg-[#0b0d12] p-[2px] ring-1 ring-[#313d57]"
+                >
+                  <span
+                    data-testid="legend-swatch-tp"
+                    className="block h-2.5 w-2.5 rounded-[1px]"
+                    style={{ backgroundColor: MPR_COLORS.tp.css }}
+                  />
+                </span>
                 1 = TP
               </Badge>
               <Badge variant="warning" className="gap-1.5">
                 <span
                   aria-hidden="true"
-                  data-testid="legend-swatch-fp"
-                  className="inline-block h-2.5 w-2.5 rounded-[2px]"
-                  style={{ backgroundColor: MPR_COLORS.fp.css }}
-                />
+                  data-testid="legend-swatch-chip-fp"
+                  className="inline-flex items-center justify-center rounded-[3px] bg-[#0b0d12] p-[2px] ring-1 ring-[#313d57]"
+                >
+                  <span
+                    data-testid="legend-swatch-fp"
+                    className="block h-2.5 w-2.5 rounded-[1px]"
+                    style={{ backgroundColor: MPR_COLORS.fp.css }}
+                  />
+                </span>
                 2 = FP
               </Badge>
               <Badge variant="error" className="gap-1.5">
                 <span
                   aria-hidden="true"
-                  data-testid="legend-swatch-fn"
-                  className="inline-block h-2.5 w-2.5 rounded-[2px]"
-                  style={{ backgroundColor: MPR_COLORS.fn.css }}
-                />
+                  data-testid="legend-swatch-chip-fn"
+                  className="inline-flex items-center justify-center rounded-[3px] bg-[#0b0d12] p-[2px] ring-1 ring-[#313d57]"
+                >
+                  <span
+                    data-testid="legend-swatch-fn"
+                    className="block h-2.5 w-2.5 rounded-[1px]"
+                    style={{ backgroundColor: MPR_COLORS.fn.css }}
+                  />
+                </span>
                 3 = FN
               </Badge>
               <Badge variant="neutral" className="gap-1.5 font-mono">
                 <span
                   aria-hidden="true"
-                  data-testid="legend-swatch-unevaluated"
-                  className="inline-block h-2.5 w-2.5 rounded-[2px] border border-white/20"
-                  style={{
-                    backgroundImage: `repeating-linear-gradient(-45deg, ${MPR_COLORS.unevaluatedLight.css} 0 2px, ${MPR_COLORS.unevaluatedDark.css} 2px 4px)`,
-                  }}
-                />
+                  data-testid="legend-swatch-chip-unevaluated"
+                  className="inline-flex items-center justify-center rounded-[3px] bg-[#0b0d12] p-[2px] ring-1 ring-[#313d57]"
+                >
+                  <span
+                    data-testid="legend-swatch-unevaluated"
+                    className="block h-2.5 w-2.5 rounded-[1px]"
+                    style={{
+                      backgroundImage: `repeating-linear-gradient(-45deg, ${MPR_COLORS.unevaluatedLight.css} 0 2px, ${MPR_COLORS.unevaluatedDark.css} 2px 4px)`,
+                    }}
+                  />
+                </span>
                 255 = UNEVALUATED (Hatched)
               </Badge>
               {activeCase?.rtplan_summary ? (
@@ -1045,10 +1081,15 @@ function MprCaseViewer({
                 <span key={plane} className="inline-flex items-center gap-1.5 font-mono">
                   <span
                     aria-hidden="true"
-                    data-testid={`crosshair-legend-swatch-${plane}`}
-                    className="inline-block h-1 w-3.5 rounded-full"
-                    style={{ backgroundColor: PLANE_META[plane].accentColor }}
-                  />
+                    data-testid={`crosshair-legend-chip-${plane}`}
+                    className="inline-flex items-center justify-center rounded-full bg-[#0b0d12] px-1 py-[3px] ring-1 ring-[#313d57]"
+                  >
+                    <span
+                      data-testid={`crosshair-legend-swatch-${plane}`}
+                      className="block h-1 w-3.5 rounded-full"
+                      style={{ backgroundColor: PLANE_META[plane].accentColor }}
+                    />
+                  </span>
                   <span>
                     {PLANE_META[plane].label} ({PLANE_META[plane].axisLabel})
                   </span>
