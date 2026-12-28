@@ -3932,7 +3932,9 @@ def test_generate_multisite_cohort_csv_example_exercises_inspect_and_track_ab(
     from pynumbra.cli.main import _assemble_tabular_studio_session
     from pynumbra.studio.workspace import inspect_csv_header
 
-    script_path = Path("examples/generate_multisite_cohort_csv.py")
+    script_path = (
+        Path(__file__).resolve().parents[2] / "examples" / "generate_multisite_cohort_csv.py"
+    )
     spec = importlib.util.spec_from_file_location("gen_multisite", script_path)
     assert spec is not None
     assert spec.loader is not None
