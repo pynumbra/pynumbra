@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -418,25 +418,70 @@ describe("MprView compact full-width toolbar", () => {
     expect(multiCaseSelect.parentElement).toHaveClass("w-[9.5rem]");
     expect(overlaySelect.parentElement).toHaveClass("w-40");
 
-    // CA-002: Grid mode uses min-[1400px]:border-r on Group 1 and Group 2
+    // CA-002: Dynamic same-row wrapping divider detection (no hardcoded viewport breakpoints)
     const groupCase = screen.getByTestId("mpr-toolbar-group-case");
     const groupLayout = screen.getByTestId("mpr-toolbar-group-layout");
-    expect(groupCase).toHaveClass("min-[1400px]:border-r");
-    expect(groupCase).not.toHaveClass("min-[1360px]:border-r");
-    expect(groupLayout).toHaveClass("min-[1400px]:border-r");
-    expect(groupLayout).not.toHaveClass("min-[1360px]:border-r");
+    const groupTools = screen.getByTestId("mpr-toolbar-group-tools");
 
-    // Switching to Single suppresses Group 2 divider below 1600px while keeping plane picker inline
+    let tops: [number, number, number] = [7, 7, 7];
+    for (const [idx, el] of [groupCase, groupLayout, groupTools].entries()) {
+      Object.defineProperty(el, "offsetTop", {
+        configurable: true,
+        get: () => tops[idx],
+      });
+    }
+
+    // 1. All three groups on one row -> both Group 1 and Group 2 show right divider
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(groupCase).toHaveAttribute("data-divider-right", "true");
+    expect(groupCase).toHaveClass("border-r", "pr-2");
+    expect(groupLayout).toHaveAttribute("data-divider-right", "true");
+    expect(groupLayout).toHaveClass("border-r", "pr-2");
+
+    // 2. Group 3 wraps to row 2 (e.g., Single mode or 1400px-1420px Grid/Stacked) -> Group 2 hides trailing divider
     await user.click(screen.getByTestId("mpr-layout-single"));
-    expect(groupLayout).toHaveClass("min-[1600px]:border-r");
-    expect(groupLayout).not.toHaveClass("min-[1400px]:border-r");
-    expect(groupLayout).not.toHaveClass("min-[1360px]:border-r");
     expect(within(screen.getByTestId("mpr-toolbar")).getByRole("group", { name: "Active single plane" })).toBeInTheDocument();
+    tops = [7, 7, 45];
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(groupCase).toHaveAttribute("data-divider-right", "true");
+    expect(groupCase).toHaveClass("border-r");
+    expect(groupLayout).toHaveAttribute("data-divider-right", "false");
+    expect(groupLayout).not.toHaveClass("border-r");
+    expect(groupLayout).toHaveClass("pr-[9px]");
 
-    // Switching to Stacked restores min-[1400px]:border-r
+    // 3. All three groups wrap onto separate rows -> neither Group 1 nor Group 2 shows a dangling divider
+    tops = [7, 45, 83];
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(groupCase).toHaveAttribute("data-divider-right", "false");
+    expect(groupCase).not.toHaveClass("border-r");
+    expect(groupLayout).toHaveAttribute("data-divider-right", "false");
+    expect(groupLayout).not.toHaveClass("border-r");
+
+    // 4. Stacked restores single row -> both dividers return cleanly
     await user.click(screen.getByTestId("mpr-layout-stacked"));
-    expect(groupLayout).toHaveClass("min-[1400px]:border-r");
-    expect(groupLayout).not.toHaveClass("min-[1600px]:border-r");
+    tops = [7, 7, 7];
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(groupCase).toHaveAttribute("data-divider-right", "true");
+    expect(groupLayout).toHaveAttribute("data-divider-right", "true");
+
+    // 5. Fallback to getBoundingClientRect().top when offsetTop === 0
+    tops = [0, 0, 0];
+    vi.spyOn(groupCase, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    vi.spyOn(groupLayout, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    vi.spyOn(groupTools, "getBoundingClientRect").mockReturnValue({ top: 140 } as DOMRect);
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(groupCase).toHaveAttribute("data-divider-right", "true");
+    expect(groupLayout).toHaveAttribute("data-divider-right", "false");
 
     unmount();
 

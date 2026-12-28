@@ -16,7 +16,7 @@ import {
   Square,
   ZoomIn,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { exportSlicer, fetchSlice, fetchVoxel } from "@/lib/api";
 import { formatDecimal, formatShape, formatSpacing } from "@/lib/format";
 import { formatErrorCodeLabel, MPR_COLORS, renderMprPlaneCanvas } from "@/lib/mprCanvas";
@@ -287,6 +287,51 @@ function MprCaseViewer({
     originX: number;
     originY: number;
   } | null>(null);
+
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const toolbarGroupRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null, HTMLDivElement | null]>([
+    null,
+    null,
+    null,
+  ]);
+  const [groupDividers, setGroupDividers] = useState<[boolean, boolean]>([false, false]);
+
+  const updateToolbarDividers = useCallback(() => {
+    const [g0, g1, g2] = toolbarGroupRefs.current;
+    if (!g0 || !g1 || !g2) {
+      setGroupDividers((prev) => (prev[0] || prev[1] ? [false, false] : prev));
+      return;
+    }
+    const useOffsets = g0.offsetTop !== 0 || g1.offsetTop !== 0 || g2.offsetTop !== 0;
+    const topOf = (el: HTMLDivElement) => (useOffsets ? el.offsetTop : el.getBoundingClientRect().top);
+    const t0 = topOf(g0);
+    const t1 = topOf(g1);
+    const t2 = topOf(g2);
+    const next0 = Math.abs(t1 - t0) < 10;
+    const next1 = Math.abs(t2 - t1) < 10;
+    setGroupDividers((prev) => (prev[0] === next0 && prev[1] === next1 ? prev : [next0, next1]));
+  }, []);
+
+  useLayoutEffect(() => {
+    updateToolbarDividers();
+    const toolbar = toolbarRef.current;
+    const [g0, g1, g2] = toolbarGroupRefs.current;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        updateToolbarDividers();
+      });
+      if (toolbar) observer.observe(toolbar);
+      if (g0) observer.observe(g0);
+      if (g1) observer.observe(g1);
+      if (g2) observer.observe(g2);
+    }
+    window.addEventListener("resize", updateToolbarDividers);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateToolbarDividers);
+    };
+  }, [updateToolbarDividers, layoutMode, cases.length, overlayEntries.length]);
 
   const [curS, curR, curC] = crosshair;
 
@@ -561,13 +606,22 @@ function MprCaseViewer({
 
       {/* Compact Single-Row MPR Toolbar */}
       <div
+        ref={toolbarRef}
         data-testid="mpr-toolbar"
-        className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+        className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
       >
         {/* Group 1: Case / Overlay */}
         <div
+          ref={(el) => {
+            toolbarGroupRefs.current[0] = el;
+          }}
           data-testid="mpr-toolbar-group-case"
-          className="flex flex-wrap items-center gap-1 pr-0.5 min-[1400px]:border-r min-[1400px]:border-[var(--border-subtle)] min-[1400px]:pr-2"
+          data-divider-right={groupDividers[0] ? "true" : "false"}
+          className={`flex flex-wrap items-center gap-1 ${
+            groupDividers[0]
+              ? "border-r border-[var(--border-subtle)] pr-2"
+              : "pr-[9px]"
+          }`}
         >
           {cases.length >= 2 ? (
             <div
@@ -656,11 +710,15 @@ function MprCaseViewer({
 
         {/* Group 2: Layout (& inline Single plane picker) */}
         <div
+          ref={(el) => {
+            toolbarGroupRefs.current[1] = el;
+          }}
           data-testid="mpr-toolbar-group-layout"
-          className={`flex flex-wrap items-center gap-1 pr-0.5 ${
-            layoutMode === "single"
-              ? "min-[1600px]:border-r min-[1600px]:border-[var(--border-subtle)] min-[1600px]:pr-2"
-              : "min-[1400px]:border-r min-[1400px]:border-[var(--border-subtle)] min-[1400px]:pr-2"
+          data-divider-right={groupDividers[1] ? "true" : "false"}
+          className={`flex flex-wrap items-center gap-1 ${
+            groupDividers[1]
+              ? "border-r border-[var(--border-subtle)] pr-2"
+              : "pr-[9px]"
           }`}
         >
           <SegmentedControl<MprLayoutMode>
@@ -712,7 +770,13 @@ function MprCaseViewer({
         </div>
 
         {/* Group 3: Crosshairs / Interaction / Zoom / Reset */}
-        <div data-testid="mpr-toolbar-group-tools" className="flex flex-wrap items-center gap-1">
+        <div
+          ref={(el) => {
+            toolbarGroupRefs.current[2] = el;
+          }}
+          data-testid="mpr-toolbar-group-tools"
+          className="flex flex-wrap items-center gap-1"
+        >
           <SegmentedControl<"crosshair" | "pan">
             ariaLabel="MPR pointer tool"
             value={interactionMode}
