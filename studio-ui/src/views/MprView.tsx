@@ -565,7 +565,10 @@ function MprCaseViewer({
         className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
       >
         {/* Group 1: Case / Overlay */}
-        <div className="flex flex-wrap items-center gap-1 pr-0.5 min-[1360px]:border-r min-[1360px]:border-[var(--border-subtle)] min-[1360px]:pr-2">
+        <div
+          data-testid="mpr-toolbar-group-case"
+          className="flex flex-wrap items-center gap-1 pr-0.5 min-[1400px]:border-r min-[1400px]:border-[var(--border-subtle)] min-[1400px]:pr-2"
+        >
           {cases.length >= 2 ? (
             <div
               data-testid="mpr-active-case-switcher"
@@ -589,8 +592,8 @@ function MprCaseViewer({
                 title={formatCaseOption(activeCase)}
                 value={selectedCaseId}
                 onChange={(e) => onSelectCase(e.target.value)}
-                className="w-[6.75rem] font-mono"
-                selectClassName="pl-2 pr-5 text-[11px]"
+                className="w-[9.5rem] font-mono"
+                selectClassName="pl-2 pr-7 text-[11px]"
               >
                 {cases.map((c) => (
                   <option key={c.case_id} value={c.case_id} title={formatCaseOption(c)}>
@@ -622,10 +625,11 @@ function MprCaseViewer({
           ) : (
             <Select
               aria-label="Select imaging case"
+              title={formatCaseOption(activeCase)}
               value={selectedCaseId}
               onChange={(e) => onSelectCase(e.target.value)}
-              className="w-28 font-mono"
-              selectClassName="pl-2 pr-5 text-[11px]"
+              className="w-[9.5rem] font-mono"
+              selectClassName="pl-2 pr-7 text-[11px]"
             >
               {cases.map((c) => (
                 <option key={c.case_id} value={c.case_id}>
@@ -638,8 +642,8 @@ function MprCaseViewer({
             aria-label="Scalar overlay map"
             value={selectedOverlay}
             onChange={(e) => setSelectedOverlay(e.target.value)}
-            className="w-[7.25rem]"
-            selectClassName="pl-2 pr-5 text-[11px]"
+            className="w-40"
+            selectClassName="pl-2 pr-7 text-[11px]"
           >
             <option value="none">Overlay: None</option>
             {overlayEntries.map(([key, meta]) => (
@@ -651,7 +655,14 @@ function MprCaseViewer({
         </div>
 
         {/* Group 2: Layout (& inline Single plane picker) */}
-        <div className="flex flex-wrap items-center gap-1 pr-0.5 min-[1360px]:border-r min-[1360px]:border-[var(--border-subtle)] min-[1360px]:pr-2">
+        <div
+          data-testid="mpr-toolbar-group-layout"
+          className={`flex flex-wrap items-center gap-1 pr-0.5 ${
+            layoutMode === "single"
+              ? "min-[1600px]:border-r min-[1600px]:border-[var(--border-subtle)] min-[1600px]:pr-2"
+              : "min-[1400px]:border-r min-[1400px]:border-[var(--border-subtle)] min-[1400px]:pr-2"
+          }`}
+        >
           <SegmentedControl<MprLayoutMode>
             ariaLabel="MPR layout mode"
             value={layoutMode}
@@ -701,7 +712,7 @@ function MprCaseViewer({
         </div>
 
         {/* Group 3: Crosshairs / Interaction / Zoom / Reset */}
-        <div className="flex flex-wrap items-center gap-1">
+        <div data-testid="mpr-toolbar-group-tools" className="flex flex-wrap items-center gap-1">
           <SegmentedControl<"crosshair" | "pan">
             ariaLabel="MPR pointer tool"
             value={interactionMode}

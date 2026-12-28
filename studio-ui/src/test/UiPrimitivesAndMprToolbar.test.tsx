@@ -342,4 +342,119 @@ describe("MprView compact full-width toolbar", () => {
     expect(planesContainer).toHaveClass("w-full");
     expect(planesContainer).not.toHaveClass("max-w-5xl", "max-w-[1440px]");
   });
+
+  it("maintains chevron right-padding clearance on MPR toolbar Selects (CA-001) and suppresses dangling Group 2 divider in Single mode (CA-002)", async () => {
+    const user = userEvent.setup();
+    mockCanvas2dContext();
+    const multiCaseOverview: OverviewPayload = {
+      ...OVERVIEW,
+      n_cases: 2,
+      cases: [
+        {
+          ...OVERVIEW.cases[0]!,
+          case_id: "PORTRAIT_TEST_01",
+          available_overlays: {
+            dose: { label: "Predicted Dose", intensity_unit: "Gy", colormap: "turbo" },
+            ig: { label: "IG Attribution", intensity_unit: "ig_unit", colormap: "rdbu" },
+          },
+        },
+        {
+          ...OVERVIEW.cases[0]!,
+          case_id: "DICOM_CASE_02",
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/slice?")) {
+        const u = new URL(url, "http://localhost");
+        const plane = (u.searchParams.get("plane") ?? "axial") as "axial" | "coronal" | "sagittal";
+        const idx = Number(u.searchParams.get("index") ?? "0");
+        return new Response(JSON.stringify(makeSlice(plane, idx)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/voxel?")) {
+        return new Response(
+          JSON.stringify({
+            case_id: "PORTRAIT_TEST_01",
+            index_src: [4, 10, 15],
+            lps_mm: [10.0, 10.0, 15.0],
+            intensity: 40,
+            intensity_unit: "HU",
+            in_reference_mask: false,
+            in_prediction_mask: false,
+            error_code: 0,
+            overlays: {},
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const { unmount } = render(
+      <MprView
+        overview={multiCaseOverview}
+        status={STATUS}
+        hasImaging={true}
+        onOpenLoadData={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mpr-plane-axial")).toBeInTheDocument();
+    });
+
+    // CA-001: Multi-case Select & Overlay Select must keep pr-7 clearance (not pr-5)
+    const multiCaseSelect = screen.getByLabelText("Select imaging case");
+    const overlaySelect = screen.getByLabelText("Scalar overlay map");
+    expect(multiCaseSelect).toHaveClass("pr-7");
+    expect(multiCaseSelect).not.toHaveClass("pr-5");
+    expect(overlaySelect).toHaveClass("pr-7");
+    expect(overlaySelect).not.toHaveClass("pr-5");
+    expect(multiCaseSelect.parentElement).toHaveClass("w-[9.5rem]");
+    expect(overlaySelect.parentElement).toHaveClass("w-40");
+
+    // CA-002: Grid mode uses min-[1400px]:border-r on Group 1 and Group 2
+    const groupCase = screen.getByTestId("mpr-toolbar-group-case");
+    const groupLayout = screen.getByTestId("mpr-toolbar-group-layout");
+    expect(groupCase).toHaveClass("min-[1400px]:border-r");
+    expect(groupCase).not.toHaveClass("min-[1360px]:border-r");
+    expect(groupLayout).toHaveClass("min-[1400px]:border-r");
+    expect(groupLayout).not.toHaveClass("min-[1360px]:border-r");
+
+    // Switching to Single suppresses Group 2 divider below 1600px while keeping plane picker inline
+    await user.click(screen.getByTestId("mpr-layout-single"));
+    expect(groupLayout).toHaveClass("min-[1600px]:border-r");
+    expect(groupLayout).not.toHaveClass("min-[1400px]:border-r");
+    expect(groupLayout).not.toHaveClass("min-[1360px]:border-r");
+    expect(within(screen.getByTestId("mpr-toolbar")).getByRole("group", { name: "Active single plane" })).toBeInTheDocument();
+
+    // Switching to Stacked restores min-[1400px]:border-r
+    await user.click(screen.getByTestId("mpr-layout-stacked"));
+    expect(groupLayout).toHaveClass("min-[1400px]:border-r");
+    expect(groupLayout).not.toHaveClass("min-[1600px]:border-r");
+
+    unmount();
+
+    // Also verify single-case Select keeps pr-7 clearance (not pr-5)
+    render(
+      <MprView
+        overview={OVERVIEW}
+        status={STATUS}
+        hasImaging={true}
+        onOpenLoadData={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("mpr-plane-axial")).toBeInTheDocument();
+    });
+    const singleCaseSelect = screen.getByLabelText("Select imaging case");
+    expect(singleCaseSelect).toHaveClass("pr-7");
+    expect(singleCaseSelect).not.toHaveClass("pr-5");
+    expect(singleCaseSelect.parentElement).toHaveClass("w-[9.5rem]");
+  });
 });
