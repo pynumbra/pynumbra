@@ -18,15 +18,44 @@ export interface FindingItem {
   source?: string;
 }
 
+export interface OverlayMeta {
+  label: string;
+  kind?: string;
+  colormap?: string;
+  intensity_unit?: string;
+  min?: number;
+  max?: number;
+  baseline_description?: string;
+  notes?: string;
+}
+
 export interface CaseSummary {
   case_id: string;
   subgroup?: string | null;
   shape: number[];
   spacing_mm: number[];
+  coordinate_system?: string;
   intensity_unit?: string;
   modalities_present?: Record<string, boolean>;
-  available_overlays?: string[];
-  available_masks?: string[];
+  available_overlays?: Record<string, OverlayMeta> | string[];
+  available_reference_masks?: string[];
+  default_reference_mask_key?: string | null;
+  has_reference_mask?: boolean;
+  has_prediction_mask?: boolean;
+  has_error_map?: boolean;
+  has_overlay_map?: boolean;
+  overlay_label?: string;
+  metrics?: Record<string, number | null>;
+  notes?: string;
+  timepoint?: string | null;
+  rtplan_summary?: Record<string, unknown> | null;
+  initial_crosshair?: {
+    s: number;
+    r: number;
+    c: number;
+    reason?: string;
+    air_padded_slices?: number;
+  } | null;
 }
 
 export interface ModelSpecSummary {
@@ -714,9 +743,11 @@ export interface LoadTabularRequest {
 export interface DicomSeriesItem {
   series_key?: string;
   modality?: string;
+  n_instances?: number;
   num_instances?: number;
   rows?: number | null;
   columns?: number | null;
+  sop_class_name?: string;
   label?: string;
 }
 
@@ -727,6 +758,7 @@ export interface ScanDicomResponse {
   rtstruct_series?: DicomSeriesItem[];
   rtdose_series?: DicomSeriesItem[];
   seg_series?: DicomSeriesItem[];
+  skipped?: Record<string, number>;
   [key: string]: unknown;
 }
 
@@ -735,8 +767,374 @@ export interface BrowseResponse {
   parent_path: string | null;
   bookmarks: Array<{ label: string; path: string }>;
   entries: Array<{ name: string; path: string; has_session_json: boolean }>;
+  files?: Array<{ name: string; path: string; ext: string }>;
   n_files_here: number;
   has_session_json: boolean;
+}
+
+export interface SlicePayload {
+  case_id: string;
+  plane: "axial" | "coronal" | "sagittal";
+  index: number;
+  max_index: number;
+  stride: number;
+  stride_r: number;
+  stride_c: number;
+  shape_3d: number[];
+  spacing_mm: number[];
+  height: number;
+  width: number;
+  pixel_aspect: number;
+  physical_height_mm: number;
+  physical_width_mm: number;
+  flip_vertical: boolean;
+  intensity_unit: string;
+  volume_min: number;
+  volume_max: number;
+  image: number[][];
+  reference_mask: number[][] | null;
+  reference_mask_key: string | null;
+  prediction_mask: number[][] | null;
+  error_map: number[][] | null;
+  overlay_key: string | null;
+  overlay_meta: OverlayMeta | null;
+  overlay_map: number[][] | null;
+  overlay_label: string;
+  overlay_min: number | null;
+  overlay_max: number | null;
+}
+
+export interface VoxelPayload {
+  case_id: string;
+  voxel_index: [number, number, number];
+  lps_mm: [number, number, number];
+  coordinate_system: string;
+  intensity: number;
+  intensity_unit: string;
+  reference_mask_key: string | null;
+  in_reference_mask: boolean | null;
+  in_prediction_mask: boolean | null;
+  error_code: number | null;
+  overlays: Record<string, { value: number; unit: string; label: string }>;
+}
+
+export interface ExecutedGraphNode {
+  node_id: string;
+  module_name: string;
+  module_type: string;
+  call_index: number;
+  execution_order: number;
+  parent_path: string | null;
+  depth: number;
+  is_leaf: boolean;
+  param_count: number;
+  input_shapes: number[][];
+  output_shapes: number[][];
+  dtype: string;
+}
+
+export interface ExecutedGraphEdge {
+  source: string;
+  target: string;
+  tensor_shape: number[];
+  dtype: string;
+}
+
+export interface ExecutedGraphPayload {
+  model_name: string;
+  trace_method: string;
+  fx_traceable: boolean;
+  nodes: ExecutedGraphNode[];
+  edges: ExecutedGraphEdge[];
+  reused_modules: string[];
+  unexecuted_modules: string[];
+  findings: FindingItem[];
+  mermaid?: string;
+}
+
+export interface ExplorerLayerSummary {
+  node_id: string;
+  layer_name: string;
+  module_type: string;
+  call_index: number;
+  param_count: number;
+  output_shape: number[];
+  n_channels: number;
+}
+
+export interface ExplorerOverviewPayload {
+  case_id: string;
+  model_key: string;
+  model_spec: ModelSpecSummary | null;
+  is_multimodal: boolean;
+  modalities_present: Record<string, boolean>;
+  branch_present: Record<string, boolean> | null;
+  branch_provenance: Record<string, string> | null;
+  branch_simulated: Record<string, boolean> | null;
+  compatible_with_case: boolean;
+  active_branches: Record<string, boolean> | null;
+  branch_norms: Record<string, number> | null;
+  cls_probs: number[] | null;
+  crop_shape: number[];
+  was_cropped: boolean;
+  slice_index: number;
+  max_slice_index: number;
+  input_slice: number[][];
+  baseline_prob_slice: number[][] | null;
+  baseline_mean_prob: number | null;
+  executed_graph: ExecutedGraphPayload | null;
+  layers: ExplorerLayerSummary[];
+  findings?: FindingItem[];
+}
+
+export interface ExplorerChannelMap {
+  channel_index: number;
+  mean: number;
+  std: number;
+  zero_fraction: number;
+  is_dead: boolean;
+  is_saturated: boolean;
+  slice_map: number[][];
+}
+
+export interface ExplorerLayerMapsPayload {
+  case_id: string;
+  layer_name: string;
+  slice_index: number;
+  shape: number[];
+  global_min: number;
+  global_max: number;
+  channels: ExplorerChannelMap[];
+}
+
+export interface ExplorerAblationPayload {
+  case_id: string;
+  layer_name: string;
+  channels: number[];
+  mode: string;
+  slice_index: number;
+  target_source: string;
+  slice_source: string;
+  baseline_scalar: number;
+  intervened_scalar: number;
+  target_delta: number;
+  control_delta_mean: number | null;
+  delta_vs_control: number | null;
+  baseline_prob_slice: number[][];
+  intervened_prob_slice: number[][];
+  diff_slice: number[][];
+}
+
+export interface ExplorerOcclusionPayload {
+  case_id: string;
+  center: [number, number, number];
+  radius: number;
+  fill_value: number;
+  baseline_scalar: number;
+  intervened_scalar: number;
+  target_delta: number;
+  occluded_input_slice: number[][];
+  baseline_prob_slice: number[][];
+  intervened_prob_slice: number[][];
+  diff_slice: number[][];
+}
+
+export interface ExplorerMultimodalProbePayload {
+  case_id: string;
+  active_branches: Record<string, boolean>;
+  branch_norms: Record<string, number>;
+  fusion_l2_shift: number;
+  baseline_recurrence_prob: number | null;
+  intervened_recurrence_prob: number | null;
+  recurrence_prob_delta: number | null;
+  baseline_mean_seg_prob: number | null;
+  intervened_mean_seg_prob: number | null;
+  seg_prob_delta: number | null;
+  slice_index: number;
+  baseline_prob_slice: number[][] | null;
+  intervened_prob_slice: number[][] | null;
+  diff_slice: number[][] | null;
+}
+
+export interface FailureCluster {
+  cluster_id: number;
+  n_cases: number;
+  n_patients: number;
+  mean_error: number;
+  median_error: number;
+  case_ids: string[];
+  centroid: number[];
+}
+
+export interface FactorEnrichment {
+  factor_name: string;
+  level: string;
+  n_cases: number;
+  n_failures: number;
+  failure_rate: number;
+  baseline_failure_rate: number;
+  risk_difference: number;
+  relative_risk: number | null;
+  permutation_p_value: number | null;
+}
+
+export interface FailureDiscoveryPayload {
+  n_cases: number;
+  n_patients: number;
+  n_failure_cases: number;
+  failure_threshold: number;
+  n_clusters: number;
+  clusters: FailureCluster[];
+  mean_bootstrap_ari: number | null;
+  bootstrap_ari_std: number | null;
+  min_stability_ari: number | null;
+  stability_passed: boolean | null;
+  enrichments: FactorEnrichment[];
+  findings: FindingItem[];
+}
+
+export interface RepresentationPoint {
+  case_id: string;
+  subgroup?: string | null;
+  x: number;
+  y: number;
+  dice?: number | null;
+  error_score?: number | null;
+  cluster_id?: number | null;
+}
+
+export interface ModalityMatrixRow {
+  case_id: string;
+  subgroup?: string | null;
+  modalities: Record<string, boolean>;
+}
+
+export interface DiscoveryPayload {
+  failure_discovery: FailureDiscoveryPayload | null;
+  representation_points: RepresentationPoint[];
+  modality_columns: string[];
+  modality_matrix: ModalityMatrixRow[];
+}
+
+export interface InterventionsPayload {
+  occlusion: Record<string, unknown> | null;
+  attribution: Record<string, unknown> | null;
+  modality_ablation: {
+    baseline_score?: number;
+    entries?: Array<{
+      modality?: string;
+      ablated_score?: number;
+      score_delta?: number;
+      delta?: number;
+      relative_drop?: number;
+      [key: string]: unknown;
+    }>;
+    modalities?: Array<Record<string, unknown>>;
+    dropped_modalities?: Array<Record<string, unknown>>;
+    findings?: FindingItem[];
+    [key: string]: unknown;
+  } | null;
+  modality_ablation_meta: {
+    scope?: string;
+    case_id?: string;
+    target_name?: string;
+    target_unit?: string;
+    baseline_score?: number;
+    source?: string;
+    is_heuristic?: boolean;
+    is_synthetic_demo?: boolean;
+    note?: string;
+    [key: string]: unknown;
+  } | null;
+}
+
+export interface NlpFieldMetric {
+  field_name: string;
+  weight: number;
+  n_cases: number;
+  n_answered: number;
+  n_abstained: number;
+  n_correct: number;
+  n_verified_grounded: number;
+  n_unsupported: number;
+  n_spans_total: number;
+  n_spans_hallucinated: number;
+  accuracy: number | null;
+  selective_accuracy: number | null;
+  abstention_rate: number | null;
+  grounding_rate: number | null;
+  hallucination_rate: number | null;
+}
+
+export interface NlpClaimAudit {
+  case_id: string;
+  doc_id: string | null;
+  field_name: string;
+  exact_match: boolean;
+  abstained: boolean;
+  span_status: string;
+  start: number | null;
+  end: number | null;
+  doc_sha256: string | null;
+}
+
+export interface NlpPayload {
+  n_records: number;
+  n_claims_evaluated: number;
+  n_answered: number;
+  n_abstained: number;
+  n_verified_grounded: number;
+  n_spans_total: number;
+  n_spans_hallucinated: number;
+  exact_accuracy: number | null;
+  severity_weighted_accuracy: number | null;
+  selective_accuracy: number | null;
+  abstention_rate: number | null;
+  evidence_grounding_rate: number | null;
+  unsupported_claim_rate: number | null;
+  hallucinated_citation_rate: number | null;
+  field_metrics: Record<string, NlpFieldMetric>;
+  claim_audits: NlpClaimAudit[];
+  findings?: FindingItem[];
+}
+
+export interface ComparisonPayload {
+  model_a_name: string;
+  model_b_name: string;
+  model_a_key?: string;
+  model_b_key?: string;
+  case_id?: string;
+  output_name: string;
+  prediction_max_abs_diff: number;
+  prediction_mean_abs_diff: number;
+  prediction_dice: number | null;
+  target_scalar_a: number | null;
+  target_scalar_b: number | null;
+  target_delta: number | null;
+  layer_cka: Record<string, number>;
+  was_cropped?: boolean;
+  crop_shape?: number[];
+  max_cka_samples?: number;
+  findings: FindingItem[];
+}
+
+export interface EvaluateCohortResponse {
+  model_key: string;
+  evaluation_scope: string;
+  n_requested: number;
+  n_evaluated_full: number;
+  n_evaluated_cropped: number;
+  n_missing_reference: number;
+  case_scopes: Record<string, string>;
+  cohort: CohortPayload | null;
+  findings?: FindingItem[];
+}
+
+export interface ExportSlicerResponse {
+  case_id?: string;
+  output_dir?: string;
+  files?: string[] | Record<string, string>;
+  [key: string]: unknown;
 }
 
 export interface StudioAppData {

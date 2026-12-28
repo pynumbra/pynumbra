@@ -1,19 +1,44 @@
-import type { HTMLAttributes, TdHTMLAttributes, ThHTMLAttributes } from "react";
+import { createContext, useContext, type HTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
-export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>) {
+const StickyTableContext = createContext(false);
+
+export interface TableProps extends HTMLAttributes<HTMLTableElement> {
+  stickyHeader?: boolean;
+  maxHeight?: string;
+  containerClassName?: string;
+}
+
+export function Table({
+  className,
+  stickyHeader = false,
+  maxHeight,
+  containerClassName,
+  ...props
+}: TableProps) {
   return (
-    <div className="w-full overflow-x-auto">
-      <table className={cn("w-full border-collapse text-left text-xs", className)} {...props} />
-    </div>
+    <StickyTableContext.Provider value={stickyHeader}>
+      <div
+        className={cn(
+          "w-full overflow-x-auto",
+          (stickyHeader || maxHeight) && "overflow-y-auto",
+          containerClassName,
+        )}
+        style={maxHeight ? { maxHeight } : undefined}
+      >
+        <table className={cn("w-full border-collapse text-left text-xs", className)} {...props} />
+      </div>
+    </StickyTableContext.Provider>
   );
 }
 
 export function TableHeader({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {
+  const sticky = useContext(StickyTableContext);
   return (
     <thead
       className={cn(
-        "border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]",
+        "border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]",
+        sticky && "sticky top-0 z-10 shadow-[inset_0_-1px_0_var(--border-subtle)]",
         className,
       )}
       {...props}

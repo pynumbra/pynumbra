@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatDecimal } from "@/lib/format";
 import { ChartFrame } from "./ChartFrame";
 import {
@@ -10,6 +10,7 @@ import {
   finiteBounds,
   formatTick,
   scaleLinear,
+  useChartWidth,
 } from "./chartUtils";
 
 export interface StepCurveSeries {
@@ -23,6 +24,7 @@ export interface StepCurveSeries {
   censoredValues?: number[];
   color?: string;
   dashed?: boolean;
+  dashArray?: string;
 }
 
 export interface StepCurveChartProps {
@@ -35,6 +37,7 @@ export interface StepCurveChartProps {
   horizontalRef?: { value: number; label: string };
   verticalRef?: { value: number; label: string };
   emptyMessage?: string;
+  height?: number;
 }
 
 export function StepCurveChart({
@@ -47,19 +50,23 @@ export function StepCurveChart({
   horizontalRef,
   verticalRef,
   emptyMessage,
+  height = 250,
 }: StepCurveChartProps) {
-  const width = 640;
-  const height = 280;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const width = useChartWidth(containerRef, 640);
   const pad = DEFAULT_CHART_PADDING;
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
+  const plotW = Math.max(120, width - pad.left - pad.right);
+  const plotH = Math.max(120, height - pad.top - pad.bottom);
 
   const [hovered, setHovered] = useState<{
+    seriesId: string;
+    pointIndex: number;
     seriesLabel: string;
     time: number;
     value: number;
     ciLow?: number | null;
     ciHigh?: number | null;
+    source: "hover" | "focus";
   } | null>(null);
 
   const nonEmptySeries = series.filter((s) => s.times.length > 0 && s.values.length > 0);
@@ -88,6 +95,7 @@ export function StepCurveChart({
     label: s.label,
     color: s.color ?? CHART_COLORS[idx % CHART_COLORS.length] ?? "var(--chart-1)",
     dashed: s.dashed,
+    dashArray: s.dashArray,
   }));
 
   return (
@@ -96,6 +104,7 @@ export function StepCurveChart({
       description={description}
       width={width}
       height={height}
+      containerRef={containerRef}
       legend={legend}
       readout={
         hovered ? (
@@ -212,8 +221,8 @@ export function StepCurveChart({
             x={pad.left + plotW - 4}
             y={toY(horizontalRef.value) - 4}
             textAnchor="end"
-            fill="var(--text-muted)"
-            fontSize="9.5"
+            fill="var(--chart-ref)"
+            fontSize="10"
           >
             {horizontalRef.label}
           </text>
@@ -238,8 +247,8 @@ export function StepCurveChart({
             }
             y={pad.top + 11}
             textAnchor={toX(verticalRef.value) > pad.left + plotW * 0.72 ? "end" : "start"}
-            fill="var(--text-muted)"
-            fontSize="9.5"
+            fill="var(--chart-ref)"
+            fontSize="10"
           >
             {verticalRef.label}
           </text>
@@ -313,7 +322,7 @@ export function StepCurveChart({
                 fill="none"
                 stroke={color}
                 strokeWidth="2"
-                strokeDasharray={s.dashed ? "5 3" : undefined}
+                strokeDasharray={s.dashArray ?? (s.dashed ? "5 3" : undefined)}
               />
             ) : null}
 
@@ -343,33 +352,42 @@ export function StepCurveChart({
             {/* Focusable/hoverable sample targets */}
             {pts.map((pt, pi) => {
               if (pi !== 0 && pi !== pts.length - 1 && pi % stride !== 0) return null;
+              const isHighlighted =
+                hovered?.seriesId === s.id && hovered.pointIndex === pi;
               return (
                 <circle
                   key={`pt-${s.id}-${pi}`}
                   cx={pt.x}
                   cy={pt.y}
-                  r={4.5}
-                  fill="transparent"
-                  stroke="transparent"
+                  r={isHighlighted ? 5.5 : 4.5}
+                  fill={isHighlighted ? color : "transparent"}
+                  stroke={isHighlighted ? "var(--text-primary)" : "transparent"}
+                  strokeWidth={isHighlighted ? 2 : 0}
                   tabIndex={0}
                   aria-label={`${s.label} at ${formatDecimal(pt.time, 2)}: ${formatDecimal(pt.value, 3)}`}
-                  className="cursor-pointer focus:outline-none"
+                  className="cursor-pointer"
                   onMouseEnter={() =>
                     setHovered({
+                      seriesId: s.id,
+                      pointIndex: pi,
                       seriesLabel: s.label,
                       time: pt.time,
                       value: pt.value,
                       ciLow: pt.ciLow,
                       ciHigh: pt.ciHigh,
+                      source: "hover",
                     })
                   }
                   onFocus={() =>
                     setHovered({
+                      seriesId: s.id,
+                      pointIndex: pi,
                       seriesLabel: s.label,
                       time: pt.time,
                       value: pt.value,
                       ciLow: pt.ciLow,
                       ciHigh: pt.ciHigh,
+                      source: "focus",
                     })
                   }
                   onMouseLeave={() => setHovered(null)}

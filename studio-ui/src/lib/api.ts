@@ -2,14 +2,28 @@ import type {
   AnalyticsPayload,
   BrowseResponse,
   CohortPayload,
+  ComparisonPayload,
+  DiscoveryPayload,
+  EvaluateCohortResponse,
+  ExecutedGraphPayload,
+  ExplorerAblationPayload,
+  ExplorerLayerMapsPayload,
+  ExplorerMultimodalProbePayload,
+  ExplorerOcclusionPayload,
+  ExplorerOverviewPayload,
+  ExportSlicerResponse,
   FindingItem,
   FindingSeverity,
   InspectCsvResponse,
+  InterventionsPayload,
   LoadTabularRequest,
+  NlpPayload,
   OverviewPayload,
   ScanDicomResponse,
+  SlicePayload,
   StudioAppData,
   TabularPayload,
+  VoxelPayload,
   WorkspaceStatusPayload,
 } from "./types";
 
@@ -115,9 +129,150 @@ export function saveSessionDir(path: string): Promise<{ saved_path: string }> {
   return postJson<{ saved_path: string }>("/api/workspace/save-session", { path });
 }
 
-export function browseDirectory(path?: string): Promise<BrowseResponse> {
-  const qs = path && path.trim() ? `?path=${encodeURIComponent(path.trim())}` : "";
-  return requestJson<BrowseResponse>(`/api/workspace/browse${qs}`);
+export function browseDirectory(
+  path?: string,
+  options?: { includeFiles?: boolean },
+): Promise<BrowseResponse> {
+  const params = new URLSearchParams();
+  if (path && path.trim()) params.set("path", path.trim());
+  if (options?.includeFiles) params.set("include_files", "1");
+  const qs = params.toString();
+  return requestJson<BrowseResponse>(`/api/workspace/browse${qs ? `?${qs}` : ""}`);
+}
+
+export function fetchSlice(
+  caseId: string,
+  plane: "axial" | "coronal" | "sagittal",
+  options?: { index?: number; overlay?: string | null; mask?: string | null },
+): Promise<SlicePayload> {
+  const params = new URLSearchParams({ plane });
+  if (options?.index != null) params.set("index", String(options.index));
+  if (options?.overlay != null) params.set("overlay", options.overlay);
+  if (options?.mask) params.set("mask", options.mask);
+  return requestJson<SlicePayload>(
+    `/api/cases/${encodeURIComponent(caseId)}/slice?${params.toString()}`,
+  );
+}
+
+export function fetchVoxel(
+  caseId: string,
+  s: number,
+  r: number,
+  c: number,
+  maskKey?: string | null,
+): Promise<VoxelPayload> {
+  const params = new URLSearchParams({ s: String(s), r: String(r), c: String(c) });
+  if (maskKey) params.set("mask", maskKey);
+  return requestJson<VoxelPayload>(
+    `/api/cases/${encodeURIComponent(caseId)}/voxel?${params.toString()}`,
+  );
+}
+
+export function fetchGraph(): Promise<ExecutedGraphPayload | null> {
+  return requestJson<ExecutedGraphPayload | null>("/api/graph");
+}
+
+export function fetchInterventions(): Promise<InterventionsPayload | null> {
+  return requestJson<InterventionsPayload | null>("/api/interventions");
+}
+
+export function fetchDiscovery(): Promise<DiscoveryPayload | null> {
+  return requestJson<DiscoveryPayload | null>("/api/discovery");
+}
+
+export function fetchNlp(): Promise<NlpPayload | null> {
+  return requestJson<NlpPayload | null>("/api/nlp");
+}
+
+export function fetchComparison(): Promise<ComparisonPayload | null> {
+  return requestJson<ComparisonPayload | null>("/api/comparison");
+}
+
+export function fetchExplorerOverview(caseId?: string): Promise<ExplorerOverviewPayload> {
+  const qs = caseId ? `?case_id=${encodeURIComponent(caseId)}` : "";
+  return requestJson<ExplorerOverviewPayload>(`/api/explorer/overview${qs}`);
+}
+
+export function fetchExplorerLayer(
+  caseId: string,
+  layer: string,
+  sliceIndex?: number,
+): Promise<ExplorerLayerMapsPayload> {
+  const params = new URLSearchParams({ case_id: caseId, layer });
+  if (sliceIndex != null) params.set("slice", String(sliceIndex));
+  return requestJson<ExplorerLayerMapsPayload>(`/api/explorer/layer?${params.toString()}`);
+}
+
+export function ablateChannels(payload: {
+  case_id: string;
+  layer_name: string;
+  channels: number[];
+  mode: "zero" | "mean";
+  slice?: number;
+}): Promise<ExplorerAblationPayload> {
+  return postJson<ExplorerAblationPayload>("/api/explorer/ablate-channels", payload);
+}
+
+export function occludeRegion(payload: {
+  case_id: string;
+  s: number;
+  r: number;
+  c: number;
+  radius: number;
+  fill_value: number;
+}): Promise<ExplorerOcclusionPayload> {
+  return postJson<ExplorerOcclusionPayload>("/api/explorer/occlude", payload);
+}
+
+export function multimodalProbe(payload: {
+  case_id: string;
+  active_modalities: Record<string, boolean>;
+}): Promise<ExplorerMultimodalProbePayload> {
+  return postJson<ExplorerMultimodalProbePayload>("/api/explorer/multimodal-probe", payload);
+}
+
+export function runModelOnCase(
+  modelKey: string,
+  caseId?: string,
+): Promise<ExplorerOverviewPayload> {
+  return postJson<ExplorerOverviewPayload>("/api/workspace/run-model", {
+    model_key: modelKey,
+    case_id: caseId ?? null,
+  });
+}
+
+export function compareModels(
+  modelA: string,
+  modelB: string,
+  caseId?: string,
+): Promise<ComparisonPayload> {
+  return postJson<ComparisonPayload>("/api/workspace/compare-models", {
+    model_a: modelA,
+    model_b: modelB,
+    case_id: caseId ?? null,
+  });
+}
+
+export function evaluateCohort(payload?: {
+  case_ids?: string[] | null;
+  threshold?: number;
+}): Promise<EvaluateCohortResponse> {
+  return postJson<EvaluateCohortResponse>("/api/workspace/evaluate", {
+    case_ids: payload?.case_ids ?? null,
+    threshold: payload?.threshold ?? 0.5,
+  });
+}
+
+export function exportSlicer(payload: {
+  case_id: string;
+  output_dir: string;
+  overwrite?: boolean;
+}): Promise<ExportSlicerResponse> {
+  return postJson<ExportSlicerResponse>("/api/workspace/export-slicer", {
+    case_id: payload.case_id,
+    output_dir: payload.output_dir,
+    overwrite: payload.overwrite ?? false,
+  });
 }
 
 const VALID_SEVERITIES = new Set<FindingSeverity>(["info", "warning", "error", "critical"]);

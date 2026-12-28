@@ -1,9 +1,10 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 
 export interface ChartLegendItem {
   label: string;
   color: string;
   dashed?: boolean;
+  dashArray?: string;
 }
 
 export interface ChartFrameProps {
@@ -11,6 +12,7 @@ export interface ChartFrameProps {
   description?: string;
   width?: number;
   height?: number;
+  containerRef?: RefObject<HTMLDivElement | null>;
   legend?: ChartLegendItem[];
   readout?: ReactNode;
   children: ReactNode;
@@ -24,6 +26,7 @@ export function ChartFrame({
   description,
   width = 640,
   height = 280,
+  containerRef,
   legend,
   readout,
   children,
@@ -32,7 +35,7 @@ export function ChartFrame({
   className = "",
 }: ChartFrameProps) {
   return (
-    <figure className={`space-y-2 ${className}`}>
+    <figure className={`space-y-1.5 ${className}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <figcaption className="min-w-0">
           <span className="text-xs font-semibold text-[var(--text-primary)]">{title}</span>
@@ -44,15 +47,15 @@ export function ChartFrame({
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
             {legend.map((item) => (
               <span key={item.label} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <svg width="16" height="6" aria-hidden="true" className="shrink-0">
+                <svg width="20" height="6" aria-hidden="true" className="shrink-0">
                   <line
                     x1="0"
                     y1="3"
-                    x2="16"
+                    x2="20"
                     y2="3"
                     stroke={item.color}
                     strokeWidth="2"
-                    strokeDasharray={item.dashed ? "4 3" : undefined}
+                    strokeDasharray={item.dashArray ?? (item.dashed ? "4 3" : undefined)}
                   />
                 </svg>
                 <span>{item.label}</span>
@@ -63,16 +66,22 @@ export function ChartFrame({
       </div>
 
       {empty ? (
-        <div className="flex h-44 items-center justify-center rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-4 text-xs text-[var(--text-muted)]">
+        <div className="flex h-40 items-center justify-center rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-4 text-xs text-[var(--text-muted)]">
           {emptyMessage}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-2">
+        <div
+          ref={containerRef}
+          className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-2"
+        >
           <svg
             viewBox={`0 0 ${width} ${height}`}
+            width="100%"
+            height={height}
             role="img"
             aria-label={title}
-            className="block h-auto w-full select-none"
+            className="block w-full select-none"
+            style={{ maxHeight: `${height}px` }}
           >
             <title>{title}</title>
             {description ? <desc>{description}</desc> : null}

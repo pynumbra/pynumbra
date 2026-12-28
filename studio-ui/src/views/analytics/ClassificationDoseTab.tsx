@@ -1,6 +1,7 @@
 import {
   CalibrationPlot,
   CHART_COLORS,
+  CHART_DASH_PATTERNS,
   LineCurveChart,
   type LineCurveSeries,
 } from "@/components/charts";
@@ -64,6 +65,7 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
         x: d.curve_dose_gy,
         y: d.curve_volume_pct,
         color: CHART_COLORS[idx % CHART_COLORS.length],
+        dashArray: CHART_DASH_PATTERNS[idx % CHART_DASH_PATTERNS.length],
       });
       return acc;
     }, []);
@@ -187,6 +189,7 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
                   xDomain={[0, 1]}
                   yDomain={[0, 1]}
                   diagonalRef
+                  diagonalRefLabel="Chance (y = x)"
                   series={[
                     {
                       id: "roc",
@@ -203,7 +206,7 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
                             x: clsCurves.operating_fpr,
                             y: clsCurves.operating_tpr,
                             label: `t=${formatDecimal(clsCurves.threshold, 2)}`,
-                            color: "var(--chart-3)",
+                            color: "var(--chart-2)",
                           },
                         ]
                       : undefined
@@ -216,13 +219,19 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
                   yLabel="Precision"
                   xDomain={[0, 1]}
                   yDomain={[0, 1]}
+                  horizontalRef={{
+                    value: clsCurves.prevalence,
+                    label: `Prevalence (${formatPercent(clsCurves.prevalence)})`,
+                    dashArray: "4 4",
+                  }}
                   series={[
                     {
                       id: "pr",
                       label: "PR",
                       x: clsCurves.recall,
                       y: clsCurves.precision,
-                      color: "var(--chart-2)",
+                      color: "var(--chart-4)",
+                      stepMode: "pre",
                     },
                   ]}
                   markers={
@@ -232,7 +241,7 @@ export function ClassificationDoseTab({ analytics }: ClassificationDoseTabProps)
                             x: clsCurves.operating_recall,
                             y: clsCurves.operating_precision,
                             label: `t=${formatDecimal(clsCurves.threshold, 2)}`,
-                            color: "var(--chart-3)",
+                            color: "var(--chart-2)",
                           },
                         ]
                       : undefined

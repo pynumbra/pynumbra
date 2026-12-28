@@ -11,6 +11,29 @@ import {
 } from "@/lib/format";
 import type { AnalyticsPayload, FindingItem, TabularPayload } from "@/lib/types";
 
+function computeDcaYDomain(
+  modelY: number[],
+  allY: number[],
+  prevalence: number | null,
+): { domain: [number, number]; clipped: boolean; minRaw: number; minClip: number } {
+  const finiteModel = modelY.filter((v) => Number.isFinite(v));
+  const finiteAll = allY.filter((v) => Number.isFinite(v));
+  const allVals = [...finiteModel, ...finiteAll];
+  const minRaw = allVals.length > 0 ? Math.min(...allVals) : 0;
+  const maxRaw = allVals.length > 0 ? Math.max(...allVals, 0) : 0.1;
+  const basePeak = Math.max(maxRaw, prevalence != null && Number.isFinite(prevalence) ? prevalence : 0, 0.05);
+  const yMax = basePeak * 1.15;
+  const floorCap = -Math.max(0.05, Math.min(0.2, basePeak * 0.6));
+  const minClip = Math.max(minRaw, floorCap);
+  const clipped = minRaw < floorCap - 1e-6;
+  return {
+    domain: [minClip, yMax],
+    clipped,
+    minRaw,
+    minClip,
+  };
+}
+
 export interface DecisionCurvesTabProps {
   analytics: AnalyticsPayload | null;
   tabular: TabularPayload | null;
@@ -30,6 +53,17 @@ export function DecisionCurvesTab({
     (f) => f.code.includes("dca_skipped") && !f.code.includes("survival_dca_skipped"),
   );
   const survivalSkipFindings = findings.filter((f) => f.code.includes("survival_dca_skipped"));
+
+  const binaryY = binaryDca
+    ? computeDcaYDomain(binaryDca.net_benefit_model, binaryDca.net_benefit_all, binaryDca.prevalence)
+    : null;
+  const survivalY = survivalDca
+    ? computeDcaYDomain(
+        survivalDca.net_benefit_model,
+        survivalDca.net_benefit_all,
+        survivalDca.observed_event_probability,
+      )
+    : null;
 
   return (
     <div className="space-y-4">
@@ -75,6 +109,12 @@ export function DecisionCurvesTab({
                   description={`Binary prevalence = ${formatPercent(binaryDca.prevalence)}`}
                   xLabel="Threshold probability"
                   yLabel="Net benefit"
+                  yDomain={binaryY?.domain}
+                  clipNote={
+                    binaryY?.clipped
+                      ? `Y-axis clipped at ${formatDecimal(binaryY.minClip, 2)} (raw min ${formatDecimal(binaryY.minRaw, 2)})`
+                      : undefined
+                  }
                   horizontalZero
                   series={[
                     {
@@ -89,8 +129,8 @@ export function DecisionCurvesTab({
                       label: "Treat All",
                       x: binaryDca.thresholds,
                       y: binaryDca.net_benefit_all,
-                      color: "var(--chart-3)",
-                      dashed: true,
+                      color: "var(--chart-2)",
+                      dashArray: "6 3",
                     },
                     {
                       id: "bin-none",
@@ -98,7 +138,7 @@ export function DecisionCurvesTab({
                       x: binaryDca.thresholds,
                       y: binaryDca.net_benefit_none,
                       color: "var(--chart-ref)",
-                      dashed: true,
+                      dashArray: "2 3",
                     },
                   ]}
                 />
@@ -203,6 +243,12 @@ export function DecisionCurvesTab({
                   description={`t = ${formatDecimal(survivalDca.horizon_time, 2)} ${timeUnit} · risk_source: ${formatRiskSource(survivalDca.risk_source)}`}
                   xLabel="Threshold probability"
                   yLabel="Net benefit"
+                  yDomain={survivalY?.domain}
+                  clipNote={
+                    survivalY?.clipped
+                      ? `Y-axis clipped at ${formatDecimal(survivalY.minClip, 2)} (raw min ${formatDecimal(survivalY.minRaw, 2)})`
+                      : undefined
+                  }
                   horizontalZero
                   series={[
                     {
@@ -217,8 +263,8 @@ export function DecisionCurvesTab({
                       label: "Treat All",
                       x: survivalDca.thresholds,
                       y: survivalDca.net_benefit_all,
-                      color: "var(--chart-3)",
-                      dashed: true,
+                      color: "var(--chart-2)",
+                      dashArray: "6 3",
                     },
                     {
                       id: "surv-none",
@@ -226,7 +272,7 @@ export function DecisionCurvesTab({
                       x: survivalDca.thresholds,
                       y: survivalDca.net_benefit_none,
                       color: "var(--chart-ref)",
-                      dashed: true,
+                      dashArray: "2 3",
                     },
                   ]}
                 />

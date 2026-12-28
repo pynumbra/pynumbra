@@ -9,6 +9,7 @@ export interface DialogProps {
   title: string;
   description?: string;
   children: ReactNode;
+  footer?: ReactNode;
   className?: string;
   variant?: "modal" | "drawer";
 }
@@ -56,6 +57,7 @@ export function Dialog({
   title,
   description,
   children,
+  footer,
   className,
   variant = "modal",
 }: DialogProps) {
@@ -191,6 +193,11 @@ export function Dialog({
           </Button>
         </div>
         <div className="flex-1 overflow-y-auto p-4">{children}</div>
+        {footer ? (
+          <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2.5">
+            {footer}
+          </div>
+        ) : null}
       </div>
     </div>
   );

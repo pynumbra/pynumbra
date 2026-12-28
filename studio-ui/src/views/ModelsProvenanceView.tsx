@@ -1,0 +1,788 @@
+import { ChevronDown, ChevronRight, Download, HardDrive, Loader2, Play, Save } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
+import {
+  compareModels,
+  evaluateCohort,
+  exportSlicer,
+  fetchComparison,
+  loadSessionDir,
+  runModelOnCase,
+  saveSessionDir,
+} from "@/lib/api";
+import { formatCount, formatDecimal } from "@/lib/format";
+import type {
+  AvailableModel,
+  ComparisonPayload,
+  EvaluateCohortResponse,
+  OverviewPayload,
+  WorkspaceStatusPayload,
+} from "@/lib/types";
+import { FindingsBannerList } from "@/components/FindingsBannerList";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Select } from "@/components/ui/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+
+export interface ModelsProvenanceViewProps {
+  overview: OverviewPayload;
+  status: WorkspaceStatusPayload | null;
+  manifests: Array<Record<string, unknown>>;
+  hasImaging: boolean;
+  onWorkspaceUpdated: () => Promise<void>;
+}
+
+function pluralizeItems(n: number): string {
+  return `${formatCount(n)} ${n === 1 ? "item" : "items"}`;
+}
+
+export function ModelsProvenanceView({
+  overview,
+  status,
+  manifests,
+  hasImaging,
+  onWorkspaceUpdated,
+}: ModelsProvenanceViewProps) {
+  const models: AvailableModel[] = status?.available_models ?? [];
+  const cases = overview.cases;
+
+  const [modelA, setModelA] = useState<string>(models[0]?.key ?? "");
+  const [modelB, setModelB] = useState<string>(models[1]?.key ?? models[0]?.key ?? "");
+  const [compCaseId, setCompCaseId] = useState<string>(cases[0]?.case_id ?? "");
+  const [comparison, setComparison] = useState<ComparisonPayload | null>(null);
+  const [compBusy, setCompBusy] = useState(false);
+  const [compError, setCompError] = useState<string | null>(null);
+
+  const [switchBusyKey, setSwitchBusyKey] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+
+  const [evalThreshold, setEvalThreshold] = useState("0.5");
+  const [evalBusy, setEvalBusy] = useState(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
+  const [evalResult, setEvalResult] = useState<EvaluateCohortResponse | null>(null);
+
+  const [expandedManifests, setExpandedManifests] = useState<Record<number, boolean>>({});
+  const [showAllRawJson, setShowAllRawJson] = useState(false);
+
+  const [sessionPath, setSessionPath] = useState("");
+  const [sessionBusy, setSessionBusy] = useState<"save" | "load" | null>(null);
+  const [sessionMsg, setSessionMsg] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  const [slicerCaseId, setSlicerCaseId] = useState(cases[0]?.case_id ?? "");
+  const [slicerOutDir, setSlicerOutDir] = useState("");
+  const [slicerOverwrite, setSlicerOverwrite] = useState(false);
+  const [slicerBusy, setSlicerBusy] = useState(false);
+  const [slicerMsg, setSlicerMsg] = useState<string | null>(null);
+  const [slicerError, setSlicerError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (models.length > 0 && !models.some((m) => m.key === modelA)) {
+      setModelA(models[0]?.key ?? "");
+    }
+    if (models.length > 1 && !models.some((m) => m.key === modelB)) {
+      setModelB(models[1]?.key ?? "");
+    }
+  }, [models, modelA, modelB]);
+
+  useEffect(() => {
+    if (cases.length > 0 && !cases.some((c) => c.case_id === compCaseId)) {
+      setCompCaseId(cases[0]?.case_id ?? "");
+    }
+    if (cases.length > 0 && !cases.some((c) => c.case_id === slicerCaseId)) {
+      setSlicerCaseId(cases[0]?.case_id ?? "");
+    }
+  }, [cases, compCaseId, slicerCaseId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchComparison()
+      .then((res) => {
+        if (!cancelled && res) setComparison(res);
+      })
+      .catch(() => {
+        // Ignore missing cached comparison
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSetActive = async (key: string) => {
+    setSwitchBusyKey(key);
+    setSwitchError(null);
+    try {
+      await runModelOnCase(key, cases[0]?.case_id);
+      await onWorkspaceUpdated();
+    } catch (err) {
+      setSwitchError(err instanceof Error ? err.message : "Failed to switch active adapter.");
+    } finally {
+      setSwitchBusyKey(null);
+    }
+  };
+
+  const handleCompare = async () => {
+    if (!modelA || !modelB) return;
+    setCompBusy(true);
+    setCompError(null);
+    try {
+      const res = await compareModels(modelA, modelB, compCaseId || undefined);
+      setComparison(res);
+    } catch (err) {
+      setCompError(err instanceof Error ? err.message : "Checkpoint comparison failed.");
+    } finally {
+      setCompBusy(false);
+    }
+  };
+
+  const handleEvaluate = async () => {
+    const thr = Number(evalThreshold);
+    if (!Number.isFinite(thr) || thr < 0 || thr > 1) {
+      setEvalError("Threshold must be a number between 0 and 1.");
+      return;
+    }
+    setEvalBusy(true);
+    setEvalError(null);
+    try {
+      const res = await evaluateCohort({ threshold: thr });
+      setEvalResult(res);
+      await onWorkspaceUpdated();
+    } catch (err) {
+      setEvalError(err instanceof Error ? err.message : "Cohort evaluation failed.");
+    } finally {
+      setEvalBusy(false);
+    }
+  };
+
+  const handleSaveSession = async () => {
+    if (!sessionPath.trim()) {
+      setSessionError("Enter a directory path to save session.json and arrays.");
+      return;
+    }
+    setSessionBusy("save");
+    setSessionError(null);
+    setSessionMsg(null);
+    try {
+      const res = await saveSessionDir(sessionPath.trim());
+      setSessionMsg(`Saved session to ${res.saved_path}.`);
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : "Failed to save session.");
+    } finally {
+      setSessionBusy(null);
+    }
+  };
+
+  const handleLoadSession = async () => {
+    if (!sessionPath.trim()) {
+      setSessionError("Enter a directory path containing session.json.");
+      return;
+    }
+    setSessionBusy("load");
+    setSessionError(null);
+    setSessionMsg(null);
+    try {
+      await loadSessionDir(sessionPath.trim());
+      await onWorkspaceUpdated();
+      setSessionMsg("Loaded session from disk.");
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : "Failed to load session.");
+    } finally {
+      setSessionBusy(null);
+    }
+  };
+
+  const handleExportSlicer = async () => {
+    if (!slicerCaseId || !slicerOutDir.trim()) {
+      setSlicerError("Select a case and enter an output directory.");
+      return;
+    }
+    setSlicerBusy(true);
+    setSlicerError(null);
+    setSlicerMsg(null);
+    try {
+      const res = await exportSlicer({
+        case_id: slicerCaseId,
+        output_dir: slicerOutDir.trim(),
+        overwrite: slicerOverwrite,
+      });
+      setSlicerMsg(
+        `Exported 3D Slicer bundle for ${res.case_id ?? slicerCaseId} (overwrite=${String(slicerOverwrite)}).`,
+      );
+    } catch (err) {
+      setSlicerError(err instanceof Error ? err.message : "3D Slicer export failed.");
+    } finally {
+      setSlicerBusy(false);
+    }
+  };
+
+  const canExportSlicer = status?.can_export_slicer ?? false;
+  const ckaEntries = comparison ? Object.entries(comparison.layer_cka).sort(([a], [b]) => a.localeCompare(b)) : [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+              Models &amp; Provenance
+            </h1>
+            {overview.is_synthetic_demo ? <Badge variant="neutral">SYNTHETIC DEMO</Badge> : null}
+            <Badge variant="neutral" className="tabular-nums">
+              Run manifests: {pluralizeItems(manifests.length)}
+            </Badge>
+            <Badge variant="neutral" className="tabular-nums">
+              Case manifests: {pluralizeItems(overview.n_case_manifests)}
+            </Badge>
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Registered adapters, live checkpoint comparison (prediction diff &amp; debiased linear
+            CKA), cohort evaluation, deterministic RunManifest provenance, and session persistence.
+          </p>
+        </div>
+      </div>
+
+      {/* Registered Adapters */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Registered Model Adapters</CardTitle>
+          <Badge variant="neutral" className="tabular-nums">
+            {pluralizeItems(models.length)}
+          </Badge>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {switchError ? (
+            <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+              {switchError}
+            </p>
+          ) : null}
+          {models.length === 0 ? (
+            <p className="text-xs text-[var(--text-secondary)]">
+              No model adapters registered in this workspace.
+            </p>
+          ) : (
+            <Table aria-label="Registered model adapters">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Adapter Key</TableHead>
+                  <TableHead>Framework</TableHead>
+                  <TableHead>Status &amp; Provenance</TableHead>
+                  <TableHead>Capabilities</TableHead>
+                  <TableHead>Checkpoint SHA-256</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {models.map((m) => {
+                  const isActive = status?.active_model_key === m.key;
+                  const compat = m.compatible_with_session !== false;
+                  return (
+                    <TableRow key={m.key}>
+                      <TableCell className="font-mono text-[11px] font-medium">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{m.key}</span>
+                          {isActive ? <Badge variant="pass">Active</Badge> : null}
+                          {!compat ? <Badge variant="warning">Incompatible</Badge> : null}
+                        </div>
+                      </TableCell>
+                      <TableCell className="font-mono text-[11px]">{m.framework}</TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          <Badge variant={m.is_demo_adapter ? "warning" : "neutral"}>
+                            {m.is_demo_adapter ? "Demo Adapter" : "External"}
+                          </Badge>
+                          <Badge variant="neutral" className="font-mono">
+                            {m.weights_status}
+                          </Badge>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {m.capabilities.map((cap) => (
+                            <Badge key={cap} variant="neutral" className="font-mono">
+                              {cap}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell
+                        className="font-mono text-[10px] text-[var(--text-muted)]"
+                        title={m.checkpoint_sha256 ?? "Not recorded"}
+                      >
+                        {m.checkpoint_sha256 ? `${m.checkpoint_sha256.slice(0, 12)}…` : "—"}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          size="sm"
+                          variant={isActive ? "ghost" : "secondary"}
+                          disabled={isActive || !hasImaging || switchBusyKey !== null}
+                          onClick={() => void handleSetActive(m.key)}
+                        >
+                          {switchBusyKey === m.key ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : null}
+                          {isActive ? "Active" : "Set Active"}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Checkpoint Comparison & Live Evaluation */}
+      <div className="grid gap-4 xl:grid-cols-3">
+        <Card className="xl:col-span-2">
+          <CardHeader>
+            <CardTitle>Checkpoint-vs-Checkpoint Comparison</CardTitle>
+            <Badge variant="neutral">Prediction diff &amp; debiased linear CKA</Badge>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Model A</span>
+                <Select
+                  aria-label="Compare model A"
+                  value={modelA}
+                  onChange={(e) => setModelA(e.target.value)}
+                  className="w-48"
+                  disabled={models.length === 0}
+                >
+                  {models.map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.key}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Model B</span>
+                <Select
+                  aria-label="Compare model B"
+                  value={modelB}
+                  onChange={(e) => setModelB(e.target.value)}
+                  className="w-48"
+                  disabled={models.length === 0}
+                >
+                  {models.map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.key}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Case</span>
+                <Select
+                  aria-label="Comparison case"
+                  value={compCaseId}
+                  onChange={(e) => setCompCaseId(e.target.value)}
+                  className="w-36"
+                  disabled={!hasImaging}
+                >
+                  {cases.length === 0 ? <option value="">(None)</option> : null}
+                  {cases.map((c) => (
+                    <option key={c.case_id} value={c.case_id}>
+                      {c.case_id}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={compBusy || !hasImaging || !modelA || !modelB}
+                onClick={() => void handleCompare()}
+                data-testid="btn-compare-models"
+              >
+                {compBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                Compare Checkpoints
+              </Button>
+            </div>
+
+            {compError ? (
+              <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+                {compError}
+              </p>
+            ) : null}
+
+            {!comparison ? (
+              <p className="text-xs text-[var(--text-secondary)]">
+                {hasImaging
+                  ? "Select two compatible adapters and click Compare Checkpoints to compute prediction overlap and per-layer CKA."
+                  : "Checkpoint comparison requires spatial imaging volumes."}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 text-[11px] tabular-nums">
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Pred Dice</p>
+                    <p className="font-mono font-semibold">{formatDecimal(comparison.prediction_dice, 4)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Max |Δ Pred|</p>
+                    <p className="font-mono font-semibold">{formatDecimal(comparison.prediction_max_abs_diff, 5)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Mean |Δ Pred|</p>
+                    <p className="font-mono font-semibold">{formatDecimal(comparison.prediction_mean_abs_diff, 5)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Target Δ</p>
+                    <p className="font-mono font-semibold">{formatDecimal(comparison.target_delta, 5)}</p>
+                  </div>
+                </div>
+
+                {ckaEntries.length > 0 ? (
+                  <div className="space-y-2">
+                    <h4 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Per-Layer Debiased Linear CKA ({comparison.model_a_name} vs {comparison.model_b_name})
+                    </h4>
+                    <div className="space-y-1.5">
+                      {ckaEntries.map(([layer, val]) => {
+                        const pct = Math.max(0, Math.min(100, (Number.isFinite(val) ? val : 0) * 100));
+                        return (
+                          <div key={layer} className="flex items-center gap-3 text-[11px] tabular-nums">
+                            <span className="w-36 truncate font-mono text-[var(--text-secondary)]">
+                              {layer}
+                            </span>
+                            <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
+                              <div
+                                className="h-full rounded-full"
+                                style={{ width: `${pct}%`, backgroundColor: "var(--chart-1)" }}
+                              />
+                            </div>
+                            <span className="w-16 text-right font-mono text-[var(--text-primary)]">
+                              {formatDecimal(val, 4)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {comparison.findings.length > 0 ? (
+                  <FindingsBannerList findings={comparison.findings} compact />
+                ) : null}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Live Cohort Evaluation */}
+        <Card>
+          <CardHeader>
+            <CardTitle>Live Cohort Evaluation</CardTitle>
+            <Badge variant="neutral">{hasImaging ? "Ready" : "No imaging"}</Badge>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              Runs the active adapter across all imaging cases and appends a deterministic{" "}
+              <code>RunManifest</code> recording <code>evaluation_scope</code> and SHA-256 digests.
+            </p>
+            <div className="flex items-end gap-2">
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Threshold</span>
+                <Input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={evalThreshold}
+                  onChange={(e) => setEvalThreshold(e.target.value)}
+                  disabled={!hasImaging}
+                  className="h-8 w-24 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <Button
+                size="sm"
+                variant="default"
+                disabled={evalBusy || !hasImaging || status?.active_model_compatible === false}
+                onClick={() => void handleEvaluate()}
+                data-testid="btn-models-evaluate"
+              >
+                {evalBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                Evaluate Cohort
+              </Button>
+            </div>
+            {evalError ? (
+              <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+                {evalError}
+              </p>
+            ) : null}
+            {evalResult ? (
+              <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5 text-[11px] tabular-nums">
+                <div className="flex items-center gap-2">
+                  <Badge variant="neutral" className="font-mono">
+                    scope: {evalResult.evaluation_scope}
+                  </Badge>
+                </div>
+                <p className="text-[var(--text-secondary)]">
+                  Full: {formatCount(evalResult.n_evaluated_full)} · Cropped:{" "}
+                  {formatCount(evalResult.n_evaluated_cropped)} · Missing ref:{" "}
+                  {formatCount(evalResult.n_missing_reference)}
+                </p>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Deterministic RunManifests Table */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <CardTitle>Run Manifests</CardTitle>
+            <Badge variant="neutral" className="tabular-nums">
+              {pluralizeItems(manifests.length)}
+            </Badge>
+          </div>
+          {manifests.length > 0 ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setShowAllRawJson((v) => !v)}
+            >
+              {showAllRawJson ? "Hide Raw JSON" : "Toggle Raw JSON"}
+            </Button>
+          ) : null}
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {manifests.length === 0 ? (
+            <p className="text-xs text-[var(--text-secondary)]">
+              No RunManifest records emitted in this session yet.
+            </p>
+          ) : (
+            <Table aria-label="Run manifests" stickyHeader maxHeight="320px">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Run ID</TableHead>
+                  <TableHead>Workflow</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Cache Key</TableHead>
+                  <TableHead>Model / Scope</TableHead>
+                  <TableHead className="text-right">Findings</TableHead>
+                  <TableHead className="text-right">JSON</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {manifests.map((mf, idx) => {
+                  const runId = String(mf.run_id ?? `run_${idx}`);
+                  const workflow = String(mf.workflow ?? "—");
+                  const mfStatus = String(mf.status ?? "—");
+                  const cacheKey = typeof mf.cache_key === "string" ? mf.cache_key : null;
+                  const modelObj = (mf.model ?? null) as Record<string, unknown> | null;
+                  const modelName = typeof modelObj?.name === "string" ? modelObj.name : "—";
+                  const outputsObj = (mf.outputs ?? null) as Record<string, unknown> | null;
+                  const scope =
+                    typeof outputsObj?.evaluation_scope === "string"
+                      ? outputsObj.evaluation_scope
+                      : null;
+                  const mfFindings = Array.isArray(mf.findings) ? mf.findings : [];
+                  const isOpen = Boolean(expandedManifests[idx]);
+                  return (
+                    <Fragment key={`${runId}-${idx}`}>
+                      <TableRow>
+                        <TableCell className="font-mono text-[11px] font-medium">{runId}</TableCell>
+                        <TableCell className="font-mono text-[11px]">{workflow}</TableCell>
+                        <TableCell>
+                          <Badge variant={mfStatus === "completed" ? "pass" : "neutral"}>
+                            {mfStatus}
+                          </Badge>
+                        </TableCell>
+                        <TableCell
+                          className="font-mono text-[10px] text-[var(--text-muted)]"
+                          title={cacheKey ?? undefined}
+                        >
+                          {cacheKey ? `${cacheKey.slice(0, 12)}…` : "—"}
+                        </TableCell>
+                        <TableCell className="font-mono text-[11px]">
+                          {modelName}
+                          {scope ? (
+                            <Badge variant="neutral" className="ml-1.5 font-mono">
+                              {scope}
+                            </Badge>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatCount(mfFindings.length)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setExpandedManifests((prev) => ({ ...prev, [idx]: !isOpen }))
+                            }
+                          >
+                            {isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                            {isOpen ? "Hide" : "JSON"}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                      {isOpen ? (
+                        <TableRow>
+                          <TableCell colSpan={7}>
+                            <pre className="max-h-72 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                              {JSON.stringify(mf, null, 2)}
+                            </pre>
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+          {showAllRawJson && manifests.length > 0 ? (
+            <pre className="max-h-96 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]">
+              {JSON.stringify(manifests, null, 2)}
+            </pre>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {/* Session Save/Load & 3D Slicer Export */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <div className="flex items-center gap-2">
+              <HardDrive className="h-4 w-4 text-[var(--text-muted)]" />
+              <CardTitle>Session Persistence (Local Disk)</CardTitle>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+              <Input
+                aria-label="Session directory path"
+                value={sessionPath}
+                onChange={(e) => setSessionPath(e.target.value)}
+                placeholder="/path/to/studio_session"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={sessionBusy !== null}
+                onClick={() => void handleSaveSession()}
+              >
+                {sessionBusy === "save" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                Save
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                disabled={sessionBusy !== null}
+                onClick={() => void handleLoadSession()}
+              >
+                {sessionBusy === "load" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                Load
+              </Button>
+            </div>
+            {sessionError ? (
+              <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+                {sessionError}
+              </p>
+            ) : null}
+            {sessionMsg ? (
+              <p role="status" className="text-xs text-[var(--sem-pass-text)]">
+                {sessionMsg}
+              </p>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>3D Slicer Bundle Export</CardTitle>
+            <Badge variant={canExportSlicer && hasImaging ? "neutral" : "warning"}>
+              {canExportSlicer && hasImaging ? "Available" : "Unavailable"}
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {!canExportSlicer || !hasImaging ? (
+              <p className="text-xs text-[var(--text-secondary)]">
+                {!hasImaging
+                  ? "No imaging volumes in active session to export."
+                  : "3D Slicer export is disabled in this server instance (requires pynumbra studio with [nifti])."}
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+                  <Select
+                    aria-label="Slicer export case"
+                    value={slicerCaseId}
+                    onChange={(e) => setSlicerCaseId(e.target.value)}
+                    className="w-36 shrink-0"
+                  >
+                    {cases.map((c) => (
+                      <option key={c.case_id} value={c.case_id}>
+                        {c.case_id}
+                      </option>
+                    ))}
+                  </Select>
+                  <Input
+                    aria-label="Slicer export directory"
+                    value={slicerOutDir}
+                    onChange={(e) => setSlicerOutDir(e.target.value)}
+                    placeholder="/path/to/slicer_bundle"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={slicerBusy}
+                    onClick={() => void handleExportSlicer()}
+                    data-testid="btn-models-export-slicer"
+                  >
+                    {slicerBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    Export
+                  </Button>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={slicerOverwrite}
+                    onChange={(e) => setSlicerOverwrite(e.target.checked)}
+                  />
+                  <span>Overwrite existing files (default: false)</span>
+                </label>
+                {slicerError ? (
+                  <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+                    {slicerError}
+                  </p>
+                ) : null}
+                {slicerMsg ? (
+                  <p role="status" className="text-xs text-[var(--sem-pass-text)]">
+                    {slicerMsg}
+                  </p>
+                ) : null}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

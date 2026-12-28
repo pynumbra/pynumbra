@@ -115,6 +115,33 @@ ws.register_adapter("my_segnet_v1", adapter, set_active=True)
 serve_studio(ws, open_browser=True)
 ```
 
+### Tabular / Non-PyTorch Adapters & Synthetic Multi-Site CSV Recipe
+
+For tabular or multi-omic cohorts, Studio evaluates precomputed `score_col` predictions directly; fit and run non-PyTorch models (such as `ScikitLearnModelAdapter` with `pynumbra[sklearn]`) in Python against a `FeatureTable` and export predictions to CSV:
+
+```python
+from pynumbra.models.contracts import ModelTask
+from pynumbra.models.sklearn import ScikitLearnModelAdapter
+
+sk_adapter = ScikitLearnModelAdapter(
+    fitted_estimator,
+    name="my_tabular_clf",
+    task=ModelTask.CLASSIFICATION,
+    feature_names=("age_years", "tumor_volume_cc"),
+)
+# preds = sk_adapter.predict(feature_table)  # -> write probabilities into CSV score_col
+```
+
+To try Track A cohort integrity auditing and Track B multi-site survival / LSO recalibration on a deterministic synthetic CSV (no PHI):
+
+```sh
+uv run python examples/generate_multisite_cohort_csv.py --out /tmp/multisite_cohort.csv
+uv run pynumbra studio --cohort-csv /tmp/multisite_cohort.csv \
+  --patient-col patient_id --site-col site --subgroup-col stage \
+  --time-col os_months --event-col os_event --label-col label \
+  --score-col score --time-unit months --survival-horizon 24
+```
+
 ### Python API Example
 
 ```python

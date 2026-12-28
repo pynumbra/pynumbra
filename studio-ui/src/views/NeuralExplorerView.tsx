@@ -1,0 +1,1084 @@
+import { AlertTriangle, ChevronDown, ChevronRight, Cpu, Layers, Loader2, Play } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ablateChannels,
+  fetchExplorerLayer,
+  fetchExplorerOverview,
+  multimodalProbe,
+  occludeRegion,
+  runModelOnCase,
+} from "@/lib/api";
+import { formatDecimal, formatPercent, formatShape } from "@/lib/format";
+import { renderScalarMapToCanvas, type ColormapName } from "@/lib/mprCanvas";
+import type {
+  AvailableModel,
+  ExecutedGraphPayload,
+  ExplorerAblationPayload,
+  ExplorerLayerMapsPayload,
+  ExplorerMultimodalProbePayload,
+  ExplorerOcclusionPayload,
+  ExplorerOverviewPayload,
+  OverviewPayload,
+  WorkspaceStatusPayload,
+} from "@/lib/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Select } from "@/components/ui/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+
+export interface NeuralExplorerViewProps {
+  overview: OverviewPayload;
+  status: WorkspaceStatusPayload | null;
+  hasImaging: boolean;
+  onOpenLoadData: () => void;
+  onWorkspaceUpdated?: () => Promise<void>;
+}
+
+function ScalarCanvas({
+  grid,
+  label,
+  vmin,
+  vmax,
+  colormap = "viridis",
+  className = "",
+}: {
+  grid: number[][];
+  label: string;
+  vmin: number;
+  vmax: number;
+  colormap?: ColormapName;
+  className?: string;
+}) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    if (ref.current && grid.length > 0) {
+      renderScalarMapToCanvas(ref.current, grid, { vmin, vmax, colormap });
+    }
+  }, [grid, vmin, vmax, colormap]);
+
+  return (
+    <div className={`space-y-1 ${className}`}>
+      <canvas
+        ref={ref}
+        aria-label={label}
+        className="block h-28 w-full rounded border border-[var(--border-subtle)] bg-black object-contain"
+        style={{ imageRendering: "pixelated" }}
+      />
+      <p className="truncate text-center text-[10px] text-[var(--text-muted)]">{label}</p>
+    </div>
+  );
+}
+
+function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
+  const [showMermaid, setShowMermaid] = useState(false);
+  const nodes = graph.nodes;
+  const nodeW = 148;
+  const nodeH = 54;
+  const gap = 28;
+  const totalW = Math.max(420, nodes.length * (nodeW + gap) + 40);
+  const svgH = 104;
+  const reusedSet = useMemo(() => new Set(graph.reused_modules), [graph.reused_modules]);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant="neutral" className="font-mono">
+          {graph.trace_method}
+        </Badge>
+        <Badge variant={graph.fx_traceable ? "pass" : "warning"}>
+          {graph.fx_traceable ? "torch.fx traceable" : "Dynamic control flow (hook trace)"}
+        </Badge>
+        {graph.reused_modules.length > 0 ? (
+          <Badge variant="neutral" className="font-mono">
+            Reused: {graph.reused_modules.join(", ")}
+          </Badge>
+        ) : null}
+        {graph.unexecuted_modules.length > 0 ? (
+          <Badge variant="warning" className="font-mono">
+            Unexecuted: {graph.unexecuted_modules.join(", ")}
+          </Badge>
+        ) : null}
+        {graph.mermaid ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setShowMermaid((v) => !v)}
+            className="ml-auto"
+          >
+            {showMermaid ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Mermaid
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-3">
+        <svg
+          width={totalW}
+          height={svgH}
+          viewBox={`0 0 ${totalW} ${svgH}`}
+          role="img"
+          aria-label={`Executed computation graph for ${graph.model_name}`}
+        >
+          <defs>
+            <marker
+              id="graph-arrow"
+              markerWidth="8"
+              markerHeight="8"
+              refX="6"
+              refY="3"
+              orient="auto"
+            >
+              <path d="M0,0 L0,6 L6,3 z" fill="var(--chart-axis)" />
+            </marker>
+          </defs>
+          {nodes.map((node, idx) => {
+            const x = 16 + idx * (nodeW + gap);
+            const y = 24;
+            const isReused = reusedSet.has(node.module_name);
+            const outShape = node.output_shapes[0] ? formatShape(node.output_shapes[0]) : "—";
+            return (
+              <g key={node.node_id}>
+                {idx > 0 ? (
+                  <line
+                    x1={x - gap + 2}
+                    y1={y + nodeH / 2}
+                    x2={x - 4}
+                    y2={y + nodeH / 2}
+                    stroke="var(--chart-axis)"
+                    strokeWidth="1.5"
+                    markerEnd="url(#graph-arrow)"
+                  />
+                ) : null}
+                <rect
+                  x={x}
+                  y={y}
+                  width={nodeW}
+                  height={nodeH}
+                  rx="6"
+                  fill="var(--bg-elevated)"
+                  stroke={isReused ? "var(--chart-2)" : "var(--border-strong)"}
+                  strokeWidth={isReused ? "2" : "1"}
+                />
+                <text
+                  x={x + 8}
+                  y={y + 18}
+                  fontSize="10.5"
+                  fontWeight="600"
+                  fill="var(--text-primary)"
+                  className="font-mono"
+                >
+                  #{node.execution_order} {node.module_name}
+                </text>
+                <text
+                  x={x + 8}
+                  y={y + 33}
+                  fontSize="10"
+                  fill="var(--text-secondary)"
+                >
+                  {node.module_type}
+                  {isReused ? ` (call ${node.call_index})` : ""}
+                </text>
+                <text
+                  x={x + 8}
+                  y={y + 46}
+                  fontSize="10"
+                  fill="var(--text-muted)"
+                  className="font-mono"
+                >
+                  {outShape}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {showMermaid && graph.mermaid ? (
+        <pre className="max-h-56 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-[11px] text-[var(--text-secondary)]">
+          {graph.mermaid}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
+function sliceRange(grid: number[][] | null | undefined, symmetric = false): [number, number] {
+  if (!grid || grid.length === 0) return [0, 1];
+  let lo = Number.POSITIVE_INFINITY;
+  let hi = Number.NEGATIVE_INFINITY;
+  for (const row of grid) {
+    for (const v of row) {
+      if (!Number.isFinite(v)) continue;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
+  if (symmetric) {
+    const abs = Math.max(Math.abs(lo), Math.abs(hi), 1e-6);
+    return [-abs, abs];
+  }
+  if (lo === hi) return [lo - 0.5, hi + 0.5];
+  return [lo, hi];
+}
+
+export function NeuralExplorerView({
+  overview,
+  status,
+  hasImaging,
+  onOpenLoadData,
+  onWorkspaceUpdated,
+}: NeuralExplorerViewProps) {
+  const cases = overview.cases;
+  const models: AvailableModel[] = status?.available_models ?? [];
+
+  const [selectedCaseId, setSelectedCaseId] = useState<string>(cases[0]?.case_id ?? "");
+  const [selectedModelKey, setSelectedModelKey] = useState<string>(
+    status?.active_model_key ?? models[0]?.key ?? "",
+  );
+  const [explorer, setExplorer] = useState<ExplorerOverviewPayload | null>(null);
+  const [explorerError, setExplorerError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  // Layer feature maps
+  const [selectedLayer, setSelectedLayer] = useState<string>("");
+  const [sliceIndex, setSliceIndex] = useState<number>(0);
+  const [layerMaps, setLayerMaps] = useState<ExplorerLayerMapsPayload | null>(null);
+  const [layerError, setLayerError] = useState<string | null>(null);
+  const [layerBusy, setLayerBusy] = useState(false);
+
+  // Channel ablation
+  const [ablateChannel, setAblateChannel] = useState<number>(0);
+  const [ablateMode, setAblateMode] = useState<"zero" | "mean">("zero");
+  const [ablateResult, setAblateResult] = useState<ExplorerAblationPayload | null>(null);
+  const [ablateError, setAblateError] = useState<string | null>(null);
+  const [ablateBusy, setAblateBusy] = useState(false);
+
+  // Spherical occlusion
+  const [occS, setOccS] = useState<number>(0);
+  const [occR, setOccR] = useState<number>(16);
+  const [occC, setOccC] = useState<number>(16);
+  const [occRadius, setOccRadius] = useState<number>(3);
+  const [occFill, setOccFill] = useState<number>(-1000);
+  const [occResult, setOccResult] = useState<ExplorerOcclusionPayload | null>(null);
+  const [occError, setOccError] = useState<string | null>(null);
+  const [occBusy, setOccBusy] = useState(false);
+
+  // Multimodal branch gating
+  const [branchStates, setBranchStates] = useState<Record<string, boolean>>({});
+  const [mmResult, setMmResult] = useState<ExplorerMultimodalProbePayload | null>(null);
+  const [mmError, setMmError] = useState<string | null>(null);
+  const [mmBusy, setMmBusy] = useState(false);
+
+  useEffect(() => {
+    if (cases.length > 0 && !cases.some((c) => c.case_id === selectedCaseId)) {
+      setSelectedCaseId(cases[0]?.case_id ?? "");
+    }
+  }, [cases, selectedCaseId]);
+
+  useEffect(() => {
+    if (status?.active_model_key && !selectedModelKey) {
+      setSelectedModelKey(status.active_model_key);
+    }
+  }, [status?.active_model_key, selectedModelKey]);
+
+  const applyExplorerPayload = (payload: ExplorerOverviewPayload) => {
+    setExplorer(payload);
+    setSelectedModelKey(payload.model_key);
+    setSliceIndex(payload.slice_index);
+    const firstLayer = payload.layers[0]?.layer_name ?? "";
+    setSelectedLayer((prev) =>
+      payload.layers.some((l) => l.layer_name === prev) ? prev : firstLayer,
+    );
+    const cs = payload.crop_shape;
+    setOccS(payload.slice_index);
+    setOccR(Math.floor((cs[1] ?? 1) / 2));
+    setOccC(Math.floor((cs[2] ?? 1) / 2));
+    if (payload.active_branches) {
+      setBranchStates({ ...payload.active_branches });
+    } else {
+      setBranchStates({});
+    }
+    setLayerMaps(null);
+    setAblateResult(null);
+    setOccResult(null);
+    setMmResult(null);
+    setLayerError(null);
+    setAblateError(null);
+    setOccError(null);
+    setMmError(null);
+  };
+
+  useEffect(() => {
+    if (!hasImaging || !selectedCaseId) return;
+    let cancelled = false;
+    setLoading(true);
+    setExplorerError(null);
+    fetchExplorerOverview(selectedCaseId)
+      .then((res) => {
+        if (cancelled) return;
+        applyExplorerPayload(res);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setExplorer(null);
+        setExplorerError(err instanceof Error ? err.message : "Failed to load Neural Explorer.");
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasImaging, selectedCaseId]);
+
+  const handleSwitchModel = async (modelKey: string) => {
+    if (!selectedCaseId || !modelKey) return;
+    setLoading(true);
+    setExplorerError(null);
+    try {
+      const res = await runModelOnCase(modelKey, selectedCaseId);
+      applyExplorerPayload(res);
+      if (onWorkspaceUpdated) {
+        await onWorkspaceUpdated();
+      }
+    } catch (err) {
+      setExplorerError(err instanceof Error ? err.message : "Failed to switch active model.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLoadLayer = async () => {
+    if (!selectedCaseId || !selectedLayer) return;
+    setLayerBusy(true);
+    setLayerError(null);
+    try {
+      const res = await fetchExplorerLayer(selectedCaseId, selectedLayer, sliceIndex);
+      setLayerMaps(res);
+      setAblateChannel(0);
+    } catch (err) {
+      setLayerError(err instanceof Error ? err.message : "Failed to inspect layer feature maps.");
+    } finally {
+      setLayerBusy(false);
+    }
+  };
+
+  const handleAblate = async (chIdx?: number) => {
+    const targetCh = chIdx ?? ablateChannel;
+    if (!selectedCaseId || !selectedLayer) return;
+    setAblateBusy(true);
+    setAblateError(null);
+    try {
+      const res = await ablateChannels({
+        case_id: selectedCaseId,
+        layer_name: selectedLayer,
+        channels: [targetCh],
+        mode: ablateMode,
+        slice: sliceIndex,
+      });
+      setAblateChannel(targetCh);
+      setAblateResult(res);
+    } catch (err) {
+      setAblateError(err instanceof Error ? err.message : "Channel ablation failed.");
+    } finally {
+      setAblateBusy(false);
+    }
+  };
+
+  const handleOcclude = async () => {
+    if (!selectedCaseId) return;
+    setOccBusy(true);
+    setOccError(null);
+    try {
+      const res = await occludeRegion({
+        case_id: selectedCaseId,
+        s: occS,
+        r: occR,
+        c: occC,
+        radius: occRadius,
+        fill_value: occFill,
+      });
+      setOccResult(res);
+    } catch (err) {
+      setOccError(err instanceof Error ? err.message : "Occlusion intervention failed.");
+    } finally {
+      setOccBusy(false);
+    }
+  };
+
+  const handleProbeMultimodal = async (nextBranches?: Record<string, boolean>) => {
+    if (!selectedCaseId) return;
+    const payloadBranches = nextBranches ?? branchStates;
+    setMmBusy(true);
+    setMmError(null);
+    try {
+      const res = await multimodalProbe({
+        case_id: selectedCaseId,
+        active_modalities: payloadBranches,
+      });
+      setMmResult(res);
+      setBranchStates({ ...res.active_branches });
+    } catch (err) {
+      setMmError(err instanceof Error ? err.message : "Multimodal branch probe failed.");
+    } finally {
+      setMmBusy(false);
+    }
+  };
+
+  const activeModelMeta = models.find((m) => m.key === (explorer?.model_key ?? selectedModelKey));
+  const compatibleModels = models.filter(
+    (m) => m.compatible_with_session !== false && !m.is_multimodal,
+  );
+  const canInspectActivations =
+    activeModelMeta?.capabilities.includes("activations") ?? false;
+  const isCompatible = explorer?.compatible_with_case ?? true;
+  const controlsEnabled = Boolean(explorer && isCompatible && canInspectActivations);
+
+  if (!hasImaging || cases.length === 0) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center gap-2">
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            Neural Explorer
+          </h1>
+          <Badge variant="neutral">Imaging unavailable</Badge>
+        </div>
+        <Card>
+          <CardContent className="flex flex-col items-start gap-3 p-6">
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <Cpu className="h-4 w-4 text-[var(--text-muted)]" />
+              <span>No spatial imaging volumes in active session</span>
+            </div>
+            <p className="max-w-xl text-xs text-[var(--text-secondary)]">
+              Neural Explorer requires spatial imaging cases. Load a DICOM study or switch to a
+              synthetic imaging preset to inspect executed graphs, feature maps, and interventions.
+            </p>
+            <Button variant="default" size="sm" onClick={onOpenLoadData}>
+              Load Imaging Data
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+              Neural Explorer
+            </h1>
+            {overview.is_synthetic_demo ? <Badge variant="neutral">SYNTHETIC DEMO</Badge> : null}
+            {activeModelMeta?.is_demo_adapter ? (
+              <Badge variant="warning">Demo Adapter · {activeModelMeta.weights_status}</Badge>
+            ) : activeModelMeta ? (
+              <Badge variant="neutral">{activeModelMeta.weights_status}</Badge>
+            ) : null}
+            {explorer?.was_cropped ? (
+              <Badge variant="warning" className="font-mono">
+                Cropped: {formatShape(explorer.crop_shape)}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Live Python-executed graph tracing, layer feature maps, channel ablation, spherical
+            occlusion, and multimodal branch gating.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            aria-label="Select imaging case"
+            value={selectedCaseId}
+            onChange={(e) => setSelectedCaseId(e.target.value)}
+            className="w-40"
+          >
+            {cases.map((c) => (
+              <option key={c.case_id} value={c.case_id}>
+                {c.case_id}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="Select active model adapter"
+            value={selectedModelKey}
+            onChange={(e) => void handleSwitchModel(e.target.value)}
+            className="w-56"
+            data-testid="neural-model-select"
+          >
+            {models.map((m) => (
+              <option key={m.key} value={m.key}>
+                {m.key} ({m.framework})
+              </option>
+            ))}
+          </Select>
+        </div>
+      </div>
+
+      {/* Capability & demo warning banners */}
+      {activeModelMeta ? (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="neural-capabilities">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mr-1">
+            Capabilities:
+          </span>
+          {activeModelMeta.capabilities.map((cap) => (
+            <Badge key={cap} variant="neutral" className="font-mono">
+              {cap}
+            </Badge>
+          ))}
+          {activeModelMeta.checkpoint_sha256 ? (
+            <Badge variant="neutral" className="font-mono">
+              sha256: {activeModelMeta.checkpoint_sha256.slice(0, 12)}…
+            </Badge>
+          ) : null}
+        </div>
+      ) : null}
+
+      {activeModelMeta?.is_demo_adapter && !overview.is_synthetic_demo ? (
+        <div
+          role="note"
+          className="flex items-start gap-2 rounded-md border border-[var(--sem-warning-border)] bg-[var(--sem-warning-bg)] px-3 py-2 text-xs text-[var(--sem-warning-text)]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Active adapter <code>{activeModelMeta.key}</code> uses built-in demo weights (
+            <code>{activeModelMeta.weights_status}</code>) on a non-synthetic study. Outputs are
+            for software exploration only, not validated clinical predictions.
+          </span>
+        </div>
+      ) : null}
+
+      {explorerError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] px-3 py-2 text-xs text-[var(--sem-error-text)]"
+        >
+          {explorerError}
+        </div>
+      ) : null}
+
+      {explorer && !isCompatible ? (
+        <div
+          role="alert"
+          className="space-y-2 rounded-md border border-[var(--sem-warning-border)] bg-[var(--sem-warning-bg)] px-3.5 py-3 text-xs text-[var(--sem-warning-text)]"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Incompatible multimodal adapter for this case (zero compatible branches present).</span>
+          </div>
+          <p>
+            Layer inspection, channel ablation, occlusion, and joint diagnosis outputs are disabled
+            so missing modalities are never fabricated. Switch to a single-modality adapter:
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {compatibleModels.map((m) => (
+              <Button
+                key={m.key}
+                size="sm"
+                variant="secondary"
+                onClick={() => void handleSwitchModel(m.key)}
+              >
+                Switch to {m.key}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {explorer && isCompatible && !canInspectActivations ? (
+        <div
+          role="note"
+          className="rounded-md border border-[var(--sem-info-border)] bg-[var(--sem-info-bg)] px-3 py-2 text-xs text-[var(--sem-info-text)]"
+        >
+          Prediction-only adapter (<code>{explorer.model_key}</code>) lacks{" "}
+          <code>activations</code> capability — executed graph tracing, feature maps, and channel
+          ablation are honestly disabled (<code>CapabilityError</code>).
+        </div>
+      ) : null}
+
+      {loading && !explorer ? (
+        <Card>
+          <CardContent className="flex items-center gap-2 p-6 text-xs text-[var(--text-secondary)]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>Tracing model graph on {selectedCaseId}…</span>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Executed Graph */}
+      {explorer?.executed_graph ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Executed Computation Graph</CardTitle>
+            <Badge variant="neutral" className="tabular-nums">
+              {explorer.executed_graph.nodes.length} nodes · {explorer.executed_graph.edges.length} edges
+            </Badge>
+          </CardHeader>
+          <CardContent>
+            <ExecutedGraphSvg graph={explorer.executed_graph} />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Multimodal Branch Gating */}
+      {explorer?.is_multimodal && explorer.branch_present ? (
+        <Card data-testid="multimodal-gating-card">
+          <CardHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>Multimodal Branch Gating</CardTitle>
+              <Badge variant="neutral">Live Python probe</Badge>
+            </div>
+            {explorer.cls_probs && explorer.compatible_with_case ? (
+              <Badge variant="neutral" className="font-mono tabular-nums">
+                Joint probs: [{explorer.cls_probs.map((p) => formatDecimal(p, 3)).join(", ")}]
+              </Badge>
+            ) : null}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {Object.keys(explorer.branch_present).map((branch) => {
+                const present = Boolean(explorer.branch_present?.[branch]);
+                const prov = explorer.branch_provenance?.[branch] ?? "unknown";
+                const simulated = Boolean(explorer.branch_simulated?.[branch]);
+                const checked = present ? Boolean(branchStates[branch]) : false;
+                const norm =
+                  mmResult?.branch_norms[branch] ?? explorer.branch_norms?.[branch] ?? null;
+                return (
+                  <div
+                    key={branch}
+                    className={`rounded-md border p-2.5 text-xs ${
+                      present
+                        ? "border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40"
+                        : "border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40"
+                    }`}
+                  >
+                    <label className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono font-medium">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={!present || mmBusy}
+                          onChange={(e) => {
+                            const next = { ...branchStates, [branch]: e.target.checked };
+                            setBranchStates(next);
+                            void handleProbeMultimodal(next);
+                          }}
+                        />
+                        {branch}
+                      </span>
+                      <Badge variant={present ? "neutral" : "warning"}>
+                        {present ? "PRESENT" : "MISSING/UNAVAILABLE"}
+                      </Badge>
+                    </label>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                      <span className="font-mono">
+                        {simulated ? "SYNTHETIC DUMMY BROADCAST TENSOR (demo=0.5)" : prov}
+                      </span>
+                    </div>
+                    {norm != null ? (
+                      <p className="mt-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+                        L2 norm: {formatDecimal(norm, 3)}
+                      </p>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+            {mmError ? (
+              <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+                {mmError}
+              </p>
+            ) : null}
+            {mmResult ? (
+              <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 px-3 py-2 text-[11px] tabular-nums">
+                <span>
+                  Fusion L2 shift:{" "}
+                  <strong className="font-mono">{formatDecimal(mmResult.fusion_l2_shift, 4)}</strong>
+                </span>
+                {mmResult.recurrence_prob_delta != null ? (
+                  <span>
+                    Δ Recurrence prob:{" "}
+                    <strong className="font-mono">
+                      {formatDecimal(mmResult.recurrence_prob_delta, 4)}
+                    </strong>
+                  </span>
+                ) : null}
+                {mmResult.seg_prob_delta != null ? (
+                  <span>
+                    Δ Mean seg prob:{" "}
+                    <strong className="font-mono">
+                      {formatDecimal(mmResult.seg_prob_delta, 4)}
+                    </strong>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Layer Feature Maps & Channel Diagnostics */}
+      <Card>
+        <CardHeader className="flex-wrap">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-[var(--text-muted)]" />
+            <CardTitle>Layer Feature Maps &amp; Channel Diagnostics</CardTitle>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              aria-label="Select model layer"
+              value={selectedLayer}
+              onChange={(e) => setSelectedLayer(e.target.value)}
+              disabled={!controlsEnabled || (explorer?.layers.length ?? 0) === 0}
+              className="w-44"
+            >
+              {(explorer?.layers ?? []).map((l) => (
+                <option key={l.node_id} value={l.layer_name}>
+                  {l.layer_name} ({l.n_channels} ch)
+                </option>
+              ))}
+            </Select>
+            <Input
+              type="number"
+              aria-label="Explorer slice index"
+              min={0}
+              max={explorer?.max_slice_index ?? 0}
+              value={sliceIndex}
+              onChange={(e) => setSliceIndex(Number(e.target.value))}
+              disabled={!controlsEnabled}
+              className="h-8 w-20 font-mono text-xs tabular-nums"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!controlsEnabled || layerBusy || !selectedLayer}
+              onClick={() => void handleLoadLayer()}
+              data-testid="btn-load-layer-maps"
+            >
+              {layerBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              Inspect Layer
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {layerError ? (
+            <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+              {layerError}
+            </p>
+          ) : null}
+          {!layerMaps ? (
+            <p className="text-xs text-[var(--text-secondary)]">
+              Select a layer and click <strong>Inspect Layer</strong> to extract per-channel
+              activation statistics and 2D feature map slices from Python.
+            </p>
+          ) : (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+                {layerMaps.channels.map((ch) => (
+                  <div
+                    key={ch.channel_index}
+                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-2 space-y-1.5"
+                  >
+                    <ScalarCanvas
+                      grid={ch.slice_map}
+                      label={`ch ${ch.channel_index}`}
+                      vmin={layerMaps.global_min}
+                      vmax={layerMaps.global_max}
+                      colormap="viridis"
+                    />
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+                        μ={formatDecimal(ch.mean, 2)} σ={formatDecimal(ch.std, 2)}
+                      </span>
+                      {ch.is_dead ? (
+                        <Badge variant="warning">Dead</Badge>
+                      ) : ch.is_saturated ? (
+                        <Badge variant="warning">Sat</Badge>
+                      ) : null}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="w-full h-6 text-[10px]"
+                      disabled={!controlsEnabled || ablateBusy}
+                      onClick={() => void handleAblate(ch.channel_index)}
+                    >
+                      Ablate ch {ch.channel_index}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+
+              <Table aria-label="Layer channel diagnostics" stickyHeader maxHeight="220px">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Channel</TableHead>
+                    <TableHead className="text-right">Mean</TableHead>
+                    <TableHead className="text-right">Std</TableHead>
+                    <TableHead className="text-right">Zero Fraction</TableHead>
+                    <TableHead>Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {layerMaps.channels.map((ch) => (
+                    <TableRow key={ch.channel_index}>
+                      <TableCell className="font-mono text-[11px] tabular-nums">
+                        {ch.channel_index}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[11px] tabular-nums">
+                        {formatDecimal(ch.mean, 3)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[11px] tabular-nums">
+                        {formatDecimal(ch.std, 3)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[11px] tabular-nums">
+                        {formatPercent(ch.zero_fraction)}
+                      </TableCell>
+                      <TableCell>
+                        {ch.is_dead ? (
+                          <Badge variant="warning">Dead</Badge>
+                        ) : ch.is_saturated ? (
+                          <Badge variant="warning">Saturated</Badge>
+                        ) : (
+                          <Badge variant="neutral">Active</Badge>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Channel Ablation & Spherical Occlusion */}
+      <div className="grid gap-4 xl:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Controlled Channel Ablation</CardTitle>
+            <Badge variant="neutral">Single-case intervention</Badge>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Channel Index</span>
+                <Input
+                  type="number"
+                  min={0}
+                  value={ablateChannel}
+                  onChange={(e) => setAblateChannel(Math.max(0, Number(e.target.value)))}
+                  disabled={!controlsEnabled}
+                  className="h-8 w-24 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Mode</span>
+                <Select
+                  value={ablateMode}
+                  onChange={(e) => setAblateMode(e.target.value as "zero" | "mean")}
+                  disabled={!controlsEnabled}
+                  className="w-28"
+                >
+                  <option value="zero">Zero</option>
+                  <option value="mean">Mean</option>
+                </Select>
+              </label>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!controlsEnabled || ablateBusy || !selectedLayer}
+                onClick={() => void handleAblate()}
+                data-testid="btn-run-ablation"
+              >
+                {ablateBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                Run Ablation
+              </Button>
+            </div>
+            {ablateError ? (
+              <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+                {ablateError}
+              </p>
+            ) : null}
+            {ablateResult ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums sm:grid-cols-4">
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Baseline</p>
+                    <p className="font-mono font-medium">{formatDecimal(ablateResult.baseline_scalar, 4)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Ablated</p>
+                    <p className="font-mono font-medium">{formatDecimal(ablateResult.intervened_scalar, 4)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Target Δ</p>
+                    <p className="font-mono font-medium">{formatDecimal(ablateResult.target_delta, 4)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Δ vs Control</p>
+                    <p className="font-mono font-medium">{formatDecimal(ablateResult.delta_vs_control, 4)}</p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <ScalarCanvas
+                    grid={ablateResult.baseline_prob_slice}
+                    label="Baseline prob"
+                    vmin={0}
+                    vmax={1}
+                    colormap="viridis"
+                  />
+                  <ScalarCanvas
+                    grid={ablateResult.intervened_prob_slice}
+                    label="Ablated prob"
+                    vmin={0}
+                    vmax={1}
+                    colormap="viridis"
+                  />
+                  <ScalarCanvas
+                    grid={ablateResult.diff_slice}
+                    label="Diff (Δ)"
+                    vmin={sliceRange(ablateResult.diff_slice, true)[0]}
+                    vmax={sliceRange(ablateResult.diff_slice, true)[1]}
+                    colormap="rdbu"
+                  />
+                </div>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Spherical Occlusion Probe</CardTitle>
+            <Badge variant="neutral" className="font-mono">
+              Crop-space (s,r,c)
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 items-end">
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>s</span>
+                <Input
+                  type="number"
+                  value={occS}
+                  onChange={(e) => setOccS(Number(e.target.value))}
+                  disabled={!controlsEnabled}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>r</span>
+                <Input
+                  type="number"
+                  value={occR}
+                  onChange={(e) => setOccR(Number(e.target.value))}
+                  disabled={!controlsEnabled}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>c</span>
+                <Input
+                  type="number"
+                  value={occC}
+                  onChange={(e) => setOccC(Number(e.target.value))}
+                  disabled={!controlsEnabled}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Radius</span>
+                <Input
+                  type="number"
+                  min={1}
+                  value={occRadius}
+                  onChange={(e) => setOccRadius(Math.max(1, Number(e.target.value)))}
+                  disabled={!controlsEnabled}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-[10px] text-[var(--text-muted)]">
+                <span>Fill</span>
+                <Input
+                  type="number"
+                  value={occFill}
+                  onChange={(e) => setOccFill(Number(e.target.value))}
+                  disabled={!controlsEnabled}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!controlsEnabled || occBusy}
+                onClick={() => void handleOcclude()}
+                data-testid="btn-run-occlusion"
+              >
+                {occBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                Occlude
+              </Button>
+            </div>
+            {occError ? (
+              <p role="alert" className="text-xs text-[var(--sem-error-text)]">
+                {occError}
+              </p>
+            ) : null}
+            {occResult ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Baseline</p>
+                    <p className="font-mono font-medium">{formatDecimal(occResult.baseline_scalar, 4)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Occluded</p>
+                    <p className="font-mono font-medium">{formatDecimal(occResult.intervened_scalar, 4)}</p>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
+                    <p className="text-[10px] text-[var(--text-muted)]">Target Δ</p>
+                    <p className="font-mono font-medium">{formatDecimal(occResult.target_delta, 4)}</p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <ScalarCanvas
+                    grid={occResult.occluded_input_slice}
+                    label="Occluded input"
+                    vmin={sliceRange(occResult.occluded_input_slice)[0]}
+                    vmax={sliceRange(occResult.occluded_input_slice)[1]}
+                    colormap="gray"
+                  />
+                  <ScalarCanvas
+                    grid={occResult.intervened_prob_slice}
+                    label="Intervened prob"
+                    vmin={0}
+                    vmax={1}
+                    colormap="viridis"
+                  />
+                  <ScalarCanvas
+                    grid={occResult.diff_slice}
+                    label="Diff (Δ)"
+                    vmin={sliceRange(occResult.diff_slice, true)[0]}
+                    vmax={sliceRange(occResult.diff_slice, true)[1]}
+                    colormap="rdbu"
+                  />
+                </div>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

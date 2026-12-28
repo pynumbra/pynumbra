@@ -194,11 +194,53 @@ describe("App shell and navigation", () => {
       expect(screen.queryByText("Milestone 2 Preview")).not.toBeInTheDocument();
     });
 
-    // Milestone 3 fallback view still renders cleanly
+    // Milestone 3 Discovery & NLP now renders dedicated interactive view (no fallback preview)
     await user.click(screen.getByRole("button", { name: "Discovery & NLP" }));
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Discovery & NLP" })).toBeInTheDocument();
-      expect(screen.getByText("Milestone 3 Preview")).toBeInTheDocument();
+      expect(screen.queryByText("Milestone 3 Preview")).not.toBeInTheDocument();
+    });
+
+    // Models & Provenance renders dedicated interactive view with proper pluralization
+    await user.click(screen.getByRole("button", { name: "Models & Provenance" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Models & Provenance" })).toBeInTheDocument();
+      expect(screen.queryByText("Milestone 3 Preview")).not.toBeInTheDocument();
+      expect(screen.getByText(/Run manifests: 0 items/i)).toBeInTheDocument();
+    });
+  });
+
+  it("renders Retry button on initial workspace error and recovers cleanly (UI-010)", async () => {
+    const user = userEvent.setup();
+    let shouldFail = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (shouldFail) {
+        return new Response(JSON.stringify({ error: "Backend unreachable" }), { status: 500 });
+      }
+      const map: Record<string, unknown> = {
+        "/api/overview": IMAGING_OVERVIEW,
+        "/api/workspace/status": IMAGING_STATUS,
+        "/api/tabular": null,
+        "/api/cohort": null,
+        "/api/analytics": {},
+        "/api/manifests": [],
+      };
+      return new Response(JSON.stringify(map[url] ?? null), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Backend unreachable");
+    });
+
+    shouldFail = false;
+    await user.click(screen.getByTestId("btn-retry-workspace"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "RT Thoracic Phantom (Synthetic)" })).toBeInTheDocument();
     });
   });
 
@@ -231,6 +273,9 @@ describe("App shell and navigation", () => {
     const neuralBtn = screen.getByRole("button", { name: /Neural Explorer/i });
     expect(mprBtn).toHaveAttribute("data-unavailable", "true");
     expect(neuralBtn).toHaveAttribute("data-unavailable", "true");
+    // UI-003: no opacity-60 dimming or sub-10px badge text
+    expect(mprBtn).not.toHaveClass("opacity-60");
+    expect(mprBtn.innerHTML).not.toContain("text-[9px]");
 
     await user.click(mprBtn);
     await waitFor(() => {

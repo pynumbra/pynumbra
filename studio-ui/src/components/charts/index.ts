@@ -16,4 +16,4 @@ export {
   type CalibrationPoint,
   type CalibrationSeries,
 } from "./CalibrationPlot";
-export { CHART_COLORS } from "./chartUtils";
+export { CHART_COLORS, CHART_DASH_PATTERNS, useChartWidth } from "./chartUtils";

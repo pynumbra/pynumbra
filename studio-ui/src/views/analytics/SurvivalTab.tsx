@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { CHART_COLORS, StepCurveChart, type StepCurveSeries } from "@/components/charts";
+import {
+  CHART_COLORS,
+  CHART_DASH_PATTERNS,
+  StepCurveChart,
+  type StepCurveSeries,
+} from "@/components/charts";
 import { FindingsBannerList } from "@/components/FindingsBannerList";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -94,6 +99,7 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
         censoredTimes: grp.curve.censored_times,
         censoredValues: grp.curve.censored_survival,
         color: CHART_COLORS[idx % CHART_COLORS.length],
+        dashArray: CHART_DASH_PATTERNS[idx % CHART_DASH_PATTERNS.length],
       }))
     : [];
 
@@ -111,8 +117,8 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
           label: "Naive 1 − KM (overestimates under competing risk)",
           times: competing.event_times,
           values: competing.naive_one_minus_km,
-          color: "var(--chart-3)",
-          dashed: true,
+          color: "var(--chart-2)",
+          dashArray: "6 3",
         },
       ]
     : [];
@@ -221,38 +227,80 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
                     </Badge>
                   </div>
                 </div>
-                <Table aria-label="Kaplan-Meier at-risk summary">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>
-                        {hasBinnedAtRisk ? `Interval (${activeKm.time_unit})` : `Time (${activeKm.time_unit})`}
-                      </TableHead>
-                      <TableHead className="text-right">At Risk</TableHead>
-                      <TableHead className="text-right">Events</TableHead>
-                      <TableHead className="text-right">Censored</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {activeAtRisk.map((row, idx) => (
-                      <TableRow key={`${row.time}-${row.time_end}-${idx}`}>
-                        <TableCell className="tabular-nums font-mono text-[11px]">
-                          {row.is_binned && row.time_end !== row.time
-                            ? `${formatDecimal(row.time, 2)} – ${formatDecimal(row.time_end, 2)}`
-                            : formatDecimal(row.time, 2)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatCount(row.n_at_risk)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatCount(row.n_events)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatCount(row.n_censored)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                <div className="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40">
+                  <table
+                    aria-label="Kaplan-Meier at-risk summary"
+                    className="w-full border-collapse text-[11px] tabular-nums"
+                  >
+                    <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] font-semibold text-[var(--text-muted)]">
+                      <tr>
+                        <th className="sticky left-0 z-10 bg-[var(--bg-elevated)] px-3 py-1.5 text-left uppercase tracking-wider whitespace-nowrap">
+                          {hasBinnedAtRisk ? `Interval (${activeKm.time_unit})` : `Time (${activeKm.time_unit})`}
+                        </th>
+                        {activeAtRisk.map((row, idx) => (
+                          <th
+                            key={`hdr-${row.time}-${row.time_end}-${idx}`}
+                            className="px-2.5 py-1.5 text-right font-mono whitespace-nowrap"
+                          >
+                            {row.is_binned && row.time_end !== row.time
+                              ? `${formatDecimal(row.time, 1)}–${formatDecimal(row.time_end, 1)}`
+                              : formatDecimal(row.time, 1)}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
+                      <tr>
+                        <th
+                          scope="row"
+                          className="sticky left-0 z-10 bg-[var(--bg-surface)] px-3 py-1.5 text-left font-medium text-[var(--text-secondary)] whitespace-nowrap"
+                        >
+                          At risk
+                        </th>
+                        {activeAtRisk.map((row, idx) => (
+                          <td
+                            key={`ar-${idx}`}
+                            className="px-2.5 py-1.5 text-right font-mono text-[var(--text-primary)]"
+                          >
+                            {formatCount(row.n_at_risk)}
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="sticky left-0 z-10 bg-[var(--bg-surface)] px-3 py-1.5 text-left font-medium text-[var(--text-secondary)] whitespace-nowrap"
+                        >
+                          Events
+                        </th>
+                        {activeAtRisk.map((row, idx) => (
+                          <td
+                            key={`ev-${idx}`}
+                            className="px-2.5 py-1.5 text-right font-mono text-[var(--text-primary)]"
+                          >
+                            {formatCount(row.n_events)}
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="sticky left-0 z-10 bg-[var(--bg-surface)] px-3 py-1.5 text-left font-medium text-[var(--text-secondary)] whitespace-nowrap"
+                        >
+                          Censored
+                        </th>
+                        {activeAtRisk.map((row, idx) => (
+                          <td
+                            key={`cs-${idx}`}
+                            className="px-2.5 py-1.5 text-right font-mono text-[var(--text-primary)]"
+                          >
+                            {formatCount(row.n_censored)}
+                          </td>
+                        ))}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
             ) : null}
 
@@ -293,9 +341,10 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            <p className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-              {activeStrat.missing_note}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+              <span>{activeStrat.missing_note}</span>
+              <Badge variant="neutral">Confidence bands and log-rank test not computed</Badge>
+            </div>
             <StepCurveChart
               title={`Stratified KM by ${selectedStratKey}`}
               xLabel={`Time (${activeStrat.time_unit})`}
@@ -303,32 +352,34 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
               series={stratSeries}
               horizontalRef={{ value: 0.5, label: "Median (0.5)" }}
             />
-            <Table aria-label="Stratified KM group summary">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Group</TableHead>
-                  <TableHead className="text-right">N</TableHead>
-                  <TableHead className="text-right">Events</TableHead>
-                  <TableHead className="text-right">Median ({activeStrat.time_unit})</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {activeStrat.groups.map((grp) => (
-                  <TableRow key={grp.label}>
-                    <TableCell className="font-medium">{grp.label}</TableCell>
-                    <TableCell className="text-right tabular-nums">{formatCount(grp.n)}</TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatCount(grp.n_events)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums font-mono text-[11px]">
-                      {grp.median_survival != null
-                        ? formatDecimal(grp.median_survival, 2)
-                        : "Not reached"}
-                    </TableCell>
+            <div className="max-w-xl">
+              <Table aria-label="Stratified KM group summary">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Group</TableHead>
+                    <TableHead className="text-right">N</TableHead>
+                    <TableHead className="text-right">Events</TableHead>
+                    <TableHead className="text-right">Median ({activeStrat.time_unit})</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {activeStrat.groups.map((grp) => (
+                    <TableRow key={grp.label}>
+                      <TableCell className="font-medium">{grp.label}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatCount(grp.n)}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatCount(grp.n_events)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums font-mono text-[11px]">
+                        {grp.median_survival != null
+                          ? formatDecimal(grp.median_survival, 2)
+                          : "Not reached"}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           </CardContent>
         </Card>
       ) : null}
@@ -379,24 +430,26 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
             </div>
 
             {Object.keys(survivalMetrics.ipcw_brier_by_horizon).length > 0 ? (
-              <Table aria-label="IPCW Brier scores by horizon">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Horizon</TableHead>
-                    <TableHead className="text-right">IPCW Brier Score</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {Object.entries(survivalMetrics.ipcw_brier_by_horizon).map(([h, val]) => (
-                    <TableRow key={h}>
-                      <TableCell className="font-mono text-[11px] tabular-nums">{h}</TableCell>
-                      <TableCell className="text-right font-mono text-[11px] tabular-nums">
-                        {formatDecimal(val, 4)}
-                      </TableCell>
+              <div className="max-w-xl">
+                <Table aria-label="IPCW Brier scores by horizon">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Horizon</TableHead>
+                      <TableHead className="text-right">IPCW Brier Score</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {Object.entries(survivalMetrics.ipcw_brier_by_horizon).map(([h, val]) => (
+                      <TableRow key={h}>
+                        <TableCell className="font-mono text-[11px] tabular-nums">{h}</TableCell>
+                        <TableCell className="text-right font-mono text-[11px] tabular-nums">
+                          {formatDecimal(val, 4)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             ) : null}
 
             {survivalMetrics.findings.length > 0 ? (
@@ -435,24 +488,26 @@ export function SurvivalTab({ analytics, findings }: SurvivalTabProps) {
               series={competingSeries}
             />
             {Object.keys(competing.cif_by_horizon).length > 0 ? (
-              <Table aria-label="CIF by horizon">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Horizon</TableHead>
-                    <TableHead className="text-right">Aalen–Johansen CIF</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {Object.entries(competing.cif_by_horizon).map(([h, val]) => (
-                    <TableRow key={h}>
-                      <TableCell className="font-mono text-[11px] tabular-nums">{h}</TableCell>
-                      <TableCell className="text-right font-mono text-[11px] tabular-nums">
-                        {formatDecimal(val, 4)}
-                      </TableCell>
+              <div className="max-w-xl">
+                <Table aria-label="CIF by horizon">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Horizon</TableHead>
+                      <TableHead className="text-right">Aalen–Johansen CIF</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {Object.entries(competing.cif_by_horizon).map(([h, val]) => (
+                      <TableRow key={h}>
+                        <TableCell className="font-mono text-[11px] tabular-nums">{h}</TableCell>
+                        <TableCell className="text-right font-mono text-[11px] tabular-nums">
+                          {formatDecimal(val, 4)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             ) : null}
             {competing.findings.length > 0 ? (
               <FindingsBannerList findings={competing.findings} compact />

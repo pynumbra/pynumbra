@@ -6,6 +6,7 @@ import {
   GitBranch,
   Layers,
   LayoutDashboard,
+  Lock,
   Search,
   ShieldCheck,
 } from "lucide-react";
@@ -104,7 +105,7 @@ export function Sidebar({
                 isActive
                   ? "bg-[var(--accent-muted)] text-[var(--accent-text)] font-medium"
                   : isDimmed
-                    ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--bg-elevated)] hover:opacity-85"
+                    ? "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
               )}
             >
@@ -113,8 +114,9 @@ export function Sidebar({
                 <>
                   <span className="flex-1 truncate">{item.label}</span>
                   {isDimmed ? (
-                    <Badge variant="neutral" className="px-1.5 py-0 text-[9px]">
-                      No imaging
+                    <Badge variant="neutral" className="inline-flex items-center gap-1 px-1.5 py-0 text-[10px]">
+                      <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                      <span>No imaging</span>
                     </Badge>
                   ) : null}
                 </>

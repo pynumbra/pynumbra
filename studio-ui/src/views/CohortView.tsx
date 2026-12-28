@@ -1,5 +1,6 @@
-import { Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, Play, Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import { evaluateCohort } from "@/lib/api";
 import {
   formatCount,
   formatDecimal,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/format";
 import type {
   CohortPayload,
+  EvaluateCohortResponse,
   FindingItem,
   MetricSummary,
   OverviewPayload,
@@ -18,6 +20,7 @@ import type {
 } from "@/lib/types";
 import { FindingsBannerList } from "@/components/FindingsBannerList";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
 import {
@@ -33,6 +36,39 @@ export interface CohortViewProps {
   overview: OverviewPayload;
   cohort: CohortPayload | null;
   tabular: TabularPayload | null;
+  activeModelCompatible?: boolean;
+  onWorkspaceUpdated?: () => Promise<void>;
+}
+
+type SortKey =
+  | "case_id"
+  | "patient_id"
+  | "subgroup"
+  | "event_time"
+  | "event_observed"
+  | "label"
+  | "score"
+  | "missing_fraction";
+
+type SortDir = "asc" | "desc";
+
+function compareNullable(
+  a: string | number | null | undefined,
+  b: string | number | null | undefined,
+  dir: SortDir,
+): number {
+  const aMissing = a == null || (typeof a === "number" && !Number.isFinite(a)) || a === "";
+  const bMissing = b == null || (typeof b === "number" && !Number.isFinite(b)) || b === "";
+  if (aMissing && bMissing) return 0;
+  if (aMissing) return 1;
+  if (bMissing) return -1;
+  let cmp = 0;
+  if (typeof a === "number" && typeof b === "number") {
+    cmp = a - b;
+  } else {
+    cmp = String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+  }
+  return dir === "asc" ? cmp : -cmp;
 }
 
 function getAuditRows(tabular: TabularPayload | null): TabularRowPreview[] {
@@ -52,13 +88,49 @@ function formatMetricSummaryRows(metrics: Record<string, MetricSummary> | undefi
     .filter((item): item is MetricSummary => Boolean(item));
 }
 
-export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
+export function CohortView({
+  overview,
+  cohort,
+  tabular,
+  activeModelCompatible = true,
+  onWorkspaceUpdated,
+}: CohortViewProps) {
   const [rowSearch, setRowSearch] = useState("");
   const [subgroupFilter, setSubgroupFilter] = useState("__all__");
   const [outcomeFilter, setOutcomeFilter] = useState("__all__");
   const [missingFilter, setMissingFilter] = useState("__all__");
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [caseSearch, setCaseSearch] = useState("");
   const [caseSubgroupFilter, setCaseSubgroupFilter] = useState("__all__");
+  const [evalBusy, setEvalBusy] = useState(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
+  const [evalResult, setEvalResult] = useState<EvaluateCohortResponse | null>(null);
+
+  const handleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir("asc");
+    }
+  };
+
+  const handleEvaluateCohort = async () => {
+    setEvalBusy(true);
+    setEvalError(null);
+    try {
+      const res = await evaluateCohort({ threshold: 0.5 });
+      setEvalResult(res);
+      if (onWorkspaceUpdated) {
+        await onWorkspaceUpdated();
+      }
+    } catch (err) {
+      setEvalError(err instanceof Error ? err.message : "Failed to evaluate cohort.");
+    } finally {
+      setEvalBusy(false);
+    }
+  };
 
   const audit = tabular?.cohort_audit ?? null;
   const auditMeta = tabular?.cohort_audit_meta ?? null;
@@ -142,7 +214,7 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
 
   const filteredRows = useMemo(() => {
     const q = rowSearch.trim().toLowerCase();
-    return tabularRows.filter((row) => {
+    const matched = tabularRows.filter((row) => {
       if (subgroupFilter !== "__all__" && (row.subgroup ?? "") !== subgroupFilter) {
         return false;
       }
@@ -158,7 +230,9 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
       }
       return true;
     });
-  }, [tabularRows, rowSearch, subgroupFilter, outcomeFilter, missingFilter]);
+    if (!sortKey) return matched;
+    return [...matched].sort((a, b) => compareNullable(a[sortKey], b[sortKey], sortDir));
+  }, [tabularRows, rowSearch, subgroupFilter, outcomeFilter, missingFilter, sortKey, sortDir]);
 
   const caseSubgroupOptions = useMemo(() => {
     const set = new Set<string>();
@@ -218,7 +292,58 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
             ) : null}
           </div>
         </div>
+        {overview.n_cases > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {evalResult ? (
+              <Badge variant="neutral" className="font-mono" data-testid="cohort-eval-scope-badge">
+                scope: {evalResult.evaluation_scope}
+              </Badge>
+            ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={evalBusy || !activeModelCompatible}
+              onClick={() => void handleEvaluateCohort()}
+              data-testid="btn-evaluate-cohort"
+              title={
+                activeModelCompatible
+                  ? "Run active model adapter across all imaging cases and append a RunManifest."
+                  : "Active model adapter is incompatible with this session."
+              }
+            >
+              {evalBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              Evaluate Cohort
+            </Button>
+          </div>
+        ) : null}
       </div>
+
+      {evalError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] px-3 py-2 text-xs text-[var(--sem-error-text)]"
+        >
+          {evalError}
+        </div>
+      ) : null}
+
+      {evalResult ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--sem-pass-border)] bg-[var(--sem-pass-bg)] px-3 py-2 text-xs text-[var(--sem-pass-text)]"
+        >
+          <span>
+            Evaluated {formatCount(evalResult.n_requested)} case(s):{" "}
+            {formatCount(evalResult.n_evaluated_full)} full_volume,{" "}
+            {formatCount(evalResult.n_evaluated_cropped)} cropped_patch,{" "}
+            {formatCount(evalResult.n_missing_reference)} prediction_only (missing reference).
+          </span>
+        </div>
+      ) : null}
 
       {!hasAnyData ? (
         <Card>
@@ -276,7 +401,7 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
             </div>
           ) : null}
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-6">
             {[
               { label: "Rows", value: formatCount(audit.n_rows) },
               { label: "Unique Cases", value: formatCount(audit.n_unique_cases) },
@@ -874,19 +999,55 @@ export function CohortView({ overview, cohort, tabular }: CohortViewProps) {
                 No rows match the active search/filter criteria.
               </p>
             ) : (
-              <Table aria-label="Tabular cohort rows">
+              <Table aria-label="Tabular cohort rows" stickyHeader maxHeight="420px">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Case ID</TableHead>
-                    <TableHead>Patient ID</TableHead>
-                    <TableHead>Subgroup</TableHead>
-                    <TableHead className="text-right">
-                      Time{tabular?.time_unit ? ` (${tabular.time_unit})` : ""}
-                    </TableHead>
-                    <TableHead className="text-right">Event</TableHead>
-                    <TableHead className="text-right">Label</TableHead>
-                    <TableHead className="text-right">Score</TableHead>
-                    <TableHead className="text-right">Missing</TableHead>
+                    {(
+                      [
+                        { key: "case_id", label: "Case ID", align: "left" },
+                        { key: "patient_id", label: "Patient ID", align: "left" },
+                        { key: "subgroup", label: "Subgroup", align: "left" },
+                        {
+                          key: "event_time",
+                          label: `Time${tabular?.time_unit ? ` (${tabular.time_unit})` : ""}`,
+                          align: "right",
+                        },
+                        { key: "event_observed", label: "Event", align: "right" },
+                        { key: "label", label: "Label", align: "right" },
+                        { key: "score", label: "Score", align: "right" },
+                        { key: "missing_fraction", label: "Missing", align: "right" },
+                      ] as Array<{ key: SortKey; label: string; align: "left" | "right" }>
+                    ).map((col) => {
+                      const active = sortKey === col.key;
+                      const ariaSort = active
+                        ? sortDir === "asc"
+                          ? "ascending"
+                          : "descending"
+                        : "none";
+                      const Icon = !active
+                        ? ArrowUpDown
+                        : sortDir === "asc"
+                          ? ArrowUp
+                          : ArrowDown;
+                      return (
+                        <TableHead
+                          key={col.key}
+                          aria-sort={ariaSort}
+                          className={col.align === "right" ? "text-right" : "text-left"}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSort(col.key)}
+                            className={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[var(--text-primary)] cursor-pointer ${
+                              col.align === "right" ? "ml-auto justify-end" : ""
+                            }`}
+                          >
+                            <span>{col.label}</span>
+                            <Icon className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />
+                          </button>
+                        </TableHead>
+                      );
+                    })}
                   </TableRow>
                 </TableHeader>
                 <TableBody>

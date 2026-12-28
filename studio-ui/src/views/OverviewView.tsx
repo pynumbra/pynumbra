@@ -109,7 +109,11 @@ export function OverviewView({
             typeof tabular?.n_features_total === "number" ? tabular.n_features_total : null,
           ),
         },
-        { label: "Active Model", value: "—", sub: "No compatible imaging model" },
+        {
+          label: "Active Model",
+          value: "—",
+          sub: "Evaluates precomputed score_col or Python-side adapters",
+        },
         { label: "Run Manifests", value: formatCount(overview.n_manifests) },
         {
           label: "Findings",

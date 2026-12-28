@@ -1,4 +1,5 @@
 import {
+  FileText,
   FolderOpen,
   HardDrive,
   Layers,
@@ -7,7 +8,7 @@ import {
   Sparkles,
   Table as TableIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   browseDirectory,
   inspectCsv,
@@ -54,14 +55,15 @@ export interface LoadDataModalProps {
 const COLUMN_MAPPING_FIELDS: Array<{
   key: keyof CsvSuggestedMapping;
   label: string;
+  placeholder: string;
 }> = [
-  { key: "patient_col", label: "Patient ID" },
-  { key: "time_col", label: "Survival Time" },
-  { key: "event_col", label: "Event Indicator" },
-  { key: "label_col", label: "Binary Label" },
-  { key: "score_col", label: "Risk / Score" },
-  { key: "subgroup_col", label: "Subgroup" },
-  { key: "site_col", label: "Site / Institution" },
+  { key: "patient_col", label: "Patient ID", placeholder: "e.g. patient_id" },
+  { key: "time_col", label: "Survival Time", placeholder: "e.g. os_months" },
+  { key: "event_col", label: "Event Indicator", placeholder: "e.g. os_event" },
+  { key: "label_col", label: "Binary Label", placeholder: "e.g. label" },
+  { key: "score_col", label: "Risk / Score", placeholder: "e.g. score" },
+  { key: "subgroup_col", label: "Subgroup", placeholder: "e.g. stage" },
+  { key: "site_col", label: "Site / Institution", placeholder: "e.g. site" },
 ];
 
 const EMPTY_MAPPING: CsvSuggestedMapping = {
@@ -107,12 +109,27 @@ function seriesListFromScan(
   return [];
 }
 
+function rtplanListFromScan(scan: ScanDicomResponse): DicomSeriesItem[] {
+  if (Array.isArray(scan.series)) {
+    return scan.series.filter((s) => (s.modality ?? "").toUpperCase() === "RTPLAN");
+  }
+  return [];
+}
+
 function seriesOptionLabel(s: DicomSeriesItem): string {
   const mod = (s.modality ?? "UNK").toUpperCase();
   const dims = formatDims(s.rows, s.columns);
-  const count = typeof s.num_instances === "number" ? `${s.num_instances} slices` : "";
+  const instCount = s.n_instances ?? s.num_instances;
+  const count = typeof instCount === "number" ? `${instCount} ${instCount === 1 ? "instance" : "instances"}` : "";
   const extra = s.label ? ` · ${s.label}` : "";
   return [mod, s.series_key ?? "", dims, count].filter(Boolean).join(" · ") + extra;
+}
+
+function tabularHintType(path: string): "JSON" | "CSV" | null {
+  const low = path.trim().toLowerCase();
+  if (low.endsWith(".json")) return "JSON";
+  if (low.endsWith(".csv")) return "CSV";
+  return null;
 }
 
 export function LoadDataModal({
@@ -123,7 +140,7 @@ export function LoadDataModal({
   initialTab = "presets",
 }: LoadDataModalProps) {
   const [tab, setTab] = useState<LoadDataTab>(initialTab);
-  const [busy, setBusy] = useState(false);
+  const [activeAction, setActiveAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
@@ -132,6 +149,7 @@ export function LoadDataModal({
   const [csvFormat, setCsvFormat] = useState<"auto" | "csv" | "cbioportal">("auto");
   const [csvInspect, setCsvInspect] = useState<InspectCsvResponse | null>(null);
   const [csvMapping, setCsvMapping] = useState<CsvSuggestedMapping>({ ...EMPTY_MAPPING });
+  const [showManualMapping, setShowManualMapping] = useState(false);
   const [timeUnit, setTimeUnit] = useState("months");
   const [survivalHorizon, setSurvivalHorizon] = useState("");
 
@@ -151,14 +169,21 @@ export function LoadDataModal({
   const [sessionPath, setSessionPath] = useState("");
 
   // Directory browser state
-  const [browserTarget, setBrowserTarget] = useState<"dicom" | "session" | null>(null);
+  const [browserTarget, setBrowserTarget] = useState<"csv" | "dicom" | "session" | null>(null);
   const [browseData, setBrowseData] = useState<BrowseResponse | null>(null);
+
+  const isBusy = activeAction !== null;
+  const isJsonSelected =
+    csvFormat === "cbioportal" ||
+    (csvFormat === "auto" && csvPath.trim().toLowerCase().endsWith(".json"));
 
   const updateCsvPath = (next: string) => {
     setCsvPath(next);
     if (next !== csvPath) {
       setCsvInspect(null);
       setCsvMapping({ ...EMPTY_MAPPING });
+      setErrorMsg(null);
+      setNoticeMsg(null);
     }
   };
 
@@ -178,11 +203,12 @@ export function LoadDataModal({
       setTab(initialTab);
       setErrorMsg(null);
       setNoticeMsg(null);
+      setActiveAction(null);
     }
   }, [open, initialTab]);
 
   const handleSelectPreset = async (presetKey: string) => {
-    setBusy(true);
+    setActiveAction(`preset:${presetKey}`);
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
@@ -192,16 +218,17 @@ export function LoadDataModal({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to switch preset.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
   const handleInspectCsv = async () => {
+    if (isJsonSelected) return;
     if (!csvPath.trim()) {
       setErrorMsg("Enter a local .csv file path to inspect.");
       return;
     }
-    setBusy(true);
+    setActiveAction("inspect-csv");
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
@@ -223,7 +250,7 @@ export function LoadDataModal({
       setCsvInspect(null);
       setErrorMsg(err instanceof Error ? err.message : "Failed to inspect CSV file.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
@@ -238,7 +265,7 @@ export function LoadDataModal({
       setErrorMsg(horizonCheck.error ?? "Invalid survival horizon.");
       return;
     }
-    setBusy(true);
+    setActiveAction("load-csv");
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
@@ -260,21 +287,26 @@ export function LoadDataModal({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load tabular cohort.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
-  const handleOpenBrowse = async (target: "dicom" | "session", startPath?: string) => {
-    setBusy(true);
+  const handleOpenBrowse = async (
+    target: "csv" | "dicom" | "session",
+    startPath?: string,
+  ) => {
+    setActiveAction(`browse:${target}`);
     setErrorMsg(null);
     try {
-      const data = await browseDirectory(startPath);
+      const data = await browseDirectory(startPath, {
+        includeFiles: target === "csv",
+      });
       setBrowseData(data);
       setBrowserTarget(target);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Unable to browse directory.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
@@ -283,7 +315,7 @@ export function LoadDataModal({
       setErrorMsg("Enter a local DICOM folder path.");
       return;
     }
-    setBusy(true);
+    setActiveAction("scan-dicom");
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
@@ -293,17 +325,20 @@ export function LoadDataModal({
       const rts = seriesListFromScan(scan, "rtstruct_series", ["RTSTRUCT"]);
       const doses = seriesListFromScan(scan, "rtdose_series", ["RTDOSE"]);
       const segs = seriesListFromScan(scan, "seg_series", ["SEG"]);
+      const plans = rtplanListFromScan(scan);
       setPickCt(cts[0]?.series_key ?? "");
       setPickRt(rts[0]?.series_key ?? "");
       setPickDose(doses[0]?.series_key ?? "");
       setPickSeg(segs[0]?.series_key ?? "");
       const label = folderBasename(scan.directory || dicomPath);
-      setNoticeMsg(`Scanned ${label || "folder"}: found ${cts.length} imaging series.`);
+      setNoticeMsg(
+        `Scanned ${label || "folder"}: ${cts.length} MR/CT/PT · ${rts.length} RTSTRUCT · ${doses.length} RTDOSE · ${plans.length} RTPLAN · ${segs.length} SEG`,
+      );
     } catch (err) {
       setDicomScan(null);
       setErrorMsg(err instanceof Error ? err.message : "Failed to scan DICOM directory.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
@@ -312,7 +347,7 @@ export function LoadDataModal({
       setErrorMsg("Enter a local DICOM folder path.");
       return;
     }
-    setBusy(true);
+    setActiveAction("load-dicom");
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
@@ -332,7 +367,7 @@ export function LoadDataModal({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load DICOM study.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
@@ -341,7 +376,7 @@ export function LoadDataModal({
       setErrorMsg("Enter a local session directory containing session.json.");
       return;
     }
-    setBusy(true);
+    setActiveAction("load-session");
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
@@ -351,7 +386,7 @@ export function LoadDataModal({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load session.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
@@ -360,7 +395,7 @@ export function LoadDataModal({
       setErrorMsg("Enter a target directory to save the current session.");
       return;
     }
-    setBusy(true);
+    setActiveAction("save-session");
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
@@ -370,7 +405,7 @@ export function LoadDataModal({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save session.");
     } finally {
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
@@ -391,6 +426,80 @@ export function LoadDataModal({
     ? seriesListFromScan(dicomScan, "rtdose_series", ["RTDOSE"])
     : [];
   const segOptions = dicomScan ? seriesListFromScan(dicomScan, "seg_series", ["SEG"]) : [];
+  const rtplanOptions = dicomScan ? rtplanListFromScan(dicomScan) : [];
+
+  let stickyFooter: ReactNode = null;
+  if (tab === "csv") {
+    stickyFooter = (
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-[var(--text-muted)]">
+          {isJsonSelected
+            ? "cBioPortal JSON auto-maps schema on load."
+            : "Map columns or load directly with auto-detection."}
+        </span>
+        <Button
+          variant="default"
+          disabled={isBusy || (status !== null && !status.can_load_tabular)}
+          onClick={() => void handleLoadTabular()}
+          data-testid="btn-load-csv"
+        >
+          {activeAction === "load-csv" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          Load Cohort
+        </Button>
+      </div>
+    );
+  } else if (tab === "dicom") {
+    stickyFooter = (
+      <div className="flex items-center justify-between gap-2">
+        <label className="inline-flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+          <input
+            type="checkbox"
+            checked={dicomAppend}
+            onChange={(e) => setDicomAppend(e.target.checked)}
+          />
+          <span>Append to active cohort</span>
+        </label>
+        <Button
+          variant="default"
+          disabled={isBusy || (status !== null && !status.can_scan_dicom)}
+          onClick={() => void handleLoadDicom()}
+          data-testid="btn-load-dicom"
+        >
+          {activeAction === "load-dicom" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          Load DICOM Study
+        </Button>
+      </div>
+    );
+  } else if (tab === "session") {
+    stickyFooter = (
+      <div className="flex justify-end gap-2">
+        <Button
+          variant="secondary"
+          disabled={isBusy}
+          onClick={() => void handleSaveSession()}
+          data-testid="btn-save-session"
+        >
+          {activeAction === "save-session" ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Save className="h-3.5 w-3.5" />
+          )}
+          Save Session
+        </Button>
+        <Button
+          variant="default"
+          disabled={isBusy}
+          onClick={() => void handleLoadSession()}
+          data-testid="btn-load-session"
+        >
+          {activeAction === "load-session" ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : null}
+          Load Session
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <Dialog
@@ -398,6 +507,7 @@ export function LoadDataModal({
       onClose={onClose}
       title="Load Data"
       description="Switch built-in synthetic phantoms, inspect and load CSV cohorts, scan local DICOM folders, or manage saved sessions."
+      footer={stickyFooter}
     >
       <div className="mb-4 flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2" role="tablist">
         {tabs.map((item) => {
@@ -447,6 +557,7 @@ export function LoadDataModal({
         <div className="grid gap-3 sm:grid-cols-2">
           {(status?.available_presets ?? []).map((preset) => {
             const isCurrent = status?.preset_key === preset.key;
+            const isLoadingThis = activeAction === `preset:${preset.key}`;
             return (
               <div
                 key={preset.key}
@@ -471,10 +582,10 @@ export function LoadDataModal({
                   <Button
                     variant={isCurrent ? "secondary" : "default"}
                     size="sm"
-                    disabled={busy}
+                    disabled={isBusy}
                     onClick={() => void handleSelectPreset(preset.key)}
                   >
-                    {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                    {isLoadingThis ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
                     {isCurrent ? "Reload Preset" : "Load Preset"}
                   </Button>
                 </div>
@@ -497,7 +608,7 @@ export function LoadDataModal({
             <label htmlFor="csv-path-input" className="block text-[11px] font-medium text-[var(--text-secondary)]">
               Local CSV / cBioPortal JSON Path
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2 sm:flex-nowrap">
               <Input
                 id="csv-path-input"
                 value={csvPath}
@@ -506,27 +617,62 @@ export function LoadDataModal({
               />
               <Button
                 variant="secondary"
-                disabled={busy}
+                disabled={isBusy}
+                onClick={() => void handleOpenBrowse("csv", csvPath || undefined)}
+                aria-label="Browse tabular cohort file"
+                data-testid="btn-browse-csv"
+              >
+                {activeAction === "browse:csv" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderOpen className="h-3.5 w-3.5" />
+                )}
+                Browse
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={isBusy || isJsonSelected}
                 onClick={() => void handleInspectCsv()}
                 data-testid="btn-inspect-csv"
+                title={
+                  isJsonSelected
+                    ? "Schema preview is available for .csv files only."
+                    : "Preview first 5 rows and suggest column mappings."
+                }
               >
-                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                {activeAction === "inspect-csv" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : null}
                 Inspect CSV
               </Button>
             </div>
+            {isJsonSelected ? (
+              <p className="text-[11px] text-[var(--text-secondary)]" data-testid="csv-json-hint">
+                Schema preview is available for <code>.csv</code> files only — click{" "}
+                <strong>Load Cohort</strong> directly for cBioPortal JSON.
+              </p>
+            ) : null}
             {(status?.local_tabular_hints ?? []).length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <span className="text-[10px] text-[var(--text-muted)]">Detected:</span>
-                {status?.local_tabular_hints.map((hint) => (
-                  <button
-                    key={hint}
-                    type="button"
-                    onClick={() => updateCsvPath(hint)}
-                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    {folderBasename(hint)}
-                  </button>
-                ))}
+                {status?.local_tabular_hints.map((hint) => {
+                  const extBadge = tabularHintType(hint);
+                  return (
+                    <button
+                      key={hint}
+                      type="button"
+                      onClick={() => updateCsvPath(hint)}
+                      className="inline-flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <span>{folderBasename(hint)}</span>
+                      {extBadge ? (
+                        <span className="rounded bg-[var(--bg-canvas)] px-1 font-mono text-[10px] text-[var(--text-muted)]">
+                          {extBadge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
           </div>
@@ -570,6 +716,43 @@ export function LoadDataModal({
               />
             </div>
           </div>
+
+          {!csvInspect && !isJsonSelected ? (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowManualMapping((v) => !v)}
+                className="text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
+              >
+                {showManualMapping ? "Hide manual column overrides" : "Set manual column names without inspecting"}
+              </button>
+              {showManualMapping ? (
+                <div className="grid gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {COLUMN_MAPPING_FIELDS.map(({ key, label, placeholder }) => (
+                    <div key={key}>
+                      <label
+                        htmlFor={`manual-${key}`}
+                        className="mb-1 block text-[11px] text-[var(--text-secondary)]"
+                      >
+                        {label}
+                      </label>
+                      <Input
+                        id={`manual-${key}`}
+                        value={csvMapping[key] ?? ""}
+                        onChange={(e) =>
+                          setCsvMapping((prev) => ({
+                            ...prev,
+                            [key]: e.target.value ? e.target.value : null,
+                          }))
+                        }
+                        placeholder={placeholder}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {csvInspect ? (
             <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3">
@@ -622,7 +805,7 @@ export function LoadDataModal({
                   Preview ({csvInspect.preview_rows.length} rows)
                 </p>
                 <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                  <Table>
+                  <Table stickyHeader maxHeight="180px">
                     <TableHeader>
                       <TableRow>
                         {csvInspect.headers.map((h, i) => (
@@ -646,18 +829,6 @@ export function LoadDataModal({
               </div>
             </div>
           ) : null}
-
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="default"
-              disabled={busy || (status !== null && !status.can_load_tabular)}
-              onClick={() => void handleLoadTabular()}
-              data-testid="btn-load-csv"
-            >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              Load Cohort
-            </Button>
-          </div>
         </div>
       ) : null}
 
@@ -682,18 +853,27 @@ export function LoadDataModal({
               />
               <Button
                 variant="secondary"
-                disabled={busy}
+                disabled={isBusy}
                 onClick={() => void handleOpenBrowse("dicom", dicomPath || undefined)}
                 aria-label="Browse DICOM folder"
+                data-testid="btn-browse-dicom"
               >
-                <FolderOpen className="h-3.5 w-3.5" />
+                {activeAction === "browse:dicom" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderOpen className="h-3.5 w-3.5" />
+                )}
                 Browse
               </Button>
               <Button
                 variant="secondary"
-                disabled={busy || (status !== null && !status.can_scan_dicom)}
+                disabled={isBusy || (status !== null && !status.can_scan_dicom)}
                 onClick={() => void handleScanDicom()}
+                data-testid="btn-scan-dicom"
               >
+                {activeAction === "scan-dicom" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : null}
                 Scan
               </Button>
             </div>
@@ -723,58 +903,84 @@ export function LoadDataModal({
           </div>
 
           {dicomScan ? (
-            <div className="grid gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="pick-ct" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                  Primary Volume (CT/MR/PT)
-                </label>
-                <Select id="pick-ct" value={pickCt} onChange={(e) => setPickCt(e.target.value)}>
-                  <option value="">(Auto-select)</option>
-                  {ctOptions.map((s, i) => (
-                    <option key={s.series_key ?? i} value={s.series_key ?? ""}>
-                      {seriesOptionLabel(s)}
-                    </option>
-                  ))}
-                </Select>
+            <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 p-3">
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="dicom-scan-counts">
+                <Badge variant="neutral" className="tabular-nums">
+                  {ctOptions.length} MR/CT/PT
+                </Badge>
+                <Badge variant="neutral" className="tabular-nums">
+                  {rtOptions.length} RTSTRUCT
+                </Badge>
+                <Badge variant="neutral" className="tabular-nums">
+                  {doseOptions.length} RTDOSE
+                </Badge>
+                <Badge variant="neutral" className="tabular-nums">
+                  {segOptions.length} SEG
+                </Badge>
+                {rtplanOptions.length > 0 ? (
+                  <Badge variant="neutral" className="tabular-nums">
+                    {rtplanOptions.length} RTPLAN detected (read-only)
+                  </Badge>
+                ) : (
+                  <Badge variant="neutral" className="tabular-nums">
+                    0 RTPLAN
+                  </Badge>
+                )}
               </div>
-              <div>
-                <label htmlFor="pick-rt" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                  RTSTRUCT (optional)
-                </label>
-                <Select id="pick-rt" value={pickRt} onChange={(e) => setPickRt(e.target.value)}>
-                  <option value="">(None)</option>
-                  {rtOptions.map((s, i) => (
-                    <option key={s.series_key ?? i} value={s.series_key ?? ""}>
-                      {seriesOptionLabel(s)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label htmlFor="pick-dose" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                  RTDOSE (optional)
-                </label>
-                <Select id="pick-dose" value={pickDose} onChange={(e) => setPickDose(e.target.value)}>
-                  <option value="">(None)</option>
-                  {doseOptions.map((s, i) => (
-                    <option key={s.series_key ?? i} value={s.series_key ?? ""}>
-                      {seriesOptionLabel(s)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label htmlFor="pick-seg" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                  DICOM SEG (optional)
-                </label>
-                <Select id="pick-seg" value={pickSeg} onChange={(e) => setPickSeg(e.target.value)}>
-                  <option value="">(None)</option>
-                  {segOptions.map((s, i) => (
-                    <option key={s.series_key ?? i} value={s.series_key ?? ""}>
-                      {seriesOptionLabel(s)}
-                    </option>
-                  ))}
-                </Select>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="pick-ct" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                    Primary Volume (CT/MR/PT)
+                  </label>
+                  <Select id="pick-ct" value={pickCt} onChange={(e) => setPickCt(e.target.value)}>
+                    <option value="">(Auto-select)</option>
+                    {ctOptions.map((s, i) => (
+                      <option key={s.series_key ?? i} value={s.series_key ?? ""}>
+                        {seriesOptionLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor="pick-rt" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                    RTSTRUCT (optional)
+                  </label>
+                  <Select id="pick-rt" value={pickRt} onChange={(e) => setPickRt(e.target.value)}>
+                    <option value="">(None)</option>
+                    {rtOptions.map((s, i) => (
+                      <option key={s.series_key ?? i} value={s.series_key ?? ""}>
+                        {seriesOptionLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor="pick-dose" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                    RTDOSE (optional)
+                  </label>
+                  <Select id="pick-dose" value={pickDose} onChange={(e) => setPickDose(e.target.value)}>
+                    <option value="">(None)</option>
+                    {doseOptions.map((s, i) => (
+                      <option key={s.series_key ?? i} value={s.series_key ?? ""}>
+                        {seriesOptionLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor="pick-seg" className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                    DICOM SEG (optional)
+                  </label>
+                  <Select id="pick-seg" value={pickSeg} onChange={(e) => setPickSeg(e.target.value)}>
+                    <option value="">(None)</option>
+                    {segOptions.map((s, i) => (
+                      <option key={s.series_key ?? i} value={s.series_key ?? ""}>
+                        {seriesOptionLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               </div>
             </div>
           ) : null}
@@ -802,25 +1008,6 @@ export function LoadDataModal({
               />
             </div>
           </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={dicomAppend}
-                onChange={(e) => setDicomAppend(e.target.checked)}
-              />
-              <span>Append to active cohort</span>
-            </label>
-            <Button
-              variant="default"
-              disabled={busy || (status !== null && !status.can_scan_dicom)}
-              onClick={() => void handleLoadDicom()}
-            >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              Load DICOM Study
-            </Button>
-          </div>
         </div>
       ) : null}
 
@@ -839,23 +1026,18 @@ export function LoadDataModal({
               />
               <Button
                 variant="secondary"
-                disabled={busy}
+                disabled={isBusy}
                 onClick={() => void handleOpenBrowse("session", sessionPath || undefined)}
+                data-testid="btn-browse-session"
               >
-                <FolderOpen className="h-3.5 w-3.5" />
+                {activeAction === "browse:session" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderOpen className="h-3.5 w-3.5" />
+                )}
                 Browse
               </Button>
             </div>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" disabled={busy} onClick={() => void handleSaveSession()}>
-              <Save className="h-3.5 w-3.5" />
-              Save Session
-            </Button>
-            <Button variant="default" disabled={busy} onClick={() => void handleLoadSession()}>
-              Load Session
-            </Button>
           </div>
         </div>
       ) : null}
@@ -876,20 +1058,22 @@ export function LoadDataModal({
                   Up
                 </Button>
               ) : null}
-              <Button
-                size="sm"
-                variant="default"
-                onClick={() => {
-                  if (browserTarget === "dicom") {
-                    updateDicomPath(browseData.current_path);
-                  } else {
-                    setSessionPath(browseData.current_path);
-                  }
-                  setBrowserTarget(null);
-                }}
-              >
-                Use Folder
-              </Button>
+              {browserTarget !== "csv" ? (
+                <Button
+                  size="sm"
+                  variant="default"
+                  onClick={() => {
+                    if (browserTarget === "dicom") {
+                      updateDicomPath(browseData.current_path);
+                    } else {
+                      setSessionPath(browseData.current_path);
+                    }
+                    setBrowserTarget(null);
+                  }}
+                >
+                  Use Folder
+                </Button>
+              ) : null}
               <Button size="sm" variant="ghost" onClick={() => setBrowserTarget(null)}>
                 Close
               </Button>
@@ -903,15 +1087,40 @@ export function LoadDataModal({
                 onClick={() => void handleOpenBrowse(browserTarget, entry.path)}
                 className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
-                <span className="truncate">{entry.name}</span>
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <FolderOpen className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <span className="truncate">{entry.name}</span>
+                </span>
                 {entry.has_session_json ? (
                   <Badge variant="neutral">session.json</Badge>
                 ) : null}
               </button>
             ))}
-            {browseData.entries.length === 0 ? (
+            {browserTarget === "csv" && Array.isArray(browseData.files)
+              ? browseData.files.map((file) => (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => {
+                      updateCsvPath(file.path);
+                      setBrowserTarget(null);
+                    }}
+                    className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <FileText className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                      <span className="truncate">{file.name}</span>
+                    </span>
+                    <Badge variant="neutral" className="uppercase">
+                      {file.ext}
+                    </Badge>
+                  </button>
+                ))
+              : null}
+            {browseData.entries.length === 0 &&
+            !(browserTarget === "csv" && browseData.files && browseData.files.length > 0) ? (
               <p className="px-2 py-2 text-[11px] text-[var(--text-muted)]">
-                No subdirectories here ({browseData.n_files_here} files).
+                No matching items here ({browseData.n_files_here} files).
               </p>
             ) : null}
           </div>

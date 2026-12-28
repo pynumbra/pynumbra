@@ -1,4 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from "react";
+import { Badge } from "@/components/ui/badge";
 import type { AnalyticsPayload, FindingItem, TabularPayload } from "@/lib/types";
 import { AnalyticsOverviewTab } from "./analytics/OverviewTab";
 import { SurvivalTab } from "./analytics/SurvivalTab";
@@ -20,9 +21,15 @@ export interface AnalyticsViewProps {
   analytics: AnalyticsPayload | null;
   tabular: TabularPayload | null;
   findings: FindingItem[];
+  isSyntheticDemo?: boolean;
 }
 
-export function AnalyticsView({ analytics, tabular, findings }: AnalyticsViewProps) {
+export function AnalyticsView({
+  analytics,
+  tabular,
+  findings,
+  isSyntheticDemo = false,
+}: AnalyticsViewProps) {
   const [activeTab, setActiveTab] = useState<AnalyticsTabId>("overview");
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -57,9 +64,16 @@ export function AnalyticsView({ analytics, tabular, findings }: AnalyticsViewPro
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-          Survival &amp; Analytics
-        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            Survival &amp; Analytics
+          </h1>
+          {isSyntheticDemo ? (
+            <Badge variant="neutral" data-testid="analytics-synthetic-demo-badge">
+              SYNTHETIC DEMO
+            </Badge>
+          ) : null}
+        </div>
         <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
           Backend-computed Kaplan–Meier curves, multi-site survival &amp; LSO recalibration,
           separate binary and survival decision curves, calibration reliability, and dose/DVH

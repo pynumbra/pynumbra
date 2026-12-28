@@ -1,0 +1,842 @@
+import { Download, Layers, Loader2, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { exportSlicer, fetchSlice, fetchVoxel } from "@/lib/api";
+import { formatDecimal, formatShape, formatSpacing } from "@/lib/format";
+import { formatErrorCodeLabel, renderMprPlaneCanvas } from "@/lib/mprCanvas";
+import type {
+  CaseSummary,
+  OverviewPayload,
+  OverlayMeta,
+  SlicePayload,
+  VoxelPayload,
+  WorkspaceStatusPayload,
+} from "@/lib/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Select } from "@/components/ui/input";
+
+export interface MprViewProps {
+  overview: OverviewPayload;
+  status: WorkspaceStatusPayload | null;
+  hasImaging: boolean;
+  onOpenLoadData: () => void;
+}
+
+type PlaneName = "axial" | "coronal" | "sagittal";
+
+interface WindowPreset {
+  id: string;
+  label: string;
+  center: number;
+  width: number;
+}
+
+const HU_PRESETS: WindowPreset[] = [
+  { id: "soft_tissue", label: "Soft Tissue (40/400)", center: 40, width: 400 },
+  { id: "lung", label: "Lung (-600/1500)", center: -600, width: 1500 },
+  { id: "bone", label: "Bone (300/1500)", center: 300, width: 1500 },
+  { id: "brain", label: "Brain (40/80)", center: 40, width: 80 },
+];
+
+const PLANE_META: Record<
+  PlaneName,
+  {
+    label: string;
+    accentColor: string;
+    rowColor: string;
+    colColor: string;
+    top: string;
+    bottom: string;
+    left: string;
+    right: string;
+  }
+> = {
+  axial: {
+    label: "Axial",
+    accentColor: "#f43f5e",
+    rowColor: "#10b981",
+    colColor: "#f59e0b",
+    top: "A",
+    bottom: "P",
+    left: "R",
+    right: "L",
+  },
+  coronal: {
+    label: "Coronal",
+    accentColor: "#10b981",
+    rowColor: "#f43f5e",
+    colColor: "#f59e0b",
+    top: "S",
+    bottom: "I",
+    left: "R",
+    right: "L",
+  },
+  sagittal: {
+    label: "Sagittal",
+    accentColor: "#f59e0b",
+    rowColor: "#f43f5e",
+    colColor: "#10b981",
+    top: "S",
+    bottom: "I",
+    left: "A",
+    right: "P",
+  },
+};
+
+function overlayEntriesFromCase(c: CaseSummary | undefined): Array<[string, OverlayMeta]> {
+  if (!c || !c.available_overlays) return [];
+  if (Array.isArray(c.available_overlays)) {
+    return c.available_overlays.map((k) => [k, { label: k }]);
+  }
+  return Object.entries(c.available_overlays).sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprViewProps) {
+  const cases = overview.cases;
+  const [selectedCaseId, setSelectedCaseId] = useState<string>(cases[0]?.case_id ?? "");
+  useEffect(() => {
+    if (cases.length > 0 && !cases.some((c) => c.case_id === selectedCaseId)) {
+      setSelectedCaseId(cases[0]?.case_id ?? "");
+    }
+  }, [cases, selectedCaseId]);
+
+  const activeCase = useMemo(
+    () => cases.find((c) => c.case_id === selectedCaseId),
+    [cases, selectedCaseId],
+  );
+
+  const overlayEntries = useMemo(() => overlayEntriesFromCase(activeCase), [activeCase]);
+  const maskKeys = activeCase?.available_reference_masks ?? [];
+
+  const [crosshair, setCrosshair] = useState<[number, number, number]>([0, 0, 0]);
+  const [selectedMask, setSelectedMask] = useState<string>("");
+  const [selectedOverlay, setSelectedOverlay] = useState<string>("none");
+  const [showRefMask, setShowRefMask] = useState(true);
+  const [showPredMask, setShowPredMask] = useState(true);
+  const [showErrorMap, setShowErrorMap] = useState(false);
+  const [overlayOpacity, setOverlayOpacity] = useState(0.5);
+  const [zoom, setZoom] = useState(1);
+
+  const [winCenter, setWinCenter] = useState<number>(40);
+  const [winWidth, setWinWidth] = useState<number>(400);
+  const [windowInitializedFor, setWindowInitializedFor] = useState<string>("");
+
+  const [slices, setSlices] = useState<Record<PlaneName, SlicePayload | null>>({
+    axial: null,
+    coronal: null,
+    sagittal: null,
+  });
+  const [voxel, setVoxel] = useState<VoxelPayload | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Slicer export state
+  const [slicerOutDir, setSlicerOutDir] = useState("");
+  const [slicerOverwrite, setSlicerOverwrite] = useState(false);
+  const [slicerBusy, setSlicerBusy] = useState(false);
+  const [slicerMsg, setSlicerMsg] = useState<string | null>(null);
+  const [slicerError, setSlicerError] = useState<string | null>(null);
+
+  const canvasRefs = useRef<Record<PlaneName, HTMLCanvasElement | null>>({
+    axial: null,
+    coronal: null,
+    sagittal: null,
+  });
+  const draggingPlaneRef = useRef<PlaneName | null>(null);
+
+  // Reset per-case defaults when switching case
+  useEffect(() => {
+    if (!activeCase) return;
+    const shape = activeCase.shape;
+    const init = activeCase.initial_crosshair;
+    const s = init?.s ?? Math.floor((shape[0] ?? 1) / 2);
+    const r = init?.r ?? Math.floor((shape[1] ?? 1) / 2);
+    const c = init?.c ?? Math.floor((shape[2] ?? 1) / 2);
+    setCrosshair([
+      Math.max(0, Math.min((shape[0] ?? 1) - 1, s)),
+      Math.max(0, Math.min((shape[1] ?? 1) - 1, r)),
+      Math.max(0, Math.min((shape[2] ?? 1) - 1, c)),
+    ]);
+    setSelectedMask(activeCase.default_reference_mask_key ?? maskKeys[0] ?? "");
+    setSelectedOverlay("none");
+    setWindowInitializedFor("");
+    setSlicerMsg(null);
+    setSlicerError(null);
+  }, [activeCase?.case_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [curS, curR, curC] = crosshair;
+
+  // Fetch all 3 orthogonal planes from backend
+  useEffect(() => {
+    if (!hasImaging || !selectedCaseId) return;
+    let cancelled = false;
+    setLoading(true);
+    setErrorMsg(null);
+    const opts = {
+      overlay: selectedOverlay || "none",
+      mask: selectedMask || undefined,
+    };
+    Promise.all([
+      fetchSlice(selectedCaseId, "axial", { ...opts, index: curS }),
+      fetchSlice(selectedCaseId, "coronal", { ...opts, index: curR }),
+      fetchSlice(selectedCaseId, "sagittal", { ...opts, index: curC }),
+    ])
+      .then(([ax, co, sa]) => {
+        if (cancelled) return;
+        setSlices({ axial: ax, coronal: co, sagittal: sa });
+        if (windowInitializedFor !== selectedCaseId) {
+          const unit = (ax.intensity_unit ?? "").toUpperCase();
+          if (unit === "HU") {
+            setWinCenter(40);
+            setWinWidth(400);
+          } else {
+            const lo = ax.volume_min;
+            const hi = ax.volume_max;
+            setWinCenter(Number(((lo + hi) / 2).toFixed(2)));
+            setWinWidth(Math.max(1e-3, Number((hi - lo).toFixed(2))));
+          }
+          setWindowInitializedFor(selectedCaseId);
+        }
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load MPR slice payloads.");
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasImaging, selectedCaseId, curS, curR, curC, selectedOverlay, selectedMask, windowInitializedFor]);
+
+  // Fetch backend LPS voxel readout for active crosshair
+  useEffect(() => {
+    if (!hasImaging || !selectedCaseId) return;
+    let cancelled = false;
+    fetchVoxel(selectedCaseId, curS, curR, curC, selectedMask || undefined)
+      .then((res) => {
+        if (!cancelled) setVoxel(res);
+      })
+      .catch(() => {
+        if (!cancelled) setVoxel(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasImaging, selectedCaseId, curS, curR, curC, selectedMask]);
+
+  // Imperatively paint HTML5 <canvas> buffers whenever slice or display params update
+  useEffect(() => {
+    const planes: PlaneName[] = ["axial", "coronal", "sagittal"];
+    for (const plane of planes) {
+      const canvas = canvasRefs.current[plane];
+      const payload = slices[plane];
+      if (!canvas || !payload) continue;
+      const meta = PLANE_META[plane];
+      const chRow = plane === "axial" ? curR : curS;
+      const chCol = plane === "sagittal" ? curR : curC;
+      renderMprPlaneCanvas(canvas, {
+        baseImage: payload.image,
+        windowCenter: winCenter,
+        windowWidth: winWidth,
+        flipVertical: payload.flip_vertical,
+        referenceMask: payload.reference_mask,
+        predictionMask: payload.prediction_mask,
+        errorMap: payload.error_map,
+        overlayMap: payload.overlay_map,
+        overlayMin: payload.overlay_min,
+        overlayMax: payload.overlay_max,
+        overlayColormap: payload.overlay_meta?.colormap ?? "turbo",
+        showRefMask,
+        showPredMask,
+        showErrorMap,
+        showOverlay: selectedOverlay !== "none" && payload.overlay_map !== null,
+        overlayOpacity,
+        crosshairRow: Math.round(chRow / Math.max(1, payload.stride_r)),
+        crosshairCol: Math.round(chCol / Math.max(1, payload.stride_c)),
+        crosshairColorRow: meta.rowColor,
+        crosshairColorCol: meta.colColor,
+      });
+    }
+  }, [
+    slices,
+    winCenter,
+    winWidth,
+    showRefMask,
+    showPredMask,
+    showErrorMap,
+    selectedOverlay,
+    overlayOpacity,
+    curS,
+    curR,
+    curC,
+  ]);
+
+  const updateCrosshairFromCanvas = useCallback(
+    (plane: PlaneName, clientX: number, clientY: number) => {
+      const canvas = canvasRefs.current[plane];
+      const payload = slices[plane];
+      if (!canvas || !payload) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const fx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const fy = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      const dispRow = Math.min(payload.height - 1, Math.floor(fy * payload.height));
+      const srcRow = payload.flip_vertical ? payload.height - 1 - dispRow : dispRow;
+      const srcCol = Math.min(payload.width - 1, Math.floor(fx * payload.width));
+
+      const shape = payload.shape_3d;
+      const maxS = Math.max(0, (shape[0] ?? 1) - 1);
+      const maxR = Math.max(0, (shape[1] ?? 1) - 1);
+      const maxC = Math.max(0, (shape[2] ?? 1) - 1);
+      const fullRow = srcRow * Math.max(1, payload.stride_r);
+      const fullCol = srcCol * Math.max(1, payload.stride_c);
+
+      setCrosshair(([prevS, prevR, prevC]) => {
+        if (plane === "axial") {
+          return [prevS, Math.min(maxR, fullRow), Math.min(maxC, fullCol)];
+        }
+        if (plane === "coronal") {
+          return [Math.min(maxS, fullRow), prevR, Math.min(maxC, fullCol)];
+        }
+        return [Math.min(maxS, fullRow), Math.min(maxR, fullCol), prevC];
+      });
+    },
+    [slices],
+  );
+
+  const handleAutoWindow = () => {
+    const ax = slices.axial;
+    if (!ax) return;
+    setWinCenter(Number(((ax.volume_min + ax.volume_max) / 2).toFixed(2)));
+    setWinWidth(Math.max(1e-3, Number((ax.volume_max - ax.volume_min).toFixed(2))));
+  };
+
+  const handleExportSlicer = async () => {
+    if (!selectedCaseId) return;
+    if (!slicerOutDir.trim()) {
+      setSlicerError("Enter an output directory path for the 3D Slicer NIfTI bundle.");
+      return;
+    }
+    setSlicerBusy(true);
+    setSlicerError(null);
+    setSlicerMsg(null);
+    try {
+      const res = await exportSlicer({
+        case_id: selectedCaseId,
+        output_dir: slicerOutDir.trim(),
+        overwrite: slicerOverwrite,
+      });
+      setSlicerMsg(
+        `Exported 3D Slicer bundle for ${res.case_id ?? selectedCaseId} (overwrite=${String(slicerOverwrite)}).`,
+      );
+    } catch (err) {
+      setSlicerError(err instanceof Error ? err.message : "3D Slicer export failed.");
+    } finally {
+      setSlicerBusy(false);
+    }
+  };
+
+  if (!hasImaging || cases.length === 0) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center gap-2">
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            3-View MPR
+          </h1>
+          <Badge variant="neutral">Imaging unavailable</Badge>
+        </div>
+        <Card>
+          <CardContent className="flex flex-col items-start gap-3 p-6">
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <Layers className="h-4 w-4 text-[var(--text-muted)]" />
+              <span>No spatial imaging volumes in active session</span>
+            </div>
+            <p className="max-w-xl text-xs text-[var(--text-secondary)]">
+              This workspace is currently in tabular-only mode. Load a local DICOM study or
+              switch to a synthetic imaging preset to inspect orthogonal slices, masks, and dose
+              overlays.
+            </p>
+            <Button variant="default" size="sm" onClick={onOpenLoadData}>
+              Load Imaging Data
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const maxS = Math.max(0, (activeCase?.shape[0] ?? 1) - 1);
+  const maxR = Math.max(0, (activeCase?.shape[1] ?? 1) - 1);
+  const maxC = Math.max(0, (activeCase?.shape[2] ?? 1) - 1);
+  const isHu = (activeCase?.intensity_unit ?? "").toUpperCase() === "HU";
+  const canExportSlicer = status?.can_export_slicer ?? false;
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+              3-View MPR
+            </h1>
+            {overview.is_synthetic_demo ? <Badge variant="neutral">SYNTHETIC DEMO</Badge> : null}
+            {activeCase?.coordinate_system ? (
+              <Badge variant="neutral" className="font-mono">
+                {activeCase.coordinate_system} · mm
+              </Badge>
+            ) : null}
+            {activeCase?.intensity_unit ? (
+              <Badge variant="neutral" className="font-mono">
+                {activeCase.intensity_unit}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Synchronized axial, coronal, and sagittal HTML5 canvas planes honoring physical voxel
+            aspect ratio and backend LPS coordinates.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            aria-label="Select imaging case"
+            value={selectedCaseId}
+            onChange={(e) => setSelectedCaseId(e.target.value)}
+            className="w-44"
+          >
+            {cases.map((c) => (
+              <option key={c.case_id} value={c.case_id}>
+                {c.case_id}
+              </option>
+            ))}
+          </Select>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setZoom(1)}
+            title="Reset zoom to 100%"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Zoom
+          </Button>
+        </div>
+      </div>
+
+      {errorMsg ? (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] px-3 py-2 text-xs text-[var(--sem-error-text)]"
+        >
+          {errorMsg}
+        </div>
+      ) : null}
+
+      {/* Controls Bar */}
+      <Card>
+        <CardContent className="grid gap-4 p-3.5 lg:grid-cols-4">
+          {/* Overlays & masks */}
+          <div className="space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Masks &amp; Overlays
+            </p>
+            <div className="grid gap-2">
+              <Select
+                aria-label="Reference GT or SEG mask"
+                value={selectedMask}
+                onChange={(e) => setSelectedMask(e.target.value)}
+              >
+                {maskKeys.length === 0 ? <option value="">(No reference mask)</option> : null}
+                {maskKeys.map((mk) => (
+                  <option key={mk} value={mk}>
+                    GT Mask: {mk}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                aria-label="Scalar overlay map"
+                value={selectedOverlay}
+                onChange={(e) => setSelectedOverlay(e.target.value)}
+              >
+                <option value="none">Overlay: None</option>
+                {overlayEntries.map(([key, meta]) => (
+                  <option key={key} value={key}>
+                    {meta.label || key}
+                    {meta.intensity_unit ? ` (${meta.intensity_unit})` : ""}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {/* Toggles */}
+          <div className="space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Layer Visibility
+            </p>
+            <div className="grid grid-cols-2 gap-1.5 text-xs">
+              <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={showRefMask}
+                  onChange={(e) => setShowRefMask(e.target.checked)}
+                />
+                <span>GT / SEG</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={showPredMask}
+                  onChange={(e) => setShowPredMask(e.target.checked)}
+                  disabled={!activeCase?.has_prediction_mask}
+                />
+                <span>Prediction</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={showErrorMap}
+                  onChange={(e) => setShowErrorMap(e.target.checked)}
+                  disabled={!activeCase?.has_error_map}
+                />
+                <span>Error Map</span>
+              </label>
+              <div className="col-span-2 flex items-center gap-2 pt-0.5 text-[11px] text-[var(--text-muted)]">
+                <span>Opacity</span>
+                <input
+                  type="range"
+                  aria-label="Overlay opacity"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={overlayOpacity}
+                  onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+                  className="flex-1"
+                />
+                <span className="w-8 text-right font-mono tabular-nums">
+                  {Math.round(overlayOpacity * 100)}%
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Window / Level */}
+          <div className="space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Window / Level &amp; Zoom
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-0.5 text-[10px] text-[var(--text-muted)]">
+                <span>Level (Center)</span>
+                <Input
+                  type="number"
+                  value={winCenter}
+                  onChange={(e) => setWinCenter(Number(e.target.value))}
+                  className="h-7 font-mono text-xs tabular-nums"
+                />
+              </label>
+              <label className="space-y-0.5 text-[10px] text-[var(--text-muted)]">
+                <span>Width</span>
+                <Input
+                  type="number"
+                  value={winWidth}
+                  min={0.001}
+                  onChange={(e) => setWinWidth(Math.max(0.001, Number(e.target.value)))}
+                  className="h-7 font-mono text-xs tabular-nums"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {isHu
+                ? HU_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setWinCenter(p.center);
+                        setWinWidth(p.width);
+                      }}
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {p.label.split(" ")[0]}
+                    </button>
+                  ))
+                : null}
+              <button
+                type="button"
+                onClick={handleAutoWindow}
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Auto
+              </button>
+              <label className="ml-auto inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                <span>Zoom</span>
+                <input
+                  type="range"
+                  aria-label="Zoom factor"
+                  min={1}
+                  max={2.5}
+                  step={0.1}
+                  value={zoom}
+                  onChange={(e) => setZoom(Number(e.target.value))}
+                  className="w-16"
+                />
+                <span className="font-mono tabular-nums">{zoom.toFixed(1)}×</span>
+              </label>
+            </div>
+          </div>
+
+          {/* LPS Voxel Readout */}
+          <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5 text-[11px] tabular-nums">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Crosshair Readout (LPS)
+            </p>
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Index (s,r,c):</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                ({curS}, {curR}, {curC})
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">LPS (mm):</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                {voxel
+                  ? `(${formatDecimal(voxel.lps_mm[0], 1)}, ${formatDecimal(voxel.lps_mm[1], 1)}, ${formatDecimal(voxel.lps_mm[2], 1)})`
+                  : "—"}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Intensity:</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                {voxel ? `${formatDecimal(voxel.intensity, 2)} ${voxel.intensity_unit}` : "—"}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Masks / Err:</span>
+              <span className="font-mono text-[var(--text-primary)]">
+                {voxel
+                  ? `GT:${voxel.in_reference_mask ? "1" : "0"} · P:${voxel.in_prediction_mask ? "1" : "0"} · ${formatErrorCodeLabel(voxel.error_code)}`
+                  : "—"}
+              </span>
+            </div>
+            {voxel && selectedOverlay !== "none" && voxel.overlays[selectedOverlay] ? (
+              <div className="flex justify-between gap-2">
+                <span className="text-[var(--text-secondary)]">Overlay:</span>
+                <span className="font-mono text-[var(--text-primary)]">
+                  {formatDecimal(voxel.overlays[selectedOverlay].value, 3)}{" "}
+                  {voxel.overlays[selectedOverlay].unit}
+                </span>
+              </div>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 3-Plane Canvas Grid */}
+      <div className="grid gap-4 xl:grid-cols-3">
+        {(["axial", "coronal", "sagittal"] as PlaneName[]).map((plane) => {
+          const meta = PLANE_META[plane];
+          const payload = slices[plane];
+          const idx = plane === "axial" ? curS : plane === "coronal" ? curR : curC;
+          const maxIdx = plane === "axial" ? maxS : plane === "coronal" ? maxR : maxC;
+          const aspectRatio =
+            payload && payload.physical_height_mm > 0
+              ? payload.physical_width_mm / payload.physical_height_mm
+              : 1;
+
+          return (
+            <Card key={plane} data-testid={`mpr-plane-${plane}`}>
+              <CardHeader className="py-2.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: meta.accentColor }}
+                    aria-hidden="true"
+                  />
+                  <CardTitle>{meta.label}</CardTitle>
+                  {loading ? <Loader2 className="h-3 w-3 animate-spin text-[var(--text-muted)]" /> : null}
+                </div>
+                <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                  {idx} / {maxIdx}
+                  {payload
+                    ? ` · ${formatDecimal(payload.physical_width_mm, 0)}×${formatDecimal(payload.physical_height_mm, 0)} mm`
+                    : ""}
+                </span>
+              </CardHeader>
+              <CardContent className="space-y-2.5 p-3">
+                <div
+                  className="relative flex h-64 w-full items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-black select-none"
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    const delta = e.deltaY > 0 ? 1 : -1;
+                    setCrosshair(([s, r, c]) => {
+                      if (plane === "axial") return [Math.max(0, Math.min(maxS, s + delta)), r, c];
+                      if (plane === "coronal") return [s, Math.max(0, Math.min(maxR, r + delta)), c];
+                      return [s, r, Math.max(0, Math.min(maxC, c + delta))];
+                    });
+                  }}
+                >
+                  {/* Anatomical orientation markers */}
+                  <span className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                    {meta.top}
+                  </span>
+                  <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                    {meta.bottom}
+                  </span>
+                  <span className="pointer-events-none absolute left-1 top-1/2 -translate-y-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                    {meta.left}
+                  </span>
+                  <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 z-10 rounded bg-black/60 px-1 font-mono text-[10px] font-semibold text-white">
+                    {meta.right}
+                  </span>
+
+                  <canvas
+                    ref={(el) => {
+                      canvasRefs.current[plane] = el;
+                    }}
+                    aria-label={`${meta.label} slice canvas`}
+                    style={{
+                      aspectRatio: `${aspectRatio}`,
+                      maxWidth: "100%",
+                      maxHeight: "100%",
+                      height: aspectRatio < 1 ? "100%" : "auto",
+                      width: aspectRatio >= 1 ? "100%" : "auto",
+                      transform: `scale(${zoom})`,
+                      imageRendering: "pixelated",
+                    }}
+                    className="cursor-crosshair"
+                    onMouseDown={(e) => {
+                      draggingPlaneRef.current = plane;
+                      updateCrosshairFromCanvas(plane, e.clientX, e.clientY);
+                    }}
+                    onMouseMove={(e) => {
+                      if (draggingPlaneRef.current === plane) {
+                        updateCrosshairFromCanvas(plane, e.clientX, e.clientY);
+                      }
+                    }}
+                    onMouseUp={() => {
+                      draggingPlaneRef.current = null;
+                    }}
+                    onMouseLeave={() => {
+                      draggingPlaneRef.current = null;
+                    }}
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    aria-label={`${meta.label} slice index`}
+                    min={0}
+                    max={maxIdx}
+                    value={idx}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setCrosshair(([s, r, c]) => {
+                        if (plane === "axial") return [next, r, c];
+                        if (plane === "coronal") return [s, next, c];
+                        return [s, r, next];
+                      });
+                    }}
+                    className="flex-1"
+                  />
+                  <span className="w-10 text-right font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                    {idx}
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })}
+      </div>
+
+      {/* Error Map Legend & Case Metadata */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="py-2.5">
+            <CardTitle>Overlay &amp; Error Map Legend</CardTitle>
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+              {activeCase ? `${formatShape(activeCase.shape)} · ${formatSpacing(activeCase.spacing_mm)}` : ""}
+            </span>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2 text-[11px]">
+            <Badge variant="neutral">GT / SEG: Sky Tint</Badge>
+            <Badge variant="neutral">Prediction: Emerald Contour</Badge>
+            <Badge variant="pass">1 = TP</Badge>
+            <Badge variant="warning">2 = FP</Badge>
+            <Badge variant="error">3 = FN</Badge>
+            <Badge variant="neutral" className="font-mono">
+              255 = UNEVALUATED (Hatched)
+            </Badge>
+            {activeCase?.rtplan_summary ? (
+              <Badge variant="neutral">RTPLAN metadata present (read-only)</Badge>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        {/* 3D Slicer Export (UC-005) */}
+        <Card>
+          <CardHeader className="py-2.5">
+            <CardTitle>3D Slicer Export (NIfTI-1 Bundle)</CardTitle>
+            <Badge variant={canExportSlicer ? "neutral" : "warning"}>
+              {canExportSlicer ? "Available" : "Unavailable"}
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {!canExportSlicer ? (
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                3D Slicer export is disabled in this server instance (launch via{" "}
+                <code>pynumbra studio</code> with the <code>[nifti]</code> extra installed).
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+                  <Input
+                    aria-label="3D Slicer output directory"
+                    value={slicerOutDir}
+                    onChange={(e) => setSlicerOutDir(e.target.value)}
+                    placeholder="/path/to/slicer_bundle"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={slicerBusy}
+                    onClick={() => void handleExportSlicer()}
+                    data-testid="btn-export-slicer"
+                  >
+                    {slicerBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    3D Slicer Export
+                  </Button>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={slicerOverwrite}
+                    onChange={(e) => setSlicerOverwrite(e.target.checked)}
+                  />
+                  <span>Overwrite existing files (default: false)</span>
+                </label>
+                {slicerError ? (
+                  <p role="alert" className="text-[11px] text-[var(--sem-error-text)]">
+                    {slicerError}
+                  </p>
+                ) : null}
+                {slicerMsg ? (
+                  <p role="status" className="text-[11px] text-[var(--sem-pass-text)]">
+                    {slicerMsg}
+                  </p>
+                ) : null}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

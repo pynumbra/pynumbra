@@ -3885,3 +3885,100 @@ def test_studio_track_a_b_tab4_tab5_renderers_and_node_probes() -> None:
     an = demo.analytics_payload()
     for key in ("site_survival", "survival_dca", "survival_recalibration"):
         assert key in an
+
+
+def test_studio_browse_include_files_filters_tabular_extensions(tmp_path: Path) -> None:
+    """``GET /api/workspace/browse?include_files=1`` lists only visible .csv/.json files."""
+    (tmp_path / "cohort.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    (tmp_path / "study.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("ignore", encoding="utf-8")
+    (tmp_path / ".hidden.csv").write_text("x\n1\n", encoding="utf-8")
+    (tmp_path / "subdir").mkdir()
+
+    ws = StudioWorkspace(build_demo_session())
+    server = create_studio_server(ws, port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Default omits files key
+        url_default = (
+            f"http://127.0.0.1:{port}/api/workspace/browse?path={urllib.parse.quote(str(tmp_path))}"
+        )
+        with urllib.request.urlopen(url_default, timeout=5) as resp:
+            payload_default = json.loads(resp.read().decode("utf-8"))
+        assert "files" not in payload_default
+        assert [e["name"] for e in payload_default["entries"]] == ["subdir"]
+
+        # include_files=1 returns only non-hidden .csv and .json files
+        url_files = f"{url_default}&include_files=1"
+        with urllib.request.urlopen(url_files, timeout=5) as resp:
+            payload_files = json.loads(resp.read().decode("utf-8"))
+        names = [f["name"] for f in payload_files["files"]]
+        assert names == ["cohort.csv", "study.json"]
+        assert {f["ext"] for f in payload_files["files"]} == {"csv", "json"}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_generate_multisite_cohort_csv_example_exercises_inspect_and_track_ab(
+    tmp_path: Path,
+) -> None:
+    """Synthetic multi-site CSV recipe passes inspect_csv_header and Track A/B loading."""
+    import importlib.util
+
+    from pynumbra.cli.main import _assemble_tabular_studio_session
+    from pynumbra.studio.workspace import inspect_csv_header
+
+    script_path = Path("examples/generate_multisite_cohort_csv.py")
+    spec = importlib.util.spec_from_file_location("gen_multisite", script_path)
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    out_csv = tmp_path / "multisite.csv"
+    mod.generate_multisite_cohort_csv(out_csv, n_samples=90, seed=42)
+    inspected = inspect_csv_header(str(out_csv))
+    assert inspected["headers"] == [
+        "patient_id",
+        "site",
+        "stage",
+        "os_months",
+        "os_event",
+        "label",
+        "score",
+        "age_years",
+        "tumor_volume_cc",
+    ]
+    mapping = inspected["suggested_mapping"]
+    assert mapping["patient_col"] == "patient_id"
+    assert mapping["site_col"] == "site"
+    assert mapping["time_col"] == "os_months"
+    assert mapping["event_col"] == "os_event"
+    assert mapping["label_col"] == "label"
+    assert mapping["score_col"] == "score"
+    assert mapping["subgroup_col"] == "stage"
+
+    session = _assemble_tabular_studio_session(
+        out_csv,
+        fmt="csv",
+        patient_col="patient_id",
+        site_col="site",
+        subgroup_col="stage",
+        time_col="os_months",
+        event_col="os_event",
+        label_col="label",
+        score_col="score",
+        time_unit="months",
+        survival_horizon=24.0,
+    )
+    tab = session.tabular_payload()
+    assert tab is not None
+    assert tab["cohort_audit"]["sites"] == ["site_a", "site_b", "site_c"]
+    an = session.analytics_payload()
+    assert an["site_survival"] is not None
+    assert an["survival_dca"] is not None
+    assert an["survival_recalibration"] is not None

@@ -1,13 +1,15 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatDecimal } from "@/lib/format";
 import { ChartFrame } from "./ChartFrame";
 import {
   buildLinearTicks,
+  buildStepPath,
   CHART_COLORS,
   DEFAULT_CHART_PADDING,
   finiteBounds,
   formatTick,
   scaleLinear,
+  useChartWidth,
 } from "./chartUtils";
 
 export interface LineCurveSeries {
@@ -17,6 +19,8 @@ export interface LineCurveSeries {
   y: number[];
   color?: string;
   dashed?: boolean;
+  dashArray?: string;
+  stepMode?: "linear" | "pre" | "post";
 }
 
 export interface LineCurveMarker {
@@ -35,10 +39,14 @@ export interface LineCurveChartProps {
   xDomain?: [number, number];
   yDomain?: [number, number];
   diagonalRef?: boolean;
+  diagonalRefLabel?: string;
   horizontalZero?: boolean;
+  horizontalRef?: { value: number; label: string; dashArray?: string };
   markers?: LineCurveMarker[];
   verticalRef?: { value: number; label: string };
+  clipNote?: string;
   emptyMessage?: string;
+  height?: number;
 }
 
 export function LineCurveChart({
@@ -50,18 +58,24 @@ export function LineCurveChart({
   xDomain,
   yDomain,
   diagonalRef = false,
+  diagonalRefLabel,
   horizontalZero = false,
+  horizontalRef,
   markers,
   verticalRef,
+  clipNote,
   emptyMessage,
+  height = 250,
 }: LineCurveChartProps) {
-  const width = 640;
-  const height = 270;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const width = useChartWidth(containerRef, 640);
   const pad = DEFAULT_CHART_PADDING;
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
+  const plotW = Math.max(120, width - pad.left - pad.right);
+  const plotH = Math.max(120, height - pad.top - pad.bottom);
 
   const [hovered, setHovered] = useState<{
+    seriesId: string;
+    pointIndex: number;
     seriesLabel: string;
     x: number;
     y: number;
@@ -79,6 +93,7 @@ export function LineCurveChart({
   const allX = nonEmptySeries.flatMap((s) => s.x);
   const allY = nonEmptySeries.flatMap((s) => s.y);
   if (horizontalZero) allY.push(0);
+  if (horizontalRef && Number.isFinite(horizontalRef.value)) allY.push(horizontalRef.value);
   if (verticalRef && Number.isFinite(verticalRef.value)) allX.push(verticalRef.value);
 
   const [xMin, xMax] = xDomain ?? finiteBounds(allX, 0, 1);
@@ -90,18 +105,30 @@ export function LineCurveChart({
   const xTicks = buildLinearTicks(xMin, xMax, 6);
   const yTicks = buildLinearTicks(yMin, yMax, 5);
 
-  const legend = nonEmptySeries.map((s, idx) => ({
-    label: s.label,
-    color: s.color ?? CHART_COLORS[idx % CHART_COLORS.length] ?? "var(--chart-1)",
-    dashed: s.dashed,
-  }));
+  const legend = [
+    ...nonEmptySeries.map((s, idx) => ({
+      label: s.label,
+      color: s.color ?? CHART_COLORS[idx % CHART_COLORS.length] ?? "var(--chart-1)",
+      dashed: s.dashed,
+      dashArray: s.dashArray,
+    })),
+    ...(diagonalRef && diagonalRefLabel
+      ? [{ label: diagonalRefLabel, color: "var(--chart-ref)", dashArray: "4 4" }]
+      : []),
+    ...(horizontalRef
+      ? [{ label: horizontalRef.label, color: "var(--chart-ref)", dashArray: horizontalRef.dashArray ?? "4 4" }]
+      : []),
+  ];
+
+  const effectiveDesc = [description, clipNote].filter(Boolean).join(" · ") || undefined;
 
   return (
     <ChartFrame
       title={title}
-      description={description}
+      description={effectiveDesc}
       width={width}
       height={height}
+      containerRef={containerRef}
       legend={legend}
       readout={
         hovered ? (
@@ -210,6 +237,29 @@ export function LineCurveChart({
         />
       ) : null}
 
+      {horizontalRef && Number.isFinite(horizontalRef.value) && horizontalRef.value >= yMin && horizontalRef.value <= yMax ? (
+        <g data-testid="horizontal-ref-line">
+          <line
+            x1={pad.left}
+            x2={pad.left + plotW}
+            y1={toY(horizontalRef.value)}
+            y2={toY(horizontalRef.value)}
+            stroke="var(--chart-ref)"
+            strokeWidth="1.25"
+            strokeDasharray={horizontalRef.dashArray ?? "4 4"}
+          />
+          <text
+            x={pad.left + plotW - 4}
+            y={Math.max(pad.top + 11, toY(horizontalRef.value) - 4)}
+            textAnchor="end"
+            fill="var(--chart-ref)"
+            fontSize="10"
+          >
+            {horizontalRef.label}
+          </text>
+        </g>
+      ) : null}
+
       {horizontalZero && yMin <= 0 && yMax >= 0 ? (
         <line
           x1={pad.left}
@@ -242,7 +292,7 @@ export function LineCurveChart({
             y={pad.top + 12}
             textAnchor={toX(verticalRef.value) > pad.left + plotW * 0.72 ? "end" : "start"}
             fill="var(--sem-warning-text)"
-            fontSize="9.5"
+            fontSize="10"
           >
             {verticalRef.label}
           </text>
@@ -252,18 +302,31 @@ export function LineCurveChart({
       {nonEmptySeries.map((s, idx) => {
         const color = s.color ?? CHART_COLORS[idx % CHART_COLORS.length] ?? "var(--chart-1)";
         const len = Math.min(s.x.length, s.y.length);
-        const pts: Array<{ px: number; py: number; x: number; y: number }> = [];
+        const pts: Array<{ px: number; py: number; x: number; y: number; clipped: boolean }> = [];
         for (let i = 0; i < len; i++) {
           const xv = s.x[i];
           const yv = s.y[i];
           if (typeof xv !== "number" || typeof yv !== "number" || !Number.isFinite(xv) || !Number.isFinite(yv)) {
             continue;
           }
-          pts.push({ px: toX(xv), py: toY(yv), x: xv, y: yv });
+          const clampedY = Math.max(yMin, Math.min(yMax, yv));
+          pts.push({
+            px: toX(xv),
+            py: toY(clampedY),
+            x: xv,
+            y: yv,
+            clipped: yv < yMin || yv > yMax,
+          });
         }
-        const path = pts
-          .map((pt, pi) => `${pi === 0 ? "M" : "L"} ${pt.px.toFixed(2)} ${pt.py.toFixed(2)}`)
-          .join(" ");
+        const path =
+          s.stepMode === "pre" || s.stepMode === "post"
+            ? buildStepPath(
+                pts.map((pt) => ({ x: pt.px, y: pt.py })),
+                s.stepMode,
+              )
+            : pts
+                .map((pt, pi) => `${pi === 0 ? "M" : "L"} ${pt.px.toFixed(2)} ${pt.py.toFixed(2)}`)
+                .join(" ");
         const stride = pts.length > 35 ? Math.ceil(pts.length / 35) : 1;
 
         return (
@@ -274,24 +337,32 @@ export function LineCurveChart({
                 fill="none"
                 stroke={color}
                 strokeWidth="2"
-                strokeDasharray={s.dashed ? "5 3" : undefined}
+                strokeDasharray={s.dashArray ?? (s.dashed ? "5 3" : undefined)}
+                data-step-mode={s.stepMode ?? "linear"}
               />
             ) : null}
             {pts.map((pt, pi) => {
               if (pi !== 0 && pi !== pts.length - 1 && pi % stride !== 0) return null;
+              const isHighlighted =
+                hovered?.seriesId === s.id && hovered.pointIndex === pi;
               return (
                 <circle
                   key={`lpt-${s.id}-${pi}`}
                   cx={pt.px}
                   cy={pt.py}
-                  r={4.5}
-                  fill="transparent"
-                  stroke="transparent"
+                  r={isHighlighted ? 5.5 : 4.5}
+                  fill={isHighlighted ? color : "transparent"}
+                  stroke={isHighlighted ? "var(--text-primary)" : "transparent"}
+                  strokeWidth={isHighlighted ? 2 : 0}
                   tabIndex={0}
                   aria-label={`${s.label} (${formatDecimal(pt.x, 3)}, ${formatDecimal(pt.y, 3)})`}
-                  className="cursor-pointer focus:outline-none"
-                  onMouseEnter={() => setHovered({ seriesLabel: s.label, x: pt.x, y: pt.y })}
-                  onFocus={() => setHovered({ seriesLabel: s.label, x: pt.x, y: pt.y })}
+                  className="cursor-pointer"
+                  onMouseEnter={() =>
+                    setHovered({ seriesId: s.id, pointIndex: pi, seriesLabel: s.label, x: pt.x, y: pt.y })
+                  }
+                  onFocus={() =>
+                    setHovered({ seriesId: s.id, pointIndex: pi, seriesLabel: s.label, x: pt.x, y: pt.y })
+                  }
                   onMouseLeave={() => setHovered(null)}
                   onBlur={() => setHovered(null)}
                 />
@@ -314,7 +385,7 @@ export function LineCurveChart({
               y={my - 6}
               textAnchor={mx > pad.left + plotW * 0.72 ? "end" : "start"}
               fill="var(--text-primary)"
-              fontSize="9.5"
+              fontSize="10"
             >
               {m.label}
             </text>

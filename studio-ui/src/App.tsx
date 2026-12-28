@@ -1,3 +1,4 @@
+import { Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { fetchAllStudioData } from "@/lib/api";
 import type { FindingItem, NavSectionId, StudioAppData } from "@/lib/types";
@@ -5,10 +6,14 @@ import { FindingsDrawer } from "@/components/FindingsDrawer";
 import { LoadDataModal } from "@/components/LoadDataModal";
 import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
+import { Button } from "@/components/ui/button";
 import { AnalyticsView } from "@/views/AnalyticsView";
 import { CohortView } from "@/views/CohortView";
+import { DiscoveryNlpView } from "@/views/DiscoveryNlpView";
+import { ModelsProvenanceView } from "@/views/ModelsProvenanceView";
+import { MprView } from "@/views/MprView";
+import { NeuralExplorerView } from "@/views/NeuralExplorerView";
 import { OverviewView } from "@/views/OverviewView";
-import { SectionFallbackView } from "@/views/SectionFallbackView";
 
 type ThemeMode = "dark" | "light";
 
@@ -46,6 +51,7 @@ export default function App() {
   }, [theme]);
 
   const reloadWorkspace = useCallback(async (extraFindings: FindingItem[] = []) => {
+    setLoading((prev) => prev || data === null);
     setErrorMsg(null);
     try {
       const next = await fetchAllStudioData(extraFindings);
@@ -56,11 +62,28 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [data]);
 
   useEffect(() => {
-    void reloadWorkspace();
-  }, [reloadWorkspace]);
+    let active = true;
+    setLoading(true);
+    setErrorMsg(null);
+    fetchAllStudioData()
+      .then((next) => {
+        if (!active) return;
+        setData(next);
+        setRefreshToken((n) => n + 1);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load workspace state.");
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const hasImaging =
     data !== null
@@ -91,15 +114,35 @@ export default function App() {
 
         <main className="flex-1 overflow-y-auto p-5">
           {loading ? (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-xs text-[var(--text-secondary)]">
-              Loading PyNumbra Studio workspace…
+            <div
+              role="status"
+              className="flex flex-col gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-xs text-[var(--text-secondary)]"
+            >
+              <div className="flex items-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-text)]" />
+                <span>Loading PyNumbra Studio workspace…</span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div className="h-14 animate-pulse rounded-md bg-[var(--bg-elevated)]" />
+                <div className="h-14 animate-pulse rounded-md bg-[var(--bg-elevated)]" />
+                <div className="h-14 animate-pulse rounded-md bg-[var(--bg-elevated)]" />
+              </div>
             </div>
           ) : errorMsg ? (
             <div
               role="alert"
-              className="rounded-lg border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] p-4 text-xs text-[var(--sem-error-text)]"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] p-4 text-xs text-[var(--sem-error-text)]"
             >
-              {errorMsg}
+              <span>{errorMsg}</span>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void reloadWorkspace()}
+                data-testid="btn-retry-workspace"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry
+              </Button>
             </div>
           ) : data ? (
             activeSection === "overview" ? (
@@ -111,24 +154,48 @@ export default function App() {
                 onOpenFindings={() => setFindingsOpen(true)}
                 onOpenLoadData={() => setLoadDataOpen(true)}
               />
+            ) : activeSection === "mpr" ? (
+              <MprView
+                overview={data.overview}
+                status={data.status}
+                hasImaging={hasImaging}
+                onOpenLoadData={() => setLoadDataOpen(true)}
+              />
+            ) : activeSection === "neural" ? (
+              <NeuralExplorerView
+                overview={data.overview}
+                status={data.status}
+                hasImaging={hasImaging}
+                onOpenLoadData={() => setLoadDataOpen(true)}
+                onWorkspaceUpdated={() => reloadWorkspace()}
+              />
             ) : activeSection === "cohort" ? (
               <CohortView
                 overview={data.overview}
                 cohort={data.cohort}
                 tabular={data.tabular}
+                activeModelCompatible={data.status.active_model_compatible !== false}
+                onWorkspaceUpdated={() => reloadWorkspace()}
               />
             ) : activeSection === "analytics" ? (
               <AnalyticsView
                 analytics={data.analytics}
                 tabular={data.tabular}
                 findings={data.findings}
+                isSyntheticDemo={data.overview.is_synthetic_demo}
+              />
+            ) : activeSection === "discovery" ? (
+              <DiscoveryNlpView
+                overview={data.overview}
+                refreshToken={refreshToken}
               />
             ) : (
-              <SectionFallbackView
-                section={activeSection}
+              <ModelsProvenanceView
+                overview={data.overview}
+                status={data.status}
+                manifests={data.manifests}
                 hasImaging={hasImaging}
-                refreshToken={refreshToken}
-                onOpenLoadData={() => setLoadDataOpen(true)}
+                onWorkspaceUpdated={() => reloadWorkspace()}
               />
             )
           ) : null}

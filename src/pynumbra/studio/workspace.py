@@ -2075,8 +2075,17 @@ class StudioWorkspace:
             saved = self._session.save(path)
             return str(saved)
 
-    def browse_local_directory(self, path: str | None = None) -> dict[str, Any]:
-        """List local subdirectories and quick-jump bookmarks for the UI folder picker."""
+    def browse_local_directory(
+        self,
+        path: str | None = None,
+        *,
+        include_tabular_files: bool = False,
+    ) -> dict[str, Any]:
+        """List local subdirectories and quick-jump bookmarks for the UI folder picker.
+
+        When ``include_tabular_files`` is ``True``, also returns non-hidden ``.csv`` and
+        ``.json`` regular files in ``target`` under ``"files"`` without reading their contents.
+        """
         cwd = Path.cwd().resolve()
         home = Path.home().resolve()
         target = cwd if path is None or not str(path).strip() else Path(path).expanduser().resolve()
@@ -2100,28 +2109,41 @@ class StudioWorkspace:
                 seen_bm.add(s_bm)
 
         entries: list[dict[str, Any]] = []
+        tabular_files: list[dict[str, str]] = []
         n_files_here = 0
         for child in sorted(target.iterdir(), key=lambda p: p.name.lower()):
             if child.name.startswith("."):
                 continue
             try:
                 if child.is_dir():
-                    entries.append(
-                        {
-                            "name": child.name,
-                            "path": str(child),
-                            "has_session_json": (child / "session.json").is_file(),
-                        }
-                    )
+                    if len(entries) < 200:
+                        entries.append(
+                            {
+                                "name": child.name,
+                                "path": str(child),
+                                "has_session_json": (child / "session.json").is_file(),
+                            }
+                        )
                 elif child.is_file():
                     n_files_here += 1
+                    suffix = child.suffix.lower()
+                    if (
+                        include_tabular_files
+                        and suffix in {".csv", ".json"}
+                        and len(tabular_files) < 200
+                    ):
+                        tabular_files.append(
+                            {
+                                "name": child.name,
+                                "path": str(child),
+                                "ext": suffix.lstrip("."),
+                            }
+                        )
             except OSError:
                 continue
-            if len(entries) >= 200:
-                break
 
         parent_str = str(target.parent) if target.parent != target else None
-        return {
+        payload: dict[str, Any] = {
             "current_path": str(target),
             "parent_path": parent_str,
             "bookmarks": bookmarks,
@@ -2129,6 +2151,9 @@ class StudioWorkspace:
             "n_files_here": n_files_here,
             "has_session_json": (target / "session.json").is_file(),
         }
+        if include_tabular_files:
+            payload["files"] = tabular_files
+        return payload
 
     def _require_multimodal_case_compatible(
         self,

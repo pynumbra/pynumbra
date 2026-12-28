@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatCount, formatDecimal } from "@/lib/format";
 import { ChartFrame } from "./ChartFrame";
 import {
@@ -7,6 +7,7 @@ import {
   DEFAULT_CHART_PADDING,
   formatTick,
   scaleLinear,
+  useChartWidth,
 } from "./chartUtils";
 
 export interface CalibrationPoint {
@@ -40,13 +41,16 @@ export function CalibrationPlot({
   series,
   emptyMessage = "No finite calibration bins available.",
 }: CalibrationPlotProps) {
-  const width = 560;
-  const height = 270;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const width = useChartWidth(containerRef, 560);
+  const height = 250;
   const pad = DEFAULT_CHART_PADDING;
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
+  const plotW = Math.max(120, width - pad.left - pad.right);
+  const plotH = Math.max(120, height - pad.top - pad.bottom);
 
   const [hovered, setHovered] = useState<{
+    seriesId: string;
+    pointIndex: number;
     seriesLabel: string;
     predicted: number;
     observed: number;
@@ -93,6 +97,7 @@ export function CalibrationPlot({
       description={description}
       width={width}
       height={height}
+      containerRef={containerRef}
       legend={legend}
       readout={
         hovered ? (
@@ -213,38 +218,46 @@ export function CalibrationPlot({
                 strokeDasharray={s.dashed ? "4 3" : undefined}
               />
             ) : null}
-            {sorted.map((p, pi) => (
-              <circle
-                key={`cpt-${s.id}-${pi}`}
-                cx={toX(p.predicted)}
-                cy={toY(p.observed)}
-                r={4.5}
-                fill={color}
-                stroke="var(--bg-surface)"
-                strokeWidth="1.5"
-                tabIndex={0}
-                aria-label={`${s.label}: predicted ${formatDecimal(p.predicted, 3)}, observed ${formatDecimal(p.observed, 3)}`}
-                className="cursor-pointer focus:outline-none"
-                onMouseEnter={() =>
-                  setHovered({
-                    seriesLabel: s.label,
-                    predicted: p.predicted,
-                    observed: p.observed,
-                    count: p.count,
-                  })
-                }
-                onFocus={() =>
-                  setHovered({
-                    seriesLabel: s.label,
-                    predicted: p.predicted,
-                    observed: p.observed,
-                    count: p.count,
-                  })
-                }
-                onMouseLeave={() => setHovered(null)}
-                onBlur={() => setHovered(null)}
-              />
-            ))}
+            {sorted.map((p, pi) => {
+              const isHighlighted =
+                hovered?.seriesId === s.id && hovered.pointIndex === pi;
+              return (
+                <circle
+                  key={`cpt-${s.id}-${pi}`}
+                  cx={toX(p.predicted)}
+                  cy={toY(p.observed)}
+                  r={isHighlighted ? 6 : 4.5}
+                  fill={color}
+                  stroke={isHighlighted ? "var(--text-primary)" : "var(--bg-surface)"}
+                  strokeWidth={isHighlighted ? 2.5 : 1.5}
+                  tabIndex={0}
+                  aria-label={`${s.label}: predicted ${formatDecimal(p.predicted, 3)}, observed ${formatDecimal(p.observed, 3)}`}
+                  className="cursor-pointer"
+                  onMouseEnter={() =>
+                    setHovered({
+                      seriesId: s.id,
+                      pointIndex: pi,
+                      seriesLabel: s.label,
+                      predicted: p.predicted,
+                      observed: p.observed,
+                      count: p.count,
+                    })
+                  }
+                  onFocus={() =>
+                    setHovered({
+                      seriesId: s.id,
+                      pointIndex: pi,
+                      seriesLabel: s.label,
+                      predicted: p.predicted,
+                      observed: p.observed,
+                      count: p.count,
+                    })
+                  }
+                  onMouseLeave={() => setHovered(null)}
+                  onBlur={() => setHovered(null)}
+                />
+              );
+            })}
           </g>
         );
       })}

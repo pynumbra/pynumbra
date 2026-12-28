@@ -1,3 +1,5 @@
+import { useEffect, useState, type RefObject } from "react";
+
 export const CHART_COLORS = [
   "var(--chart-1)",
   "var(--chart-2)",
@@ -6,6 +8,42 @@ export const CHART_COLORS = [
   "var(--chart-5)",
   "var(--chart-6)",
 ] as const;
+
+export const CHART_DASH_PATTERNS: ReadonlyArray<string | undefined> = [
+  undefined,
+  "6 3",
+  "2 3",
+  "8 3 2 3",
+  "10 3",
+  "3 2 1 2",
+];
+
+export function useChartWidth(
+  containerRef: RefObject<HTMLDivElement | null>,
+  fallbackWidth = 640,
+): number {
+  const [width, setWidth] = useState(fallbackWidth);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      const next = Math.round(el.getBoundingClientRect().width - 16);
+      if (Number.isFinite(next) && next >= 260) {
+        setWidth(next);
+      }
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [containerRef]);
+
+  return width;
+}
 
 export interface ChartPadding {
   top: number;
@@ -72,7 +110,10 @@ export function formatTick(value: number, maxDigits = 2): string {
   return value.toFixed(maxDigits).replace(/\.?0+$/, "");
 }
 
-export function buildStepPath(points: Array<{ x: number; y: number }>): string {
+export function buildStepPath(
+  points: Array<{ x: number; y: number }>,
+  mode: "post" | "pre" = "post",
+): string {
   if (points.length === 0) return "";
   const first = points[0];
   if (!first) return "";
@@ -81,7 +122,11 @@ export function buildStepPath(points: Array<{ x: number; y: number }>): string {
     const prev = points[i - 1];
     const curr = points[i];
     if (!prev || !curr) continue;
-    d += ` L ${curr.x.toFixed(2)} ${prev.y.toFixed(2)} L ${curr.x.toFixed(2)} ${curr.y.toFixed(2)}`;
+    if (mode === "pre") {
+      d += ` L ${prev.x.toFixed(2)} ${curr.y.toFixed(2)} L ${curr.x.toFixed(2)} ${curr.y.toFixed(2)}`;
+    } else {
+      d += ` L ${curr.x.toFixed(2)} ${prev.y.toFixed(2)} L ${curr.x.toFixed(2)} ${curr.y.toFixed(2)}`;
+    }
   }
   return d;
 }

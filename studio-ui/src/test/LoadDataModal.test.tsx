@@ -196,7 +196,9 @@ describe("LoadDataModal", () => {
       expect(screen.getByText(/patient_ct_dir/)).toBeInTheDocument();
     });
     expect(screen.queryByText(/\/secret\/host\/path\//)).not.toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /CT · S1 · — · 42 slices/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /CT · S1 · — · 42 instances/ })).toBeInTheDocument();
+    expect(screen.getByTestId("dicom-scan-counts")).toHaveTextContent("1 MR/CT/PT");
+    expect(screen.getByTestId("dicom-scan-counts")).toHaveTextContent("0 SEG");
 
     // Switch to Session tab and save
     await user.click(screen.getByRole("tab", { name: /Session Save\/Load/i }));
@@ -379,6 +381,116 @@ describe("LoadDataModal", () => {
       rtstruct_series: null,
       rtdose_series: null,
       seg_series: null,
+    });
+  });
+
+  it("disables Inspect CSV on .json paths or cbioportal format without calling inspect-csv (UI-002, UC-009)", async () => {
+    const user = userEvent.setup();
+    const inspectSpy = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/workspace/inspect-csv") {
+        inspectSpy();
+        return new Response(JSON.stringify({ error: "unexpected 400" }), { status: 400 });
+      }
+      if (url.startsWith("/api/workspace/browse")) {
+        return new Response(
+          JSON.stringify({
+            current_path: "/data/public_validation",
+            parent_path: "/data",
+            bookmarks: [],
+            entries: [],
+            files: [{ name: "cohort.csv", path: "/data/public_validation/cohort.csv", ext: "csv" }],
+            n_files_here: 1,
+            has_session_json: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    });
+
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={() => undefined}
+        status={{
+          ...BASE_STATUS,
+          local_tabular_hints: ["/data/hnsc_tcga_sample.json", "/data/cohort.csv"],
+        }}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="csv"
+      />,
+    );
+
+    // Hint chips show JSON/CSV type indicators
+    expect(screen.getByRole("button", { name: /hnsc_tcga_sample\.json.*JSON/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /cohort\.csv.*CSV/i })).toBeInTheDocument();
+
+    // Selecting .json hint disables Inspect CSV and shows helper text; Load Cohort stays enabled
+    await user.click(screen.getByRole("button", { name: /hnsc_tcga_sample\.json/i }));
+    expect(screen.getByTestId("btn-inspect-csv")).toBeDisabled();
+    expect(screen.getByTestId("csv-json-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("btn-load-csv")).not.toBeDisabled();
+    expect(inspectSpy).not.toHaveBeenCalled();
+
+    // Switching back to CSV hint re-enables Inspect CSV
+    await user.click(screen.getByRole("button", { name: /cohort\.csv/i }));
+    expect(screen.getByTestId("btn-inspect-csv")).not.toBeDisabled();
+
+    // Selecting cbioportal format disables Inspect CSV again
+    await user.selectOptions(screen.getByLabelText("Format"), "cbioportal");
+    expect(screen.getByTestId("btn-inspect-csv")).toBeDisabled();
+    expect(inspectSpy).not.toHaveBeenCalled();
+
+    // Browse button queries include_files=1
+    await user.click(screen.getByTestId("btn-browse-csv"));
+    await waitFor(() => {
+      expect(screen.getAllByText("cohort.csv").length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("reports RTSTRUCT, RTDOSE, RTPLAN, and SEG counts in DICOM scan summary (UC-010)", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/workspace/scan-dicom") {
+        return new Response(
+          JSON.stringify({
+            directory: "/data/tcia_vestibular_mr_rt",
+            series: [
+              { series_key: "mr1", modality: "MR", n_instances: 20, rows: 384, columns: 384 },
+              { series_key: "rs1", modality: "RTSTRUCT", n_instances: 1, rows: null, columns: null },
+              { series_key: "rd1", modality: "RTDOSE", n_instances: 1, rows: 196, columns: 152 },
+              { series_key: "rp1", modality: "RTPLAN", n_instances: 1, rows: null, columns: null },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    });
+
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={() => undefined}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="dicom"
+      />,
+    );
+
+    await user.type(screen.getByLabelText("DICOM Folder Path"), "/data/tcia_vestibular_mr_rt");
+    await user.click(screen.getByTestId("btn-scan-dicom"));
+
+    await waitFor(() => {
+      const counts = screen.getByTestId("dicom-scan-counts");
+      expect(counts).toHaveTextContent("1 MR/CT/PT");
+      expect(counts).toHaveTextContent("1 RTSTRUCT");
+      expect(counts).toHaveTextContent("1 RTDOSE");
+      expect(counts).toHaveTextContent("1 RTPLAN detected (read-only)");
+      expect(counts).toHaveTextContent("0 SEG");
     });
   });
 });

@@ -197,9 +197,14 @@ def create_studio_server(
             if path == "/api/workspace/browse":
                 try:
                     browse_path = qs.get("path", [None])[0]
+                    inc_raw = (qs.get("include_files", ["0"])[0] or "0").strip().lower()
+                    include_files = inc_raw in {"1", "true", "yes"}
                     self._send_json(
                         HTTPStatus.OK,
-                        workspace.browse_local_directory(browse_path),
+                        workspace.browse_local_directory(
+                            browse_path,
+                            include_tabular_files=include_files,
+                        ),
                     )
                 except (PyNumbraError, OSError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
