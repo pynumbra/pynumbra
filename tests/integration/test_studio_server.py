@@ -4529,7 +4529,7 @@ def test_studio_cross_folder_append_prevents_pat_cluster_collision_and_sanitizes
         server.server_close()
         thread.join(timeout=2)
 
-    # CA-007: _sanitize_batch_error strips relative subpaths and *.dcm filenames
+    # CA-007 & CA-009: _sanitize_batch_error strips relative subpaths, spaces, and *.dcm filenames
     sanitized = StudioWorkspace._sanitize_batch_error(
         f"Failed reading {folder_a}/pat_x/secret_slice_001.dcm and other/foo_02.DCM",
         str(folder_a),
@@ -4540,6 +4540,17 @@ def test_studio_cross_folder_append_prevents_pat_cluster_collision_and_sanitizes
     assert "foo_02.DCM" not in sanitized
     assert "<dicom_dir>" in sanitized
     assert "<dicom_file>" in sanitized
+
+    sanitized_spaces = StudioWorkspace._sanitize_batch_error(
+        f"Failed reading {folder_a}/DOE ALICE/slice 1.dcm and '/other/path/MR BOB/img 2.dcm'",
+        str(folder_a),
+    )
+    assert str(folder_a) not in sanitized_spaces
+    assert "DOE ALICE" not in sanitized_spaces
+    assert "slice 1.dcm" not in sanitized_spaces
+    assert "MR BOB" not in sanitized_spaces
+    assert "img 2.dcm" not in sanitized_spaces
+    assert "<dicom_dir>/<dicom_file>" in sanitized_spaces
 
     # CA-006: default load without ct_series prefers FoR-matched RTSTRUCT inside the same study
     for_dir = tmp_path / "for_match_test"
@@ -4588,3 +4599,201 @@ def test_studio_cross_folder_append_prevents_pat_cluster_collision_and_sanitizes
     loaded = _load_and_align_dicom_case(for_dir, case_id="FOR_CASE_01", recursive=False)
     assert loaded.rtstruct is not None
     assert loaded.rtstruct.structure_names == ("GTV_601",)
+
+
+def test_studio_cross_folder_append_two_patient_folder_b_single_and_batch(
+    tmp_path: Path,
+) -> None:
+    """Folder B PAT_001->PAT_002 remap must not absorb Folder B raw PAT_002 (CA-003)."""
+    folder_a = tmp_path / "site_a"
+    folder_b = tmp_path / "site_b"
+    _write_patient_ct_with_optional_rtstruct(
+        folder_a / "pat_x",
+        patient_id="SITE_A_PAT_X",
+        patient_name="X^ALPHA",
+        uid_seed=701,
+        n_slices=4,
+    )
+    _write_patient_ct_with_optional_rtstruct(
+        folder_b / "pat_y_s1",
+        patient_id="SITE_B_PAT_Y",
+        patient_name="Y^BETA",
+        uid_seed=801,
+        n_slices=4,
+    )
+    _write_patient_ct_with_optional_rtstruct(
+        folder_b / "pat_y_s2",
+        patient_id="SITE_B_PAT_Y",
+        patient_name="Y^BETA",
+        uid_seed=802,
+        n_slices=5,
+    )
+    _write_patient_ct_with_optional_rtstruct(
+        folder_b / "pat_z_s1",
+        patient_id="SITE_B_PAT_Z",
+        patient_name="Z^GAMMA",
+        uid_seed=901,
+        n_slices=6,
+    )
+
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+    )
+    server = create_studio_server(ws, host="127.0.0.1", port=0)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        _, _, raw_a = _http_post(
+            f"{base}/api/workspace/scan-dicom", {"path": str(folder_a), "recursive": True}
+        )
+        grp_a = json.loads(raw_a.decode("utf-8"))["cases"][0]
+        assert grp_a["patient_id"] == "PAT_001"
+
+        _, _, raw_b = _http_post(
+            f"{base}/api/workspace/scan-dicom", {"path": str(folder_b), "recursive": True}
+        )
+        groups_b = json.loads(raw_b.decode("utf-8"))["cases"]
+        assert len(groups_b) == 3
+
+        by_raw_pid: dict[str, list[dict[str, Any]]] = {}
+        for g in groups_b:
+            by_raw_pid.setdefault(g["patient_id"], []).append(g)
+        assert set(by_raw_pid) == {"PAT_001", "PAT_002"}
+        # Identify which PAT_XXX belongs to Patient Y (2 studies) vs Patient Z (1 study)
+        y_pid = next(pid for pid, gs in by_raw_pid.items() if len(gs) == 2)
+        z_pid = next(pid for pid, gs in by_raw_pid.items() if len(gs) == 1)
+        y_s1, y_s2 = by_raw_pid[y_pid]
+        z_s1 = by_raw_pid[z_pid][0]
+
+        # Path 1: Single-case sequential append
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_a),
+                "ct_series": grp_a["recommended_series"]["ct_series"],
+                "case_id": "A_X1",
+                "patient_id": grp_a["patient_id"],
+                "recursive": True,
+                "append": False,
+            },
+        )
+        assert code == 200
+
+        # Append Patient Y study 1 first (remaps raw y_pid), then Patient Z (must not collide)
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_b),
+                "ct_series": y_s1["recommended_series"]["ct_series"],
+                "case_id": "B_Y1",
+                "patient_id": y_s1["patient_id"],
+                "recursive": True,
+                "append": True,
+            },
+        )
+        assert code == 200
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_b),
+                "ct_series": z_s1["recommended_series"]["ct_series"],
+                "case_id": "B_Z1",
+                "patient_id": z_s1["patient_id"],
+                "recursive": True,
+                "append": True,
+            },
+        )
+        assert code == 200
+        code, _, raw_aud = _http_get(f"{base}/api/imaging-audit")
+        assert code == 200
+        aud = json.loads(raw_aud.decode("utf-8"))
+        assert aud["n_unique_cases"] == 3
+        assert aud["n_unique_patients"] == 3
+        assert aud["repeat_patient_clusters"] == []
+
+        # Appending Patient Y study 2 must still cluster with B_Y1 (and NOT B_Z1!)
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_b),
+                "ct_series": y_s2["recommended_series"]["ct_series"],
+                "case_id": "B_Y2",
+                "patient_id": y_s2["patient_id"],
+                "recursive": True,
+                "append": True,
+            },
+        )
+        assert code == 200
+        code, _, raw_aud2 = _http_get(f"{base}/api/imaging-audit")
+        assert code == 200
+        aud2 = json.loads(raw_aud2.decode("utf-8"))
+        assert aud2["n_unique_cases"] == 4
+        assert aud2["n_unique_patients"] == 3
+        assert len(aud2["repeat_patient_clusters"]) == 1
+        assert set(aud2["repeat_patient_clusters"][0]["case_ids"]) == {"B_Y1", "B_Y2"}
+
+        # Path 2: Also verify batch append=True after Folder A replace load
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_a),
+                "ct_series": grp_a["recommended_series"]["ct_series"],
+                "case_id": "A_X1",
+                "patient_id": grp_a["patient_id"],
+                "recursive": True,
+                "append": False,
+            },
+        )
+        assert code == 200
+        code, _, raw_batch = _http_post(
+            f"{base}/api/workspace/load-dicom-batch",
+            {
+                "path": str(folder_b),
+                "recursive": True,
+                "append": True,
+                "cases": [
+                    {
+                        "case_id": "B_Y1",
+                        "patient_id": y_s1["patient_id"],
+                        "ct_series": y_s1["recommended_series"]["ct_series"],
+                        "rtstruct_series": "none",
+                        "rtdose_series": "none",
+                        "seg_series": "none",
+                    },
+                    {
+                        "case_id": "B_Z1",
+                        "patient_id": z_s1["patient_id"],
+                        "ct_series": z_s1["recommended_series"]["ct_series"],
+                        "rtstruct_series": "none",
+                        "rtdose_series": "none",
+                        "seg_series": "none",
+                    },
+                    {
+                        "case_id": "B_Y2",
+                        "patient_id": y_s2["patient_id"],
+                        "ct_series": y_s2["recommended_series"]["ct_series"],
+                        "rtstruct_series": "none",
+                        "rtdose_series": "none",
+                        "seg_series": "none",
+                    },
+                ],
+            },
+        )
+        assert code == 200
+        assert json.loads(raw_batch.decode("utf-8"))["n_loaded"] == 3
+        code, _, raw_aud3 = _http_get(f"{base}/api/imaging-audit")
+        assert code == 200
+        aud3 = json.loads(raw_aud3.decode("utf-8"))
+        assert aud3["n_unique_cases"] == 4
+        assert aud3["n_unique_patients"] == 3
+        assert len(aud3["repeat_patient_clusters"]) == 1
+        assert set(aud3["repeat_patient_clusters"][0]["case_ids"]) == {"B_Y1", "B_Y2"}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

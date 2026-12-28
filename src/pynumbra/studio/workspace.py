@@ -1541,11 +1541,11 @@ class StudioWorkspace:
         cached = remap_by_source.get(cache_key)
         if cached is not None:
             return cached
-        known_sources = pid_sources.get(raw_pid, set())
-        collides_other_source = raw_pid in existing_pids and (
-            not known_sources or known_sources != {source_token}
-        )
-        if not collides_other_source:
+        # Once cache misses, treat any existing/allocated PAT_NNN as a collision so
+        # a remap target allocated to one raw ID from this source never absorbs another
+        # distinct raw PAT_NNN from the same source.
+        collides = raw_pid in existing_pids or raw_pid in pid_sources
+        if not collides:
             remap_by_source[cache_key] = raw_pid
             pid_sources.setdefault(raw_pid, set()).add(source_token)
             return raw_pid
@@ -1939,7 +1939,29 @@ class StudioWorkspace:
             for candidate in (resolved_root, raw_root):
                 if candidate and candidate in cleaned:
                     cleaned = cleaned.replace(candidate, "<dicom_dir>")
-        cleaned = re.sub(r"<dicom_dir>[/\\][^\s'\",;:)\]]+", "<dicom_dir>", cleaned)
+        cleaned = re.sub(
+            r"<dicom_dir>[/\\][^\r\n'\",;:)\]]*?\.dcm\b",
+            "<dicom_dir>/<dicom_file>",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"(?:[A-Za-z]:)?[/\\][^\r\n'\",;:)\]]*?\.dcm\b",
+            "<dicom_file>",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"(?<=['\"])[^'\"\r\n]*\.dcm\b",
+            "<dicom_file>",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"<dicom_dir>[/\\](?!<dicom_file>)[^\s'\",;:)\]]+",
+            "<dicom_dir>",
+            cleaned,
+        )
         cleaned = re.sub(
             r"(?:[A-Za-z0-9._-]+[/\\])*[A-Za-z0-9._-]+\.dcm\b",
             "<dicom_file>",
