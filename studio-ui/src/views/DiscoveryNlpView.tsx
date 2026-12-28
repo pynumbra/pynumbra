@@ -486,6 +486,7 @@ export function DiscoveryNlpView({ overview, refreshToken }: DiscoveryNlpViewPro
                       <TableHeader>
                         <TableRow>
                           <TableHead>Modality</TableHead>
+                          <TableHead>Status</TableHead>
                           <TableHead className="text-right">Ablated Score</TableHead>
                           <TableHead className="text-right">Delta</TableHead>
                         </TableRow>
@@ -495,6 +496,10 @@ export function DiscoveryNlpView({ overview, refreshToken }: DiscoveryNlpViewPro
                           const modName = String(
                             entry.modality ?? entry.dropped_modality ?? `entry_${idx}`,
                           );
+                          const statusLabel =
+                            typeof entry.status === "string" && entry.status
+                              ? entry.status
+                              : "ablated";
                           const abScore =
                             typeof entry.ablated_score === "number" ? entry.ablated_score : null;
                           const delta =
@@ -506,6 +511,14 @@ export function DiscoveryNlpView({ overview, refreshToken }: DiscoveryNlpViewPro
                           return (
                             <TableRow key={`${modName}-${idx}`}>
                               <TableCell className="font-mono text-[11px]">{modName}</TableCell>
+                              <TableCell>
+                                <Badge
+                                  variant={statusLabel === "already_missing" ? "warning" : "neutral"}
+                                  className="font-mono"
+                                >
+                                  {statusLabel}
+                                </Badge>
+                              </TableCell>
                               <TableCell className="text-right font-mono text-[11px] tabular-nums">
                                 {formatDecimal(abScore, 3)}
                               </TableCell>
@@ -522,6 +535,9 @@ export function DiscoveryNlpView({ overview, refreshToken }: DiscoveryNlpViewPro
                       {JSON.stringify(modAblation, null, 2)}
                     </pre>
                   )}
+                  {modAblation.findings && modAblation.findings.length > 0 ? (
+                    <FindingsBannerList findings={modAblation.findings} compact />
+                  ) : null}
                 </CardContent>
               </Card>
             ) : null}
@@ -650,6 +666,9 @@ export function DiscoveryNlpView({ overview, refreshToken }: DiscoveryNlpViewPro
                       ))}
                     </TableBody>
                   </Table>
+                ) : null}
+                {nlp.findings && nlp.findings.length > 0 ? (
+                  <FindingsBannerList findings={nlp.findings} compact />
                 ) : null}
               </CardContent>
             </Card>

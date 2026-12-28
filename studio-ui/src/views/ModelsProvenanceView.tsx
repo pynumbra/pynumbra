@@ -9,7 +9,7 @@ import {
   runModelOnCase,
   saveSessionDir,
 } from "@/lib/api";
-import { formatCount, formatDecimal } from "@/lib/format";
+import { folderBasename, formatCount, formatDecimal } from "@/lib/format";
 import type {
   AvailableModel,
   ComparisonPayload,
@@ -171,7 +171,8 @@ export function ModelsProvenanceView({
     setSessionMsg(null);
     try {
       const res = await saveSessionDir(sessionPath.trim());
-      setSessionMsg(`Saved session to ${res.saved_path}.`);
+      const base = folderBasename(res.saved_path);
+      setSessionMsg(`Saved session to folder "${base || "output"}".`);
     } catch (err) {
       setSessionError(err instanceof Error ? err.message : "Failed to save session.");
     } finally {

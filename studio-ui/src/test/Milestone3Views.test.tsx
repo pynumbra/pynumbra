@@ -226,10 +226,63 @@ describe("MprView (UC-001, UC-005)", () => {
     });
   });
 
-  it("explains when 3D Slicer export is unavailable", () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ error: "skip" }), { status: 404 }),
-    );
+  it("explains when 3D Slicer export is unavailable (CA-008 clean async settle)", async () => {
+    const grid = Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => 0));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/slice?")) {
+        return new Response(
+          JSON.stringify({
+            case_id: "DEMO_01",
+            plane: "axial",
+            index: 2,
+            max_index: 3,
+            stride: 1,
+            stride_r: 1,
+            stride_c: 1,
+            shape_3d: [4, 4, 4],
+            spacing_mm: [3, 2, 2],
+            height: 4,
+            width: 4,
+            pixel_aspect: 1,
+            physical_height_mm: 8,
+            physical_width_mm: 8,
+            flip_vertical: false,
+            intensity_unit: "HU",
+            volume_min: -1000,
+            volume_max: 500,
+            image: grid,
+            reference_mask: grid,
+            reference_mask_key: "primary",
+            prediction_mask: null,
+            error_map: null,
+            overlay_key: null,
+            overlay_meta: null,
+            overlay_map: null,
+            overlay_label: "",
+            overlay_min: null,
+            overlay_max: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          case_id: "DEMO_01",
+          voxel_index: [2, 4, 4],
+          lps_mm: [6.0, 8.0, 8.0],
+          coordinate_system: "LPS",
+          intensity: 0,
+          intensity_unit: "HU",
+          reference_mask_key: "primary",
+          in_reference_mask: false,
+          in_prediction_mask: null,
+          error_code: null,
+          overlays: {},
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
     render(
       <MprView
         overview={SAMPLE_OVERVIEW}
@@ -238,8 +291,138 @@ describe("MprView (UC-001, UC-005)", () => {
         onOpenLoadData={() => undefined}
       />,
     );
+    await waitFor(() => {
+      expect(screen.getByText("(6.0, 8.0, 8.0)")).toBeInTheDocument();
+    });
     expect(screen.getByText(/3D Slicer export is disabled/i)).toBeInTheDocument();
     expect(screen.queryByTestId("btn-export-slicer")).not.toBeInTheDocument();
+  });
+
+  it("avoids stale params on case switch and loads each plane once per case (CA-003)", async () => {
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    const grid = Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => 0));
+    const multiCaseOverview: OverviewPayload = {
+      ...SAMPLE_OVERVIEW,
+      n_cases: 2,
+      cases: [
+        {
+          case_id: "CASE_A",
+          shape: [20, 8, 8],
+          spacing_mm: [2, 2, 2],
+          intensity_unit: "norm_t1c",
+          available_reference_masks: ["gtv"],
+          default_reference_mask_key: "gtv",
+          available_overlays: { dose: { label: "Dose", colormap: "turbo", intensity_unit: "Gy" } },
+          initial_crosshair: { s: 15, r: 4, c: 4 },
+        },
+        {
+          case_id: "CASE_B",
+          shape: [4, 4, 4],
+          spacing_mm: [3, 2, 2],
+          intensity_unit: "HU",
+          available_reference_masks: ["primary"],
+          default_reference_mask_key: "primary",
+          available_overlays: {},
+          initial_crosshair: { s: 2, r: 2, c: 2 },
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(url);
+      if (url.includes("/slice?")) {
+        const isCaseB = url.includes("/CASE_B/");
+        return new Response(
+          JSON.stringify({
+            case_id: isCaseB ? "CASE_B" : "CASE_A",
+            plane: "axial",
+            index: isCaseB ? 2 : 15,
+            max_index: isCaseB ? 3 : 19,
+            stride: 1,
+            stride_r: 1,
+            stride_c: 1,
+            shape_3d: isCaseB ? [4, 4, 4] : [20, 8, 8],
+            spacing_mm: [2, 2, 2],
+            height: 4,
+            width: 4,
+            pixel_aspect: 1,
+            physical_height_mm: 8,
+            physical_width_mm: 8,
+            flip_vertical: false,
+            intensity_unit: isCaseB ? "HU" : "norm_t1c",
+            volume_min: -100,
+            volume_max: 200,
+            image: grid,
+            reference_mask: grid,
+            reference_mask_key: isCaseB ? "primary" : "gtv",
+            prediction_mask: null,
+            error_map: null,
+            overlay_key: null,
+            overlay_meta: null,
+            overlay_map: null,
+            overlay_label: "",
+            overlay_min: null,
+            overlay_max: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          case_id: url.includes("/CASE_B/") ? "CASE_B" : "CASE_A",
+          voxel_index: [2, 2, 2],
+          lps_mm: [4, 4, 4],
+          coordinate_system: "LPS",
+          intensity: 10,
+          intensity_unit: "HU",
+          reference_mask_key: "primary",
+          in_reference_mask: false,
+          in_prediction_mask: null,
+          error_code: null,
+          overlays: {},
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    render(
+      <MprView
+        overview={multiCaseOverview}
+        status={SAMPLE_STATUS}
+        hasImaging={true}
+        onOpenLoadData={() => undefined}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(calls.filter((u) => u.includes("/CASE_A/slice?")).length).toBe(3);
+    });
+    // Single initial load per plane (not doubled by window initialization)
+    expect(calls.filter((u) => u.includes("/CASE_A/slice?plane=axial")).length).toBe(1);
+
+    // Select an overlay on CASE_A before switching to CASE_B
+    await user.selectOptions(screen.getByLabelText("Scalar overlay map"), "dose");
+    await waitFor(() => {
+      expect(calls.some((u) => u.includes("/CASE_A/slice?") && u.includes("overlay=dose"))).toBe(true);
+    });
+
+    calls.length = 0;
+    await user.selectOptions(screen.getByLabelText("Select imaging case"), "CASE_B");
+    await waitFor(() => {
+      expect(calls.filter((u) => u.includes("/CASE_B/slice?")).length).toBe(3);
+    });
+
+    const caseBCalls = calls.filter((u) => u.includes("/CASE_B/"));
+    expect(caseBCalls.length).toBeGreaterThanOrEqual(4);
+    for (const u of caseBCalls) {
+      expect(u).not.toContain("mask=gtv");
+      expect(u).not.toContain("overlay=dose");
+      expect(u).not.toContain("index=15");
+      expect(u).not.toContain("s=15");
+    }
+    expect(calls.filter((u) => u.includes("/CASE_B/slice?plane=axial")).length).toBe(1);
   });
 });
 
@@ -363,6 +546,86 @@ describe("NeuralExplorerView (UC-002)", () => {
       expect(screen.getByTestId("btn-run-ablation")).toBeDisabled();
     });
   });
+
+  it("renders branching multimodal executed graph edges strictly from graph.edges (CA-001)", async () => {
+    const branchingEdges = [
+      { source: "input", target: "t1c_enc#0", tensor_shape: [1, 1, 4, 4, 4], dtype: "float32" },
+      { source: "input", target: "flair_enc#0", tensor_shape: [1, 1, 4, 4, 4], dtype: "float32" },
+      { source: "t1c_enc#0", target: "fusion_conv#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
+      { source: "flair_enc#0", target: "fusion_conv#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
+      { source: "fusion_conv#0", target: "fusion_relu#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
+      { source: "fusion_relu#0", target: "cls_head#0", tensor_shape: [1, 2], dtype: "float32" },
+      { source: "fusion_relu#0", target: "seg_head#0", tensor_shape: [1, 2, 4, 4, 4], dtype: "float32" },
+      { source: "seg_head#0", target: "output", tensor_shape: [1, 2, 4, 4, 4], dtype: "float32" },
+    ];
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          case_id: "DEMO_01",
+          model_key: "pytorch_3d_cnn",
+          model_spec: null,
+          is_multimodal: false,
+          modalities_present: { ct: true },
+          branch_present: null,
+          branch_provenance: null,
+          branch_simulated: null,
+          compatible_with_case: true,
+          active_branches: null,
+          branch_norms: null,
+          cls_probs: null,
+          crop_shape: [4, 4, 4],
+          was_cropped: false,
+          slice_index: 2,
+          max_slice_index: 3,
+          input_slice: [[0]],
+          baseline_prob_slice: [[0.5]],
+          baseline_mean_prob: 0.5,
+          executed_graph: {
+            model_name: "brain_multimodal_fusion",
+            trace_method: "runtime_hooks",
+            fx_traceable: false,
+            nodes: [
+              { node_id: "t1c_enc#0", module_name: "t1c_enc", module_type: "Conv3d", call_index: 0, execution_order: 0, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 1, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
+              { node_id: "flair_enc#0", module_name: "flair_enc", module_type: "Conv3d", call_index: 0, execution_order: 1, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 1, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
+              { node_id: "fusion_conv#0", module_name: "fusion_conv", module_type: "Conv3d", call_index: 0, execution_order: 2, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 8, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
+              { node_id: "fusion_relu#0", module_name: "fusion_relu", module_type: "ReLU", call_index: 0, execution_order: 3, parent_path: null, depth: 1, is_leaf: true, param_count: 0, input_shapes: [[1, 4, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
+              { node_id: "cls_head#0", module_name: "cls_head", module_type: "Linear", call_index: 0, execution_order: 4, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 4]], output_shapes: [[1, 2]], dtype: "float32" },
+              { node_id: "seg_head#0", module_name: "seg_head", module_type: "Conv3d", call_index: 0, execution_order: 5, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 4, 4, 4, 4]], output_shapes: [[1, 2, 4, 4, 4]], dtype: "float32" },
+            ],
+            edges: branchingEdges,
+            reused_modules: [],
+            unexecuted_modules: [],
+            findings: [],
+          },
+          layers: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      <NeuralExplorerView
+        overview={SAMPLE_OVERVIEW}
+        status={SAMPLE_STATUS}
+        hasImaging={true}
+        onOpenLoadData={() => undefined}
+      />,
+    );
+
+    await waitFor(() => {
+      const edgeEls = Array.from(document.querySelectorAll("path[data-edge-source][data-edge-target]"));
+      expect(edgeEls.length).toBe(branchingEdges.length);
+      const renderedPairs = edgeEls.map(
+        (el) => `${el.getAttribute("data-edge-source")}->${el.getAttribute("data-edge-target")}`,
+      );
+      expect(renderedPairs).not.toContain("t1c_enc#0->flair_enc#0");
+      expect(renderedPairs).not.toContain("cls_head#0->seg_head#0");
+      expect(renderedPairs).toContain("fusion_relu#0->cls_head#0");
+      expect(renderedPairs).toContain("fusion_relu#0->seg_head#0");
+      expect(renderedPairs).toContain("t1c_enc#0->fusion_conv#0");
+      expect(renderedPairs).toContain("flair_enc#0->fusion_conv#0");
+    });
+  });
 });
 
 describe("DiscoveryNlpView (UC-003)", () => {
@@ -413,7 +676,17 @@ describe("DiscoveryNlpView (UC-003)", () => {
             attribution: null,
             modality_ablation: {
               baseline_score: 0.85,
-              entries: [{ modality: "rtdose", ablated_score: 0.71, score_delta: -0.14 }],
+              entries: [
+                { modality: "rtdose", status: "ablated", ablated_score: 0.71, score_delta: -0.14 },
+                { modality: "pet", status: "already_missing", ablated_score: 0.85, score_delta: 0.0 },
+              ],
+              findings: [
+                {
+                  code: "ood_ablation_caveat",
+                  severity: "info",
+                  message: "Modality ablation does not establish biological causality.",
+                },
+              ],
             },
             modality_ablation_meta: {
               scope: "single_case",
@@ -457,6 +730,18 @@ describe("DiscoveryNlpView (UC-003)", () => {
                 doc_sha256: "218eb2d9e2e4d222",
               },
             ],
+            findings: [
+              {
+                code: "reasoning_not_verified",
+                severity: "info",
+                message: "Evidence-span verification confirms character provenance only.",
+              },
+              {
+                code: "hallucinated_citations_detected",
+                severity: "warning",
+                message: "1 of 2 cited evidence spans failed verification.",
+              },
+            ],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -471,6 +756,13 @@ describe("DiscoveryNlpView (UC-003)", () => {
       expect(screen.getByText("PRESENT")).toBeInTheDocument();
       expect(screen.getByText("MISSING")).toBeInTheDocument();
       expect(screen.getByText("exact_substring")).toBeInTheDocument();
+      // CA-006: ablation Status badges
+      expect(screen.getByText("ablated")).toBeInTheDocument();
+      expect(screen.getByText("already_missing")).toBeInTheDocument();
+      // CA-004: modAblation.findings and nlp.findings banners
+      expect(screen.getByText(/Modality ablation does not establish biological causality/i)).toBeInTheDocument();
+      expect(screen.getByText(/Evidence-span verification confirms character provenance only/i)).toBeInTheDocument();
+      expect(screen.getByText(/1 of 2 cited evidence spans failed verification/i)).toBeInTheDocument();
     });
   });
 
@@ -571,6 +863,40 @@ describe("ModelsProvenanceView (UC-004, UC-005, UI-001)", () => {
       expect(onUpdated).toHaveBeenCalled();
     });
   });
+
+  it("displays basename only (never raw host path) after saving session (CA-005)", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/comparison") {
+        return new Response(JSON.stringify(null), { status: 200 });
+      }
+      if (url === "/api/workspace/save-session") {
+        return new Response(
+          JSON.stringify({ saved_path: "/secret/host/path/saved_bundle" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <ModelsProvenanceView
+        overview={SAMPLE_OVERVIEW}
+        status={SAMPLE_STATUS}
+        manifests={[]}
+        hasImaging={true}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Session directory path"), "/secret/host/path/saved_bundle");
+    await user.click(screen.getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved session to folder "saved_bundle"\./)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/\/secret\/host\/path\//)).not.toBeInTheDocument();
+  });
 });
 
 describe("AnalyticsView & CohortView remediation regressions (UC-007, UC-008, UC-011, UI-004, UI-008, UI-009)", () => {
@@ -641,6 +967,20 @@ describe("AnalyticsView & CohortView remediation regressions (UC-007, UC-008, UC
 
     await user.click(screen.getByRole("tab", { name: /Decision Curves/i }));
     expect(screen.getAllByText(/Y-axis clipped at/i).length).toBeGreaterThanOrEqual(1);
+    // CA-002: clipped DCA curve uses SVG clipPath and keeps unclipped off-plot Y coordinate
+    const binAllGroup = document.querySelector('[data-clip-group="bin-all"]');
+    expect(binAllGroup).not.toBeNull();
+    const clipAttr = binAllGroup?.getAttribute("clip-path") ?? "";
+    expect(clipAttr).toMatch(/^url\(#line-clip-/);
+    const clipId = clipAttr.slice("url(#".length, -1);
+    expect(document.getElementById(clipId)).not.toBeNull();
+    const binAllPath = binAllGroup?.querySelector("path");
+    const dAttr = binAllPath?.getAttribute("d") ?? "";
+    const yCoords = Array.from(dAttr.matchAll(/[ML]\s*[-\d.]+\s+([-\d.]+)/g)).map((m) =>
+      Number(m[1]),
+    );
+    // height=250, pad.bottom=42 -> bottom axis edge is y=208; unclipped tail (-8.0) must exceed 208
+    expect(Math.max(...yCoords)).toBeGreaterThan(208);
 
     rerender(
       <AnalyticsView analytics={analytics} tabular={null} findings={[]} isSyntheticDemo={false} />,

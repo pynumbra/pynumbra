@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { formatDecimal } from "@/lib/format";
 import { ChartFrame } from "./ChartFrame";
 import {
@@ -68,6 +68,7 @@ export function LineCurveChart({
   height = 250,
 }: LineCurveChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const clipId = `line-clip-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const width = useChartWidth(containerRef, 640);
   const pad = DEFAULT_CHART_PADDING;
   const plotW = Math.max(120, width - pad.left - pad.right);
@@ -299,23 +300,29 @@ export function LineCurveChart({
         </g>
       ) : null}
 
+      <defs>
+        <clipPath id={clipId}>
+          <rect x={pad.left} y={pad.top} width={plotW} height={plotH} />
+        </clipPath>
+      </defs>
+
       {nonEmptySeries.map((s, idx) => {
         const color = s.color ?? CHART_COLORS[idx % CHART_COLORS.length] ?? "var(--chart-1)";
         const len = Math.min(s.x.length, s.y.length);
-        const pts: Array<{ px: number; py: number; x: number; y: number; clipped: boolean }> = [];
+        const pts: Array<{ px: number; py: number; x: number; y: number; outOfBounds: boolean }> = [];
         for (let i = 0; i < len; i++) {
           const xv = s.x[i];
           const yv = s.y[i];
           if (typeof xv !== "number" || typeof yv !== "number" || !Number.isFinite(xv) || !Number.isFinite(yv)) {
             continue;
           }
-          const clampedY = Math.max(yMin, Math.min(yMax, yv));
+          // Preserve unclipped coordinates so SVG clipPath cuts exiting slopes at true intercepts.
           pts.push({
             px: toX(xv),
-            py: toY(clampedY),
+            py: toY(yv),
             x: xv,
             y: yv,
-            clipped: yv < yMin || yv > yMax,
+            outOfBounds: yv < yMin || yv > yMax || xv < xMin || xv > xMax,
           });
         }
         const path =
@@ -330,7 +337,7 @@ export function LineCurveChart({
         const stride = pts.length > 35 ? Math.ceil(pts.length / 35) : 1;
 
         return (
-          <g key={s.id}>
+          <g key={s.id} clipPath={`url(#${clipId})`} data-clip-group={s.id}>
             {path ? (
               <path
                 d={path}
@@ -342,6 +349,7 @@ export function LineCurveChart({
               />
             ) : null}
             {pts.map((pt, pi) => {
+              if (pt.outOfBounds) return null;
               if (pi !== 0 && pi !== pts.length - 1 && pi % stride !== 0) return null;
               const isHighlighted =
                 hovered?.seriesId === s.id && hovered.pointIndex === pi;

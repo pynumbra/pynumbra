@@ -95,22 +95,89 @@ function overlayEntriesFromCase(c: CaseSummary | undefined): Array<[string, Over
 export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprViewProps) {
   const cases = overview.cases;
   const [selectedCaseId, setSelectedCaseId] = useState<string>(cases[0]?.case_id ?? "");
-  useEffect(() => {
-    if (cases.length > 0 && !cases.some((c) => c.case_id === selectedCaseId)) {
-      setSelectedCaseId(cases[0]?.case_id ?? "");
-    }
+
+  const activeCase = useMemo(() => {
+    if (cases.length === 0) return undefined;
+    return cases.find((c) => c.case_id === selectedCaseId) ?? cases[0];
   }, [cases, selectedCaseId]);
 
-  const activeCase = useMemo(
-    () => cases.find((c) => c.case_id === selectedCaseId),
-    [cases, selectedCaseId],
+  if (!hasImaging || !activeCase) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center gap-2">
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            3-View MPR
+          </h1>
+          <Badge variant="neutral">Imaging unavailable</Badge>
+        </div>
+        <Card>
+          <CardContent className="flex flex-col items-start gap-3 p-6">
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <Layers className="h-4 w-4 text-[var(--text-muted)]" />
+              <span>No spatial imaging volumes in active session</span>
+            </div>
+            <p className="max-w-xl text-xs text-[var(--text-secondary)]">
+              This workspace is currently in tabular-only mode. Load a local DICOM study or
+              switch to a synthetic imaging preset to inspect orthogonal slices, masks, and dose
+              overlays.
+            </p>
+            <Button variant="default" size="sm" onClick={onOpenLoadData}>
+              Load Imaging Data
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <MprCaseViewer
+      key={activeCase.case_id}
+      activeCase={activeCase}
+      cases={cases}
+      isSyntheticDemo={overview.is_synthetic_demo}
+      status={status}
+      onSelectCase={setSelectedCaseId}
+    />
   );
+}
 
+function initialCrosshairForCase(c: CaseSummary): [number, number, number] {
+  const shape = c.shape;
+  const init = c.initial_crosshair;
+  const s = init?.s ?? Math.floor((shape[0] ?? 1) / 2);
+  const r = init?.r ?? Math.floor((shape[1] ?? 1) / 2);
+  const col = init?.c ?? Math.floor((shape[2] ?? 1) / 2);
+  return [
+    Math.max(0, Math.min((shape[0] ?? 1) - 1, s)),
+    Math.max(0, Math.min((shape[1] ?? 1) - 1, r)),
+    Math.max(0, Math.min((shape[2] ?? 1) - 1, col)),
+  ];
+}
+
+function MprCaseViewer({
+  activeCase,
+  cases,
+  isSyntheticDemo,
+  status,
+  onSelectCase,
+}: {
+  activeCase: CaseSummary;
+  cases: CaseSummary[];
+  isSyntheticDemo: boolean;
+  status: WorkspaceStatusPayload | null;
+  onSelectCase: (caseId: string) => void;
+}) {
+  const selectedCaseId = activeCase.case_id;
   const overlayEntries = useMemo(() => overlayEntriesFromCase(activeCase), [activeCase]);
-  const maskKeys = activeCase?.available_reference_masks ?? [];
+  const maskKeys = useMemo(() => activeCase.available_reference_masks ?? [], [activeCase]);
 
-  const [crosshair, setCrosshair] = useState<[number, number, number]>([0, 0, 0]);
-  const [selectedMask, setSelectedMask] = useState<string>("");
+  const [crosshair, setCrosshair] = useState<[number, number, number]>(() =>
+    initialCrosshairForCase(activeCase),
+  );
+  const [selectedMask, setSelectedMask] = useState<string>(
+    () => activeCase.default_reference_mask_key ?? maskKeys[0] ?? "",
+  );
   const [selectedOverlay, setSelectedOverlay] = useState<string>("none");
   const [showRefMask, setShowRefMask] = useState(true);
   const [showPredMask, setShowPredMask] = useState(true);
@@ -120,7 +187,7 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
 
   const [winCenter, setWinCenter] = useState<number>(40);
   const [winWidth, setWinWidth] = useState<number>(400);
-  const [windowInitializedFor, setWindowInitializedFor] = useState<string>("");
+  const windowInitializedRef = useRef<boolean>(false);
 
   const [slices, setSlices] = useState<Record<PlaneName, SlicePayload | null>>({
     axial: null,
@@ -145,31 +212,10 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
   });
   const draggingPlaneRef = useRef<PlaneName | null>(null);
 
-  // Reset per-case defaults when switching case
-  useEffect(() => {
-    if (!activeCase) return;
-    const shape = activeCase.shape;
-    const init = activeCase.initial_crosshair;
-    const s = init?.s ?? Math.floor((shape[0] ?? 1) / 2);
-    const r = init?.r ?? Math.floor((shape[1] ?? 1) / 2);
-    const c = init?.c ?? Math.floor((shape[2] ?? 1) / 2);
-    setCrosshair([
-      Math.max(0, Math.min((shape[0] ?? 1) - 1, s)),
-      Math.max(0, Math.min((shape[1] ?? 1) - 1, r)),
-      Math.max(0, Math.min((shape[2] ?? 1) - 1, c)),
-    ]);
-    setSelectedMask(activeCase.default_reference_mask_key ?? maskKeys[0] ?? "");
-    setSelectedOverlay("none");
-    setWindowInitializedFor("");
-    setSlicerMsg(null);
-    setSlicerError(null);
-  }, [activeCase?.case_id]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const [curS, curR, curC] = crosshair;
 
-  // Fetch all 3 orthogonal planes from backend
+  // Fetch all 3 orthogonal planes from backend (single initial load per case)
   useEffect(() => {
-    if (!hasImaging || !selectedCaseId) return;
     let cancelled = false;
     setLoading(true);
     setErrorMsg(null);
@@ -185,7 +231,8 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
       .then(([ax, co, sa]) => {
         if (cancelled) return;
         setSlices({ axial: ax, coronal: co, sagittal: sa });
-        if (windowInitializedFor !== selectedCaseId) {
+        if (!windowInitializedRef.current) {
+          windowInitializedRef.current = true;
           const unit = (ax.intensity_unit ?? "").toUpperCase();
           if (unit === "HU") {
             setWinCenter(40);
@@ -196,7 +243,6 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
             setWinCenter(Number(((lo + hi) / 2).toFixed(2)));
             setWinWidth(Math.max(1e-3, Number((hi - lo).toFixed(2))));
           }
-          setWindowInitializedFor(selectedCaseId);
         }
         setLoading(false);
       })
@@ -208,11 +254,10 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
     return () => {
       cancelled = true;
     };
-  }, [hasImaging, selectedCaseId, curS, curR, curC, selectedOverlay, selectedMask, windowInitializedFor]);
+  }, [selectedCaseId, curS, curR, curC, selectedOverlay, selectedMask]);
 
   // Fetch backend LPS voxel readout for active crosshair
   useEffect(() => {
-    if (!hasImaging || !selectedCaseId) return;
     let cancelled = false;
     fetchVoxel(selectedCaseId, curS, curR, curC, selectedMask || undefined)
       .then((res) => {
@@ -224,7 +269,7 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
     return () => {
       cancelled = true;
     };
-  }, [hasImaging, selectedCaseId, curS, curR, curC, selectedMask]);
+  }, [selectedCaseId, curS, curR, curC, selectedMask]);
 
   // Imperatively paint HTML5 <canvas> buffers whenever slice or display params update
   useEffect(() => {
@@ -236,10 +281,18 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
       const meta = PLANE_META[plane];
       const chRow = plane === "axial" ? curR : curS;
       const chCol = plane === "sagittal" ? curR : curC;
+      const safeRow = Math.min(
+        Math.max(0, payload.height - 1),
+        Math.max(0, Math.floor(chRow / Math.max(1, payload.stride_r))),
+      );
+      const safeCol = Math.min(
+        Math.max(0, payload.width - 1),
+        Math.max(0, Math.floor(chCol / Math.max(1, payload.stride_c))),
+      );
       renderMprPlaneCanvas(canvas, {
         baseImage: payload.image,
-        windowCenter: winCenter,
-        windowWidth: winWidth,
+        windowCenter: Number.isFinite(winCenter) ? winCenter : 0,
+        windowWidth: Number.isFinite(winWidth) ? Math.max(0.001, winWidth) : 1,
         flipVertical: payload.flip_vertical,
         referenceMask: payload.reference_mask,
         predictionMask: payload.prediction_mask,
@@ -253,8 +306,8 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
         showErrorMap,
         showOverlay: selectedOverlay !== "none" && payload.overlay_map !== null,
         overlayOpacity,
-        crosshairRow: Math.round(chRow / Math.max(1, payload.stride_r)),
-        crosshairCol: Math.round(chCol / Math.max(1, payload.stride_c)),
+        crosshairRow: safeRow,
+        crosshairCol: safeCol,
         crosshairColorRow: meta.rowColor,
         crosshairColorCol: meta.colColor,
       });
@@ -338,39 +391,10 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
     }
   };
 
-  if (!hasImaging || cases.length === 0) {
-    return (
-      <div className="space-y-4">
-        <div className="flex items-center gap-2">
-          <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-            3-View MPR
-          </h1>
-          <Badge variant="neutral">Imaging unavailable</Badge>
-        </div>
-        <Card>
-          <CardContent className="flex flex-col items-start gap-3 p-6">
-            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
-              <Layers className="h-4 w-4 text-[var(--text-muted)]" />
-              <span>No spatial imaging volumes in active session</span>
-            </div>
-            <p className="max-w-xl text-xs text-[var(--text-secondary)]">
-              This workspace is currently in tabular-only mode. Load a local DICOM study or
-              switch to a synthetic imaging preset to inspect orthogonal slices, masks, and dose
-              overlays.
-            </p>
-            <Button variant="default" size="sm" onClick={onOpenLoadData}>
-              Load Imaging Data
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  const maxS = Math.max(0, (activeCase?.shape[0] ?? 1) - 1);
-  const maxR = Math.max(0, (activeCase?.shape[1] ?? 1) - 1);
-  const maxC = Math.max(0, (activeCase?.shape[2] ?? 1) - 1);
-  const isHu = (activeCase?.intensity_unit ?? "").toUpperCase() === "HU";
+  const maxS = Math.max(0, (activeCase.shape[0] ?? 1) - 1);
+  const maxR = Math.max(0, (activeCase.shape[1] ?? 1) - 1);
+  const maxC = Math.max(0, (activeCase.shape[2] ?? 1) - 1);
+  const isHu = (activeCase.intensity_unit ?? "").toUpperCase() === "HU";
   const canExportSlicer = status?.can_export_slicer ?? false;
 
   return (
@@ -382,13 +406,13 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
             <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
               3-View MPR
             </h1>
-            {overview.is_synthetic_demo ? <Badge variant="neutral">SYNTHETIC DEMO</Badge> : null}
-            {activeCase?.coordinate_system ? (
+            {isSyntheticDemo ? <Badge variant="neutral">SYNTHETIC DEMO</Badge> : null}
+            {activeCase.coordinate_system ? (
               <Badge variant="neutral" className="font-mono">
                 {activeCase.coordinate_system} · mm
               </Badge>
             ) : null}
-            {activeCase?.intensity_unit ? (
+            {activeCase.intensity_unit ? (
               <Badge variant="neutral" className="font-mono">
                 {activeCase.intensity_unit}
               </Badge>
@@ -404,7 +428,7 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
           <Select
             aria-label="Select imaging case"
             value={selectedCaseId}
-            onChange={(e) => setSelectedCaseId(e.target.value)}
+            onChange={(e) => onSelectCase(e.target.value)}
             className="w-44"
           >
             {cases.map((c) => (
@@ -533,7 +557,10 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
                 <Input
                   type="number"
                   value={winCenter}
-                  onChange={(e) => setWinCenter(Number(e.target.value))}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed)) setWinCenter(parsed);
+                  }}
                   className="h-7 font-mono text-xs tabular-nums"
                 />
               </label>
@@ -543,7 +570,10 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
                   type="number"
                   value={winWidth}
                   min={0.001}
-                  onChange={(e) => setWinWidth(Math.max(0.001, Number(e.target.value)))}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed)) setWinWidth(Math.max(0.001, parsed));
+                  }}
                   className="h-7 font-mono text-xs tabular-nums"
                 />
               </label>

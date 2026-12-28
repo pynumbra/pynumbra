@@ -79,13 +79,112 @@ function ScalarCanvas({
 
 function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
   const [showMermaid, setShowMermaid] = useState(false);
-  const nodes = graph.nodes;
-  const nodeW = 148;
-  const nodeH = 54;
-  const gap = 28;
-  const totalW = Math.max(420, nodes.length * (nodeW + gap) + 40);
-  const svgH = 104;
   const reusedSet = useMemo(() => new Set(graph.reused_modules), [graph.reused_modules]);
+
+  const layout = useMemo(() => {
+    const nodeById = new Map(graph.nodes.map((n) => [n.node_id, n]));
+    const allIds = new Set<string>(graph.nodes.map((n) => n.node_id));
+    const hasInputNode = graph.edges.some((e) => e.source === "input" && !nodeById.has("input"));
+    const hasOutputNode = graph.edges.some((e) => e.target === "output" && !nodeById.has("output"));
+    if (hasInputNode) allIds.add("input");
+    if (hasOutputNode) allIds.add("output");
+
+    // Derive topological layers strictly from graph.edges (cycle-safe relaxation).
+    const layerOf = new Map<string, number>();
+    for (const id of allIds) {
+      layerOf.set(id, 0);
+    }
+    const maxIters = Math.max(1, allIds.size);
+    for (let iter = 0; iter < maxIters; iter++) {
+      let changed = false;
+      for (const edge of graph.edges) {
+        if (!allIds.has(edge.source) || !allIds.has(edge.target)) continue;
+        if (edge.source === edge.target) continue;
+        const srcLayer = layerOf.get(edge.source) ?? 0;
+        const tgtLayer = layerOf.get(edge.target) ?? 0;
+        if (srcLayer + 1 > tgtLayer) {
+          layerOf.set(edge.target, srcLayer + 1);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    let maxModuleLayer = 0;
+    for (const n of graph.nodes) {
+      maxModuleLayer = Math.max(maxModuleLayer, layerOf.get(n.node_id) ?? 0);
+    }
+    if (hasOutputNode) {
+      layerOf.set("output", Math.max(layerOf.get("output") ?? 0, maxModuleLayer + 1));
+    }
+
+    // Group nodes into columns by topological layer, preserving execution order.
+    const columns = new Map<number, string[]>();
+    const orderedIds = [
+      ...(hasInputNode ? ["input"] : []),
+      ...graph.nodes.map((n) => n.node_id),
+      ...(hasOutputNode ? ["output"] : []),
+    ];
+    for (const id of orderedIds) {
+      const col = layerOf.get(id) ?? 0;
+      const list = columns.get(col) ?? [];
+      list.push(id);
+      columns.set(col, list);
+    }
+
+    const sortedColKeys = Array.from(columns.keys()).sort((a, b) => a - b);
+    const colIndexMap = new Map<number, number>();
+    sortedColKeys.forEach((k, idx) => colIndexMap.set(k, idx));
+
+    const nodeW = 152;
+    const nodeH = 54;
+    const virtualW = 68;
+    const virtualH = 30;
+    const colGap = 44;
+    const rowGap = 16;
+    const padX = 16;
+    const padY = 18;
+
+    const maxRows = Math.max(1, ...Array.from(columns.values()).map((c) => c.length));
+    const colWidths = sortedColKeys.map((k) => {
+      const list = columns.get(k) ?? [];
+      return list.every((id) => !nodeById.has(id)) ? virtualW : nodeW;
+    });
+    const colX: number[] = [];
+    let cursorX = padX;
+    for (const w of colWidths) {
+      colX.push(cursorX);
+      cursorX += w + colGap;
+    }
+
+    const contentH = maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap;
+    const totalH = Math.max(96, contentH + padY * 2);
+    const totalW = Math.max(360, cursorX - colGap + padX);
+
+    const rects = new Map<
+      string,
+      { id: string; x: number; y: number; w: number; h: number; isVirtual: boolean }
+    >();
+    for (const colKey of sortedColKeys) {
+      const ci = colIndexMap.get(colKey) ?? 0;
+      const list = columns.get(colKey) ?? [];
+      const colH =
+        list.reduce((acc, id) => acc + (nodeById.has(id) ? nodeH : virtualH), 0) +
+        Math.max(0, list.length - 1) * rowGap;
+      let cursorY = padY + (contentH - colH) / 2;
+      const colW = colWidths[ci] ?? nodeW;
+      for (const id of list) {
+        const isVirtual = !nodeById.has(id);
+        const w = isVirtual ? virtualW : nodeW;
+        const h = isVirtual ? virtualH : nodeH;
+        const x = (colX[ci] ?? padX) + (colW - w) / 2;
+        rects.set(id, { id, x, y: cursorY, w, h, isVirtual });
+        cursorY += h + rowGap;
+      }
+    }
+
+    return { nodeById, rects, totalW, totalH };
+  }, [graph]);
 
   return (
     <div className="space-y-3">
@@ -121,9 +220,9 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
 
       <div className="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-3">
         <svg
-          width={totalW}
-          height={svgH}
-          viewBox={`0 0 ${totalW} ${svgH}`}
+          width={layout.totalW}
+          height={layout.totalH}
+          viewBox={`0 0 ${layout.totalW} ${layout.totalH}`}
           role="img"
           aria-label={`Executed computation graph for ${graph.model_name}`}
         >
@@ -132,44 +231,91 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
               id="graph-arrow"
               markerWidth="8"
               markerHeight="8"
-              refX="6"
+              refX="7"
               refY="3"
               orient="auto"
             >
-              <path d="M0,0 L0,6 L6,3 z" fill="var(--chart-axis)" />
+              <path d="M0,0 L0,6 L7,3 z" fill="var(--chart-axis)" />
             </marker>
           </defs>
-          {nodes.map((node, idx) => {
-            const x = 16 + idx * (nodeW + gap);
-            const y = 24;
+
+          {/* Render directed edges strictly from graph.edges (never fabricated sequentially) */}
+          {graph.edges.map((edge, idx) => {
+            const src = layout.rects.get(edge.source);
+            const tgt = layout.rects.get(edge.target);
+            if (!src || !tgt) return null;
+            const x1 = src.x + src.w;
+            const y1 = src.y + src.h / 2;
+            const x2 = tgt.x - 2;
+            const y2 = tgt.y + tgt.h / 2;
+            const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
+            const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+            return (
+              <path
+                key={`edge-${edge.source}-${edge.target}-${idx}`}
+                d={d}
+                fill="none"
+                stroke="var(--chart-axis)"
+                strokeWidth="1.5"
+                markerEnd="url(#graph-arrow)"
+                data-edge-source={edge.source}
+                data-edge-target={edge.target}
+              >
+                <title>
+                  {edge.source} → {edge.target} ({formatShape(edge.tensor_shape)})
+                </title>
+              </path>
+            );
+          })}
+
+          {/* Render virtual input/output pills and module nodes */}
+          {Array.from(layout.rects.values()).map((rect) => {
+            if (rect.isVirtual) {
+              return (
+                <g key={rect.id} data-node-id={rect.id}>
+                  <rect
+                    x={rect.x}
+                    y={rect.y}
+                    width={rect.w}
+                    height={rect.h}
+                    rx={rect.h / 2}
+                    fill="var(--bg-surface)"
+                    stroke="var(--border-strong)"
+                    strokeWidth="1"
+                  />
+                  <text
+                    x={rect.x + rect.w / 2}
+                    y={rect.y + rect.h / 2 + 3.5}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fontWeight="600"
+                    fill="var(--text-secondary)"
+                    className="font-mono"
+                  >
+                    {rect.id === "input" ? "Input" : "Output"}
+                  </text>
+                </g>
+              );
+            }
+            const node = layout.nodeById.get(rect.id);
+            if (!node) return null;
             const isReused = reusedSet.has(node.module_name);
             const outShape = node.output_shapes[0] ? formatShape(node.output_shapes[0]) : "—";
             return (
-              <g key={node.node_id}>
-                {idx > 0 ? (
-                  <line
-                    x1={x - gap + 2}
-                    y1={y + nodeH / 2}
-                    x2={x - 4}
-                    y2={y + nodeH / 2}
-                    stroke="var(--chart-axis)"
-                    strokeWidth="1.5"
-                    markerEnd="url(#graph-arrow)"
-                  />
-                ) : null}
+              <g key={node.node_id} data-node-id={node.node_id}>
                 <rect
-                  x={x}
-                  y={y}
-                  width={nodeW}
-                  height={nodeH}
+                  x={rect.x}
+                  y={rect.y}
+                  width={rect.w}
+                  height={rect.h}
                   rx="6"
                   fill="var(--bg-elevated)"
                   stroke={isReused ? "var(--chart-2)" : "var(--border-strong)"}
                   strokeWidth={isReused ? "2" : "1"}
                 />
                 <text
-                  x={x + 8}
-                  y={y + 18}
+                  x={rect.x + 8}
+                  y={rect.y + 18}
                   fontSize="10.5"
                   fontWeight="600"
                   fill="var(--text-primary)"
@@ -178,8 +324,8 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   #{node.execution_order} {node.module_name}
                 </text>
                 <text
-                  x={x + 8}
-                  y={y + 33}
+                  x={rect.x + 8}
+                  y={rect.y + 33}
                   fontSize="10"
                   fill="var(--text-secondary)"
                 >
@@ -187,8 +333,8 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   {isReused ? ` (call ${node.call_index})` : ""}
                 </text>
                 <text
-                  x={x + 8}
-                  y={y + 46}
+                  x={rect.x + 8}
+                  y={rect.y + 46}
                   fontSize="10"
                   fill="var(--text-muted)"
                   className="font-mono"
