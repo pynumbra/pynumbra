@@ -258,6 +258,7 @@ export default function App() {
                 status={data.status}
                 tabular={data.tabular}
                 findings={data.findings}
+                cohortAvailable={sectionAvailability?.cohort.available}
                 discoveryAvailable={sectionAvailability?.discovery.available}
                 onOpenFindings={() => setFindingsOpen(true)}
                 onOpenLoadData={() => setLoadDataOpen(true)}

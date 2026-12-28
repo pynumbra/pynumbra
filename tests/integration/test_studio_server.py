@@ -4087,12 +4087,14 @@ def _write_patient_ct_with_optional_rtstruct(
 
 
 def test_studio_multicase_dicom_grouping_privacy_and_isolation(tmp_path: Path) -> None:
-    """Multi-patient scan groups deterministically without PHI/paths and prevents cross-pairing."""
+    """Multi-patient scan groups without PHI/hashes/paths and prevents cross-pairing."""
+    import hashlib
+
     root = tmp_path / "private_hospital_export"
     # Patient A: 2 studies (CT + RTSTRUCT in study 1, CT only in study 2) -> same PAT_XXX cluster!
     study_a1 = _write_patient_ct_with_optional_rtstruct(
         root / "pat_a_study1",
-        patient_id="SECRET_MRN_12345",
+        patient_id="123456",
         patient_name="DOE^SECRET_ALICE",
         uid_seed=101,
         n_slices=5,
@@ -4100,7 +4102,7 @@ def test_studio_multicase_dicom_grouping_privacy_and_isolation(tmp_path: Path) -
     )
     study_a2 = _write_patient_ct_with_optional_rtstruct(
         root / "pat_a_study2",
-        patient_id="SECRET_MRN_12345",
+        patient_id="123456",
         patient_name="DOE^SECRET_ALICE",
         uid_seed=102,
         n_slices=6,
@@ -4153,9 +4155,14 @@ def test_studio_multicase_dicom_grouping_privacy_and_isolation(tmp_path: Path) -
         assert scan["max_batch_cases"] == 20
         assert "memory_note" in scan
 
-        # Zero PHI, zero UIDs, zero full host path leaks
+        # Zero PHI, zero unsalted MRN/UID hashes, zero UIDs, zero full host path leaks (CA-005)
         for forbidden in (
-            "SECRET_MRN_12345",
+            "123456",
+            hashlib.sha256(b"123456").hexdigest()[:12],
+            hashlib.sha256(b"SECRET_MRN_99999").hexdigest()[:12],
+            "patient_key",
+            "study_key",
+            "frame_of_reference_key",
             "SECRET_MRN_99999",
             "SECRET_MRN_77777",
             "DOE^SECRET_ALICE",
@@ -4398,3 +4405,186 @@ def test_studio_load_dicom_batch_partial_failure_cap_and_capability(tmp_path: Pa
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_studio_cross_folder_append_prevents_pat_cluster_collision_and_sanitizes_errors(
+    tmp_path: Path,
+) -> None:
+    """Cross-folder append remaps colliding PAT_NNN IDs (CA-003) and redacts subpaths (CA-007)."""
+    from pynumbra.cli.main import _load_and_align_dicom_case
+
+    folder_a = tmp_path / "folder_a"
+    folder_b = tmp_path / "folder_b"
+    _write_patient_ct_with_optional_rtstruct(
+        folder_a / "pat_x",
+        patient_id="PATIENT_X_RAW",
+        patient_name="X^ALPHA",
+        uid_seed=401,
+        n_slices=4,
+    )
+    _write_patient_ct_with_optional_rtstruct(
+        folder_b / "pat_y_s1",
+        patient_id="PATIENT_Y_RAW",
+        patient_name="Y^BETA",
+        uid_seed=501,
+        n_slices=5,
+    )
+    _write_patient_ct_with_optional_rtstruct(
+        folder_b / "pat_y_s2",
+        patient_id="PATIENT_Y_RAW",
+        patient_name="Y^BETA",
+        uid_seed=502,
+        n_slices=6,
+    )
+
+    ws = StudioWorkspace(
+        build_demo_session(),
+        preset_key="rt_demo",
+        dicom_scanner=_scan_dicom_for_studio,
+        dicom_loader=_load_dicom_for_studio,
+    )
+    server = create_studio_server(ws, host="127.0.0.1", port=0)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # Folder A assigns CASE_001 / PAT_001 to Patient X
+        _, _, raw_a = _http_post(
+            f"{base}/api/workspace/scan-dicom", {"path": str(folder_a), "recursive": True}
+        )
+        grp_a = json.loads(raw_a.decode("utf-8"))["cases"][0]
+        assert grp_a["case_id"] == "CASE_001"
+        assert grp_a["patient_id"] == "PAT_001"
+
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_a),
+                "ct_series": grp_a["recommended_series"]["ct_series"],
+                "case_id": grp_a["case_id"],
+                "patient_id": grp_a["patient_id"],
+                "recursive": True,
+                "append": False,
+            },
+        )
+        assert code == 200
+
+        # Folder B assigns CASE_001/PAT_001 and CASE_002/PAT_001 to Patient Y
+        _, _, raw_b = _http_post(
+            f"{base}/api/workspace/scan-dicom", {"path": str(folder_b), "recursive": True}
+        )
+        groups_b = json.loads(raw_b.decode("utf-8"))["cases"]
+        assert len(groups_b) == 2
+        assert {g["patient_id"] for g in groups_b} == {"PAT_001"}
+
+        # Append Folder B study 2 (auto PAT_001 must remap -> PAT_002!)
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_b),
+                "ct_series": groups_b[1]["recommended_series"]["ct_series"],
+                "case_id": groups_b[1]["case_id"],
+                "patient_id": groups_b[1]["patient_id"],
+                "recursive": True,
+                "append": True,
+            },
+        )
+        assert code == 200
+
+        code, _, raw_aud2 = _http_get(f"{base}/api/imaging-audit")
+        assert code == 200
+        aud2 = json.loads(raw_aud2.decode("utf-8"))
+        assert aud2["n_unique_cases"] == 2
+        assert aud2["n_unique_patients"] == 2
+        # n_reference_masks missingness matches has_reference_mask (CA-008)
+        assert (
+            aud2["overall_missingness"]["n_reference_masks"]
+            == (aud2["overall_missingness"]["has_reference_mask"])
+        )
+
+        # Append Folder B study 1 renamed to SITE_B_01 -> must cluster with study 2 under PAT_002!
+        code, _, _ = _http_post(
+            f"{base}/api/workspace/load-dicom",
+            {
+                "path": str(folder_b),
+                "ct_series": groups_b[0]["recommended_series"]["ct_series"],
+                "case_id": "SITE_B_01",
+                "patient_id": groups_b[0]["patient_id"],
+                "recursive": True,
+                "append": True,
+            },
+        )
+        assert code == 200
+        code, _, raw_aud3 = _http_get(f"{base}/api/imaging-audit")
+        assert code == 200
+        aud3 = json.loads(raw_aud3.decode("utf-8"))
+        assert aud3["n_unique_cases"] == 3
+        assert aud3["n_unique_patients"] == 2
+        assert len(aud3["repeat_patient_clusters"]) == 1
+        assert aud3["repeat_patient_clusters"][0]["patient_id"] == "PAT_002"
+        assert set(aud3["repeat_patient_clusters"][0]["case_ids"]) == {"CASE_002", "SITE_B_01"}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    # CA-007: _sanitize_batch_error strips relative subpaths and *.dcm filenames
+    sanitized = StudioWorkspace._sanitize_batch_error(
+        f"Failed reading {folder_a}/pat_x/secret_slice_001.dcm and other/foo_02.DCM",
+        str(folder_a),
+    )
+    assert str(folder_a) not in sanitized
+    assert "pat_x" not in sanitized
+    assert "secret_slice_001.dcm" not in sanitized
+    assert "foo_02.DCM" not in sanitized
+    assert "<dicom_dir>" in sanitized
+    assert "<dicom_file>" in sanitized
+
+    # CA-006: default load without ct_series prefers FoR-matched RTSTRUCT inside the same study
+    for_dir = tmp_path / "for_match_test"
+    ids_ok = _write_patient_ct_with_optional_rtstruct(
+        for_dir,
+        patient_id="FOR_PAT",
+        patient_name="FOR^TEST",
+        uid_seed=601,
+        n_slices=4,
+        include_rtstruct=True,
+    )
+    import pydicom
+    from pydicom.dataset import Dataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import UID, ExplicitVRLittleEndian, generate_uid
+
+    from pynumbra.imaging.rt import RTSTRUCT_SOP_CLASS_UID
+
+    wrong_for = generate_uid(entropy_srcs=["wrong-for-uid"])
+    wrong_sop = generate_uid(entropy_srcs=["wrong-rt-sop"])
+    wrong_ser = generate_uid(entropy_srcs=["wrong-rt-ser"])
+    fm = FileMetaDataset()
+    fm.MediaStorageSOPClassUID = UID(RTSTRUCT_SOP_CLASS_UID)
+    fm.MediaStorageSOPInstanceUID = UID(wrong_sop)
+    fm.TransferSyntaxUID = ExplicitVRLittleEndian
+    fm.ImplementationClassUID = UID(generate_uid(entropy_srcs=["pynumbra-test-impl"]))
+    rt_bad = Dataset()
+    rt_bad.file_meta = fm
+    rt_bad.SOPClassUID = UID(RTSTRUCT_SOP_CLASS_UID)
+    rt_bad.SOPInstanceUID = UID(wrong_sop)
+    rt_bad.StudyInstanceUID = UID(ids_ok["study_uid"])
+    rt_bad.SeriesInstanceUID = UID(wrong_ser)
+    rt_bad.FrameOfReferenceUID = UID(wrong_for)
+    rt_bad.Modality = "RTSTRUCT"
+    rt_bad.PatientID = "FOR_PAT"
+    rt_bad.PatientName = "FOR^TEST"
+    roi = Dataset()
+    roi.ROINumber = 1
+    roi.ROIName = "WRONG_FOR_ROI"
+    roi.ReferencedFrameOfReferenceUID = UID(wrong_for)
+    rt_bad.StructureSetROISequence = Sequence([roi])
+    rt_bad.ROIContourSequence = Sequence([])
+    rt_bad.save_as(for_dir / "rtstruct_wrong_for.dcm", enforce_file_format=True)
+    _ = pydicom
+
+    loaded = _load_and_align_dicom_case(for_dir, case_id="FOR_CASE_01", recursive=False)
+    assert loaded.rtstruct is not None
+    assert loaded.rtstruct.structure_names == ("GTV_601",)

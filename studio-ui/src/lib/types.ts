@@ -750,7 +750,6 @@ export interface DicomSeriesItem {
   rows?: number | null;
   columns?: number | null;
   sop_class_name?: string;
-  frame_of_reference_key?: string | null;
   label?: string;
 }
 
@@ -764,8 +763,6 @@ export interface DicomCaseRecommendedSeries {
 export interface DicomCaseGroup {
   case_id: string;
   patient_id: string;
-  patient_key?: string | null;
-  study_key?: string | null;
   modalities: string[];
   modality_counts: Record<string, number>;
   primary_series_count: number;

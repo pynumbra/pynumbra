@@ -310,9 +310,13 @@ export function collectSessionFindings(
   cohort: CohortPayload | Record<string, unknown> | null,
   analytics: AnalyticsPayload | Record<string, unknown> | null,
   manifests: Array<Record<string, unknown>>,
+  imagingAudit?: CohortAuditPayload | null,
 ): FindingItem[] {
   const collected: FindingItem[] = [];
   extractFindingsFromValue(overview.findings, "Workspace", collected);
+  if (imagingAudit && typeof imagingAudit === "object") {
+    extractFindingsFromValue(imagingAudit.findings, "Imaging Cohort Audit", collected);
+  }
   if (tabular) {
     extractFindingsFromValue(tabular.findings, "Tabular Cohort", collected);
     const audit = tabular.cohort_audit;
@@ -405,7 +409,14 @@ export async function fetchAllStudioData(
   const mergedOverview: OverviewPayload = extraFindings.length
     ? { ...overview, findings: [...(overview.findings ?? []), ...extraFindings] }
     : overview;
-  const findings = collectSessionFindings(mergedOverview, tabular, cohort, analytics, manifests);
+  const findings = collectSessionFindings(
+    mergedOverview,
+    tabular,
+    cohort,
+    analytics,
+    manifests,
+    imagingAudit,
+  );
   return {
     overview: mergedOverview,
     status,

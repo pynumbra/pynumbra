@@ -158,12 +158,10 @@ class DicomCaseGroup:
     unloaded_reason: str | None = None
 
     def to_sanitized_dict(self) -> dict[str, object]:
-        """Return a JSON-safe, identifier-free dictionary with zero PHI or paths."""
+        """Return a JSON-safe, identifier-free dictionary with zero PHI, hashes, or paths."""
         return {
             "case_id": self.case_id,
             "patient_id": self.patient_id,
-            "patient_key": self.patient_key,
-            "study_key": self.study_key,
             "modalities": list(self.modalities),
             "modality_counts": dict(self.modality_counts),
             "primary_series_count": self.primary_series_count,
@@ -186,7 +184,6 @@ class DicomCaseGroup:
                     "rows": s.rows,
                     "columns": s.columns,
                     "sop_class_name": s.sop_class_name,
-                    "frame_of_reference_key": s.frame_of_reference_key,
                 }
                 for s in self.series
             ],

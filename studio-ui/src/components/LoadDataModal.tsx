@@ -230,19 +230,23 @@ export function LoadDataModal({
     setDicomPatientId(grp.patient_id);
   };
 
+  const clearFocusedCase = () => {
+    setFocusedCaseId(null);
+    setPickCt("");
+    setPickRt("");
+    setPickDose("");
+    setPickSeg("");
+    setDicomCaseId("DICOM_CASE_01");
+    setDicomPatientId("");
+  };
+
   const updateDicomPath = (next: string) => {
     setDicomPath(next);
     if (next !== dicomPath) {
       setDicomScan(null);
-      setFocusedCaseId(null);
       setSelectedCaseIds([]);
       setBatchSummary(null);
-      setPickCt("");
-      setPickRt("");
-      setPickDose("");
-      setPickSeg("");
-      setDicomCaseId("DICOM_CASE_01");
-      setDicomPatientId("");
+      clearFocusedCase();
     }
   };
 
@@ -473,6 +477,10 @@ export function LoadDataModal({
       return;
     }
     const scannedCases = Array.isArray(dicomScan?.cases) ? dicomScan.cases : [];
+    if (scannedCases.length > 0 && selectedCaseIds.length === 0) {
+      setErrorMsg("Select at least one loadable case to load.");
+      return;
+    }
     if (scannedCases.length > 0 && selectedCaseIds.length >= 2) {
       const selectedGroups = scannedCases.filter((c) => selectedCaseIds.includes(c.case_id));
       await executeBatchLoad(selectedGroups, "load-dicom");
@@ -492,8 +500,22 @@ export function LoadDataModal({
 
     const activeGroup =
       scannedCases.length > 0
-        ? scannedCases.find((c) => c.case_id === (selectedCaseIds[0] ?? focusedCaseId)) ?? null
+        ? (scannedCases.find((c) => c.case_id === selectedCaseIds[0]) ?? null)
         : null;
+    if (scannedCases.length > 0 && (!activeGroup || !activeGroup.loadable)) {
+      setErrorMsg("Select a loadable CT/MR/PT case to load.");
+      return;
+    }
+    const allowedSeriesKeys = activeGroup
+      ? new Set(activeGroup.series.map((s) => s.series_key ?? "").filter(Boolean))
+      : null;
+    const resolveForActiveGroup = (raw: string, fallback: string | null): string | null => {
+      const trimmed = raw.trim();
+      if (!activeGroup) return trimmed || fallback;
+      if (!trimmed) return fallback;
+      if (trimmed.toLowerCase() === "none") return "none";
+      return allowedSeriesKeys?.has(trimmed) ? trimmed : fallback;
+    };
 
     setActiveAction("load-dicom");
     setErrorMsg(null);
@@ -502,15 +524,15 @@ export function LoadDataModal({
     try {
       const ov = await loadDicom({
         path: dicomPath.trim(),
-        ct_series: pickCt.trim() || activeGroup?.recommended_series.ct_series || null,
+        ct_series: resolveForActiveGroup(pickCt, activeGroup?.recommended_series.ct_series ?? null),
         rtstruct_series: activeGroup
-          ? pickRt.trim() || "none"
+          ? resolveForActiveGroup(pickRt, "none")
           : pickRt.trim() || null,
         rtdose_series: activeGroup
-          ? pickDose.trim() || "none"
+          ? resolveForActiveGroup(pickDose, "none")
           : pickDose.trim() || null,
         seg_series: activeGroup
-          ? pickSeg.trim() || "none"
+          ? resolveForActiveGroup(pickSeg, "none")
           : pickSeg.trim() || null,
         case_id: dicomCaseId.trim() || activeGroup?.case_id || "DICOM_CASE_01",
         recursive: dicomRecursive,
@@ -614,7 +636,13 @@ export function LoadDataModal({
   const loadableCases = scannedCases.filter((c) => c.loadable);
   const focusedCase =
     scannedCases.length > 0
-      ? (scannedCases.find((c) => c.case_id === focusedCaseId) ?? loadableCases[0] ?? scannedCases[0] ?? null)
+      ? selectedCaseIds.length === 1
+        ? (scannedCases.find((c) => c.case_id === selectedCaseIds[0]) ?? null)
+        : selectedCaseIds.length >= 2
+          ? (scannedCases.find((c) => c.case_id === focusedCaseId) ??
+            scannedCases.find((c) => c.case_id === selectedCaseIds[0]) ??
+            null)
+          : null
       : null;
   const maxBatchCases = dicomScan?.max_batch_cases ?? status?.max_batch_cases ?? 20;
   const memoryNote =
@@ -651,12 +679,19 @@ export function LoadDataModal({
   const isMultiSelect = scannedCases.length > 0 && selectedCaseIds.length >= 2;
   const toggleCaseSelection = (grp: DicomCaseGroup) => {
     if (!grp.loadable) return;
-    setSelectedCaseIds((prev) => {
-      if (prev.includes(grp.case_id)) {
-        return prev.filter((id) => id !== grp.case_id);
-      }
-      return [...prev, grp.case_id];
-    });
+    const next = selectedCaseIds.includes(grp.case_id)
+      ? selectedCaseIds.filter((id) => id !== grp.case_id)
+      : [...selectedCaseIds, grp.case_id];
+    setSelectedCaseIds(next);
+    if (next.length === 0) {
+      clearFocusedCase();
+    } else if (next.length === 1) {
+      const only = scannedCases.find((c) => c.case_id === next[0]);
+      if (only) applyFocusedCase(only);
+    } else if (!focusedCaseId || !next.includes(focusedCaseId)) {
+      const firstChecked = scannedCases.find((c) => c.case_id === next[0]);
+      if (firstChecked) applyFocusedCase(firstChecked);
+    }
   };
 
   let stickyFooter: ReactNode = null;
@@ -709,7 +744,7 @@ export function LoadDataModal({
             disabled={
               isBusy ||
               (status !== null && !status.can_scan_dicom) ||
-              (scannedCases.length > 0 && selectedCaseIds.length === 0 && !focusedCase?.loadable)
+              (scannedCases.length > 0 && selectedCaseIds.length === 0)
             }
             onClick={() => void handleLoadDicom()}
             data-testid="btn-load-dicom"
@@ -1247,11 +1282,15 @@ export function LoadDataModal({
                     size="sm"
                     variant="ghost"
                     disabled={isBusy || loadableCases.length === 0}
-                    onClick={() =>
-                      setSelectedCaseIds(
-                        loadableCases.slice(0, maxBatchCases).map((c) => c.case_id),
-                      )
-                    }
+                    onClick={() => {
+                      const nextIds = loadableCases
+                        .slice(0, maxBatchCases)
+                        .map((c) => c.case_id);
+                      setSelectedCaseIds(nextIds);
+                      if (nextIds.length === 1 && loadableCases[0]) {
+                        applyFocusedCase(loadableCases[0]);
+                      }
+                    }}
                     data-testid="btn-select-all-cases"
                   >
                     Select all
@@ -1261,7 +1300,10 @@ export function LoadDataModal({
                     size="sm"
                     variant="ghost"
                     disabled={isBusy || selectedCaseIds.length === 0}
-                    onClick={() => setSelectedCaseIds([])}
+                    onClick={() => {
+                      setSelectedCaseIds([]);
+                      clearFocusedCase();
+                    }}
                     data-testid="btn-clear-selected-cases"
                   >
                     Clear
@@ -1301,9 +1343,17 @@ export function LoadDataModal({
                       <button
                         type="button"
                         onClick={() => {
-                          applyFocusedCase(grp);
-                          if (grp.loadable && selectedCaseIds.length <= 1) {
+                          if (!grp.loadable) {
+                            setNoticeMsg(
+                              `${grp.case_id} is not loadable: ${grp.unloaded_reason ?? "no CT/MR/PT primary volume."}`,
+                            );
+                            return;
+                          }
+                          if (selectedCaseIds.length <= 1) {
                             setSelectedCaseIds([grp.case_id]);
+                            applyFocusedCase(grp);
+                          } else {
+                            toggleCaseSelection(grp);
                           }
                         }}
                         className="min-w-0 flex-1 text-left cursor-pointer"

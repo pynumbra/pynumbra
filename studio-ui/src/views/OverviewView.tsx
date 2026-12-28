@@ -32,6 +32,7 @@ export interface OverviewViewProps {
   status: WorkspaceStatusPayload | null;
   tabular: TabularPayload | null;
   findings: FindingItem[];
+  cohortAvailable?: boolean;
   discoveryAvailable?: boolean;
   onOpenFindings: () => void;
   onOpenLoadData: () => void;
@@ -42,12 +43,14 @@ export function OverviewView({
   status,
   tabular,
   findings,
+  cohortAvailable,
   discoveryAvailable,
   onOpenFindings,
   onOpenLoadData,
 }: OverviewViewProps) {
   const mode = resolveSessionMode(overview);
   const hasImaging = mode === "imaging" || mode === "imaging_tabular";
+  const showCohortPill = cohortAvailable ?? overview.has_cohort;
   const showDiscoveryPill = discoveryAvailable ?? overview.has_discovery;
   const counts = countFindingsBySeverity(findings);
   const severeCount = counts.critical + counts.error;
@@ -271,12 +274,12 @@ export function OverviewView({
                   Available Sections
                 </dt>
                 <dd className="mt-1 flex flex-wrap gap-1">
-                  {overview.has_cohort ? <Badge variant="neutral">Cohort</Badge> : null}
+                  {showCohortPill ? <Badge variant="neutral">Cohort</Badge> : null}
                   {overview.has_analytics ? <Badge variant="neutral">Analytics</Badge> : null}
                   {overview.has_graph ? <Badge variant="neutral">Graph</Badge> : null}
                   {showDiscoveryPill ? <Badge variant="neutral">Discovery</Badge> : null}
                   {overview.has_nlp ? <Badge variant="neutral">NLP</Badge> : null}
-                  {!overview.has_cohort &&
+                  {!showCohortPill &&
                   !overview.has_analytics &&
                   !overview.has_graph &&
                   !showDiscoveryPill &&

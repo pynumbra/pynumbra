@@ -1384,6 +1384,8 @@ class StudioWorkspace:
         self._adapter_meta: dict[str, tuple[bool, str]] = {}
         self._active_model_key: str = ""
         self._patient_ids_by_case: dict[str, str] = {}
+        self._patient_id_sources: dict[str, set[str]] = {}
+        self._patient_id_remap_by_source: dict[tuple[str, str], str] = {}
         self._active_modalities_by_case: dict[str, dict[str, bool]] = {}
         self._sync_patient_ids(self._session, reset=True)
 
@@ -1502,9 +1504,64 @@ class StudioWorkspace:
         """Synchronize workspace-level ``case_id -> patient_id`` clustering metadata."""
         if reset:
             self._patient_ids_by_case = {}
+            self._patient_id_sources = {}
+            self._patient_id_remap_by_source = {}
         if session.cohort is not None:
             for rec in (*session.cohort.records, *session.cohort.excluded_records):
                 self._patient_ids_by_case[rec.case_ref.case_id] = rec.patient_id
+
+    @staticmethod
+    def _dicom_source_token(folder_path: str) -> str:
+        """Return an internal-only SHA-256 token identifying a source DICOM directory."""
+        resolved = str(Path(folder_path).expanduser().resolve(strict=False))
+        return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _resolve_append_patient_id(
+        raw_pid: str | None,
+        *,
+        source_token: str,
+        existing_pids: set[str],
+        pid_sources: dict[str, set[str]],
+        remap_by_source: dict[tuple[str, str], str],
+    ) -> str | None:
+        """Prevent cross-folder auto-generated ``PAT_NNN`` labels from merging distinct patients.
+
+        Explicit non-``PAT_NNN`` labels are preserved verbatim so users can intentionally
+        link longitudinal studies across separate folders. Default scan-assigned
+        ``PAT_NNN`` labels are remapped per source directory when appending would collide
+        with a ``PAT_NNN`` cluster already loaded from a different directory.
+        """
+        if raw_pid is None:
+            return None
+        if re.fullmatch(r"PAT_\d+", raw_pid) is None:
+            pid_sources.setdefault(raw_pid, set()).add(source_token)
+            return raw_pid
+        cache_key = (source_token, raw_pid)
+        cached = remap_by_source.get(cache_key)
+        if cached is not None:
+            return cached
+        known_sources = pid_sources.get(raw_pid, set())
+        collides_other_source = raw_pid in existing_pids and (
+            not known_sources or known_sources != {source_token}
+        )
+        if not collides_other_source:
+            remap_by_source[cache_key] = raw_pid
+            pid_sources.setdefault(raw_pid, set()).add(source_token)
+            return raw_pid
+        used_nums = [
+            int(m.group(1))
+            for pid in (*existing_pids, *pid_sources, *remap_by_source.values())
+            if (m := re.fullmatch(r"PAT_(\d+)", pid)) is not None
+        ]
+        next_num = (max(used_nums) + 1) if used_nums else 1
+        allocated = f"PAT_{next_num:03d}"
+        while allocated in existing_pids or allocated in pid_sources:
+            next_num += 1
+            allocated = f"PAT_{next_num:03d}"
+        remap_by_source[cache_key] = allocated
+        pid_sources.setdefault(allocated, set()).add(source_token)
+        return allocated
 
     @property
     def session(self) -> StudioSession:
@@ -1874,7 +1931,7 @@ class StudioWorkspace:
 
     @staticmethod
     def _sanitize_batch_error(message: str, folder_path: str) -> str:
-        """Strip raw filesystem path prefixes from per-case batch skip reasons."""
+        """Strip raw filesystem path prefixes, relative subpaths, and ``.dcm`` filenames."""
         cleaned = " ".join(message.strip().split())
         if folder_path.strip():
             raw_root = folder_path.strip()
@@ -1882,6 +1939,13 @@ class StudioWorkspace:
             for candidate in (resolved_root, raw_root):
                 if candidate and candidate in cleaned:
                     cleaned = cleaned.replace(candidate, "<dicom_dir>")
+        cleaned = re.sub(r"<dicom_dir>[/\\][^\s'\",;:)\]]+", "<dicom_dir>", cleaned)
+        cleaned = re.sub(
+            r"(?:[A-Za-z0-9._-]+[/\\])*[A-Za-z0-9._-]+\.dcm\b",
+            "<dicom_file>",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
         return cleaned[:240] if len(cleaned) > 240 else cleaned
 
     def imaging_cohort_audit(self) -> dict[str, Any] | None:
@@ -1916,7 +1980,9 @@ class StudioWorkspace:
                     "has_seg": (1.0 if bundle.modalities_present.get("seg") else None),
                     "has_reference_mask": (1.0 if bundle.reference_mask is not None else None),
                     "has_prediction_mask": (1.0 if bundle.prediction_mask is not None else None),
-                    "n_reference_masks": float(len(bundle.reference_masks)),
+                    "n_reference_masks": (
+                        float(len(bundle.reference_masks)) if bundle.reference_masks else None
+                    ),
                 }
                 rows.append(
                     CohortRow(
@@ -1990,6 +2056,7 @@ class StudioWorkspace:
             new_sess = self._dicom_loader(
                 path, ct_series, rtstruct_series, rtdose_series, case_id, recursive, seg_series
             )
+        source_token = self._dicom_source_token(path)
         with self._lock:
             if not append:
                 self._session = new_sess
@@ -1997,18 +2064,33 @@ class StudioWorkspace:
                 self._active_modalities_by_case.clear()
                 self._sync_patient_ids(self._session, reset=True)
                 for new_cid in new_sess.cases:
-                    self._patient_ids_by_case[new_cid] = (
-                        resolved_pid if resolved_pid is not None else new_cid
-                    )
+                    eff_pid = resolved_pid if resolved_pid is not None else new_cid
+                    self._patient_ids_by_case[new_cid] = eff_pid
+                    self._patient_id_sources.setdefault(eff_pid, set()).add(source_token)
+                    if resolved_pid is not None and re.fullmatch(r"PAT_\d+", resolved_pid):
+                        self._patient_id_remap_by_source[(source_token, resolved_pid)] = (
+                            resolved_pid
+                        )
                 overview = self._session.overview_dict()
                 return self._apply_adapter_compatibility_check(new_sess, overview)
 
+            existing_pids = set(self._patient_ids_by_case.values())
+            mapped_pid = self._resolve_append_patient_id(
+                resolved_pid,
+                source_token=source_token,
+                existing_pids=existing_pids,
+                pid_sources=self._patient_id_sources,
+                remap_by_source=self._patient_id_remap_by_source,
+            )
             self._session = self._merge_dicom_sessions(
                 self._session,
                 new_sess,
                 case_id=case_id,
-                resolved_pid=resolved_pid,
+                resolved_pid=mapped_pid,
             )
+            for new_cid in new_sess.cases:
+                if mapped_pid is None:
+                    self._patient_id_sources.setdefault(new_cid, set()).add(source_token)
             self._preset_key = "dicom_study"
             return self._session.overview_dict()
 
@@ -2072,10 +2154,17 @@ class StudioWorkspace:
                 )
             effective_cap = min(raw_max, MAX_DICOM_BATCH_CASES)
 
+        source_token = self._dicom_source_token(path)
         with self._lock:
             existing_ids: set[str] = set(self._session.cases) if append else set()
             base_session: StudioSession | None = self._session if append else None
             original_patient_ids = dict(self._patient_ids_by_case)
+            staged_pid_sources: dict[str, set[str]] = (
+                {k: set(v) for k, v in self._patient_id_sources.items()} if append else {}
+            )
+            staged_pid_remap: dict[tuple[str, str], str] = (
+                dict(self._patient_id_remap_by_source) if append else {}
+            )
 
         seen_batch_ids: set[str] = set()
         loaded_ids: list[str] = []
@@ -2157,10 +2246,20 @@ class StudioWorkspace:
                 else:
                     new_sess = self._dicom_loader(path, ct_s, rt_s, dose_s, cid, recursive, seg_s)
 
+                mapped_pid = self._resolve_append_patient_id(
+                    resolved_pid,
+                    source_token=source_token,
+                    existing_pids=set(staged_pids.values()),
+                    pid_sources=staged_pid_sources,
+                    remap_by_source=staged_pid_remap,
+                )
+
                 if staged_session is None:
                     staged_session = new_sess
                     for new_cid in new_sess.cases:
-                        staged_pids[new_cid] = resolved_pid if resolved_pid is not None else new_cid
+                        eff_pid = mapped_pid if mapped_pid is not None else new_cid
+                        staged_pids[new_cid] = eff_pid
+                        staged_pid_sources.setdefault(eff_pid, set()).add(source_token)
                 else:
                     with self._lock:
                         prev_pids = self._patient_ids_by_case
@@ -2170,9 +2269,12 @@ class StudioWorkspace:
                                 staged_session,
                                 new_sess,
                                 case_id=cid,
-                                resolved_pid=resolved_pid,
+                                resolved_pid=mapped_pid,
                             )
                             staged_pids = dict(self._patient_ids_by_case)
+                            for new_cid in new_sess.cases:
+                                if mapped_pid is None:
+                                    staged_pid_sources.setdefault(new_cid, set()).add(source_token)
                         finally:
                             self._patient_ids_by_case = prev_pids
 
@@ -2180,8 +2282,6 @@ class StudioWorkspace:
                 loaded_ids.extend(sorted(new_sess.cases))
             except Exception as exc:
                 err_code = type(exc).__name__
-                if isinstance(exc, ContractViolationError | InputError | UnsupportedInputError):
-                    err_code = type(exc).__name__
                 skipped_items.append(
                     {
                         "case_id": fallback_cid,
@@ -2205,6 +2305,8 @@ class StudioWorkspace:
             if not append:
                 self._active_modalities_by_case.clear()
             self._patient_ids_by_case = dict(staged_pids)
+            self._patient_id_sources = staged_pid_sources
+            self._patient_id_remap_by_source = staged_pid_remap
             overview = self._session.overview_dict()
             if not append:
                 overview = self._apply_adapter_compatibility_check(staged_session, overview)

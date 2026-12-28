@@ -568,4 +568,187 @@ describe("Per-case active switcher vs full-cohort Studio views", () => {
     expect(screen.getByText("has_rtstruct")).toBeInTheDocument();
     expect(screen.getByText("50.0%")).toBeInTheDocument();
   });
+
+  it("synchronizes LoadDataModal checkbox switching, Clear, and non-loadable row clicks (CA-001)", async () => {
+    const user = userEvent.setup();
+    let capturedLoadBody: Record<string, unknown> | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/workspace/scan-dicom") {
+        return new Response(
+          JSON.stringify({
+            directory_name: "sync_dir",
+            series: SCANNED_CASES.flatMap((c) => c.series),
+            cases: SCANNED_CASES,
+            n_cases: 3,
+            n_loadable_cases: 2,
+            max_batch_cases: 20,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/workspace/load-dicom") {
+        capturedLoadBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(JSON.stringify(MULTI_CASE_OVERVIEW), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
+    });
+
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={vi.fn()}
+        status={STATUS_MULTI}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="dicom"
+      />,
+    );
+
+    await user.type(screen.getByLabelText("DICOM Folder Path"), "/data/sync_dir");
+    await user.click(screen.getByTestId("btn-scan-dicom"));
+    await waitFor(() => {
+      expect(screen.getByTestId("dicom-case-list")).toBeInTheDocument();
+    });
+
+    // (a) With CASE_001 initially checked, click non-loadable CASE_003 row -> MUST NOT mutate CASE_001 inputs
+    await user.click(within(screen.getByTestId("dicom-case-row-CASE_003")).getByRole("button"));
+    expect(screen.getByLabelText(/Case ID/i)).toHaveValue("CASE_001");
+    expect(screen.getByLabelText(/Patient ID/i)).toHaveValue("PAT_001");
+    expect(screen.getByLabelText(/Primary Volume/i)).toHaveValue("ct1111111111");
+    expect(screen.getByLabelText(/RTSTRUCT/i)).toHaveValue("rt1111111111");
+
+    // (b) Checkbox-only switching: check CASE_002, then uncheck CASE_001 -> syncs inputs strictly to CASE_002
+    await user.click(screen.getByLabelText("Select case CASE_002"));
+    await user.click(screen.getByLabelText("Select case CASE_001"));
+    expect(screen.getByLabelText(/Case ID/i)).toHaveValue("CASE_002");
+    expect(screen.getByLabelText(/Patient ID/i)).toHaveValue("PAT_002");
+    expect(screen.getByLabelText(/Primary Volume/i)).toHaveValue("mr2222222222");
+
+    // (c) Clear disables Load DICOM Study unambiguously
+    await user.click(screen.getByTestId("btn-clear-selected-cases"));
+    expect(screen.getByTestId("btn-load-dicom")).toBeDisabled();
+
+    // (d) Checking CASE_002 from 0 focuses it and loads CASE_002 cleanly
+    await user.click(screen.getByLabelText("Select case CASE_002"));
+    expect(screen.getByTestId("btn-load-dicom")).not.toBeDisabled();
+    await user.click(screen.getByTestId("btn-load-dicom"));
+    await waitFor(() => {
+      expect(capturedLoadBody).not.toBeNull();
+    });
+    expect(capturedLoadBody).toMatchObject({
+      ct_series: "mr2222222222",
+      rtstruct_series: "none",
+      rtdose_series: "none",
+      seg_series: "none",
+      case_id: "CASE_002",
+      patient_id: "PAT_002",
+    });
+  });
+
+  it("surfaces imagingAudit.findings in CohortView and FindingsDrawer (CA-002) and aligns Cohort pill (CA-008)", async () => {
+    const user = userEvent.setup();
+    const collapseMsg =
+      "One patient_id accounts for 2 case(s) (share 1.000), exceeding configured collapse thresholds.";
+    const imagingAuditWithFinding: CohortAuditPayload = {
+      n_rows: 2,
+      n_unique_cases: 2,
+      n_unique_patients: 1,
+      sites: ["dicom_import"],
+      duplicate_case_ids: [],
+      duplicate_case_counts: {},
+      repeat_patient_clusters: [
+        {
+          patient_id: "PAT_001",
+          case_ids: ["CASE_001", "CASE_002"],
+          site_ids: ["dicom_import"],
+          case_count: 2,
+          timepoint_counts: { tp0: 2 },
+          distinct_timepoint_count: 1,
+          missing_timepoint_count: 0,
+          cross_site: false,
+        },
+      ],
+      cross_site_patient_ids: [],
+      placeholder_patient_id_counts: {},
+      placeholder_row_count: 0,
+      patient_id_collapse_flagged: true,
+      max_cases_per_patient: 2,
+      max_patient_case_share: 1.0,
+      metadata_columns: ["has_rtstruct"],
+      overall_missingness: { has_rtstruct: 0.5 },
+      site_missingness: {},
+      missingness_gap_by_field: {},
+      max_missingness_gap: 0,
+      label_discordance: {},
+      site_class_counts: {},
+      site_label_prevalence: {},
+      max_prevalence_spread: 0,
+      prevalence_shift_flagged: false,
+      numeric_covariate_shift: {},
+      findings: [
+        {
+          code: "patient_id_collapse",
+          severity: "warning",
+          message: collapseMsg,
+        },
+      ],
+    };
+
+    const routes: Record<string, unknown> = {
+      "/api/overview": MULTI_CASE_OVERVIEW,
+      "/api/workspace/status": STATUS_MULTI,
+      "/api/tabular": null,
+      "/api/cohort": null,
+      "/api/imaging-audit": imagingAuditWithFinding,
+      "/api/analytics": { dvh_curves: {}, kaplan_meier: null },
+      "/api/manifests": [],
+      "/api/discovery": {
+        failure_discovery: null,
+        representation_points: [],
+        modality_columns: ["ct", "mr"],
+        modality_matrix: [],
+      },
+      "/api/interventions": { occlusion: null, attribution: null, modality_ablation: null },
+      "/api/nlp": null,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      return new Response(JSON.stringify(routes[url] ?? null), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "PyNumbra Studio — DICOM Cohort (2 cases)" }),
+      ).toBeInTheDocument();
+    });
+
+    // CA-008: Overview's Available Sections includes Cohort pill matching sidebar availability
+    const availableLabel = screen.getByText("Available Sections");
+    const availableDd = availableLabel.parentElement?.querySelector("dd");
+    expect(availableDd).not.toBeNull();
+    expect(within(availableDd as HTMLElement).getByText("Cohort")).toBeInTheDocument();
+
+    // CA-002: FindingsDrawer surfaces patient_id_collapse warning from imagingAudit
+    await user.click(screen.getByRole("button", { name: /Findings/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toHaveTextContent(collapseMsg);
+    });
+    await user.click(screen.getByRole("button", { name: /Close/i }));
+
+    // CA-002: CohortView Integrity & Cohort Findings card surfaces the same warning
+    await user.click(screen.getByRole("button", { name: /Cohort & Integrity/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Integrity & Cohort Findings")).toBeInTheDocument();
+      expect(screen.getByText(collapseMsg)).toBeInTheDocument();
+    });
+  });
 });

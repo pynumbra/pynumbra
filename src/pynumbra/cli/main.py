@@ -957,14 +957,34 @@ def _load_and_align_dicom_case(
             f"Unsupported primary imaging modality {primary_mod!r}; choose CT, MR, or PT."
         )
 
-    # Scope auxiliary auto-selection to the selected series' case/study group so
-    # multi-patient directories never cross-pair one patient's RT/SEG onto another.
+    # Scope auxiliary auto-selection to the selected series' case/study group when
+    # multiple primary series/groups exist or ct_series is explicitly chosen, and
+    # prefer FrameOfReference-matched candidates. For a single-volume directory with
+    # an omitted ct_series, keep discovery.series so mismatched-FoR RT files still
+    # surface explicit *_frame_of_reference_mismatch findings rather than vanishing.
+    all_groups = group_dicom_cases(discovery)
+    n_primary_groups = sum(1 for grp in all_groups if grp.loadable)
     case_series_pool: tuple[DicomSeriesSummary, ...] = discovery.series
-    if ct_series is not None:
-        for grp in group_dicom_cases(discovery):
+    if ct_series is not None or n_primary_groups > 1:
+        for grp in all_groups:
             if any(s.series_key == selected.series_key for s in grp.series):
                 case_series_pool = grp.series
                 break
+
+    def _pick_for_matched_aux(
+        candidates: Sequence[DicomSeriesSummary],
+    ) -> DicomSeriesSummary | None:
+        with_files = [s for s in candidates if s.files]
+        if not with_files:
+            return None
+        if selected.frame_of_reference_key is not None:
+            matched = [
+                s for s in with_files if s.frame_of_reference_key == selected.frame_of_reference_key
+            ]
+            if matched:
+                return sorted(matched, key=lambda s: (-s.n_instances, s.series_key))[0]
+        return sorted(with_files, key=lambda s: (-s.n_instances, s.series_key))[0]
+
     case_seg_pool = [
         s
         for s in discovery.seg_series()
@@ -982,10 +1002,9 @@ def _load_and_align_dicom_case(
                 )
             rtstruct = load_rtstruct(found_rt.files[0])
     else:
-        for s in case_series_pool:
-            if s.modality == "RTSTRUCT" and s.files:
-                rtstruct = load_rtstruct(s.files[0])
-                break
+        chosen_rt = _pick_for_matched_aux([s for s in case_series_pool if s.modality == "RTSTRUCT"])
+        if chosen_rt is not None:
+            rtstruct = load_rtstruct(chosen_rt.files[0])
 
     rtdose: RTDose | None = None
     if rtdose_series is not None:
@@ -998,10 +1017,9 @@ def _load_and_align_dicom_case(
                 )
             rtdose = load_rtdose(found_dose.files[0])
     else:
-        for s in case_series_pool:
-            if s.modality == "RTDOSE" and s.files:
-                rtdose = load_rtdose(s.files[0])
-                break
+        chosen_dose = _pick_for_matched_aux([s for s in case_series_pool if s.modality == "RTDOSE"])
+        if chosen_dose is not None:
+            rtdose = load_rtdose(chosen_dose.files[0])
 
     extra_findings: list[Finding] = []
     ref_for = primary_vol.image.geometry.frame_of_reference_uid

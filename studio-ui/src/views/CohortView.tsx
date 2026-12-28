@@ -144,6 +144,11 @@ export function CohortView({
     if (audit?.findings) {
       for (const f of audit.findings) out.push({ ...f, source: f.source ?? "Cohort Audit" });
     }
+    if (imagingAudit?.findings) {
+      for (const f of imagingAudit.findings) {
+        out.push({ ...f, source: f.source ?? "Imaging Cohort Audit" });
+      }
+    }
     if (cohort?.findings) {
       for (const f of cohort.findings) out.push({ ...f, source: f.source ?? "Cohort Evaluation" });
     }
@@ -157,7 +162,7 @@ export function CohortView({
       seen.add(k);
       return true;
     });
-  }, [audit, cohort, tabular]);
+  }, [audit, imagingAudit, cohort, tabular]);
 
   const topCovariateSmd = useMemo(() => {
     if (!audit?.numeric_covariate_shift) return null;
