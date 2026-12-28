@@ -8,7 +8,7 @@ import {
   Play,
   Save,
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   compareModels,
   evaluateCohort,
@@ -61,9 +61,39 @@ function findMatchingModelKey(models: AvailableModel[], keyOrName: string | unde
   return byName ? byName.key : null;
 }
 
+function shareCompareContract(a: AvailableModel, b: AvailableModel): boolean {
+  if (a.is_multimodal !== b.is_multimodal) return false;
+  if (a.output_names.length > 0 && b.output_names.length > 0) {
+    return a.output_names.some((name) => b.output_names.includes(name));
+  }
+  return true;
+}
+
+function findCompatiblePair(
+  group: AvailableModel[],
+  preferredKey?: string | null,
+): [string, string] | null {
+  if (group.length < 2) return null;
+  const preferred = preferredKey ? group.find((m) => m.key === preferredKey) : undefined;
+  const ordered = preferred
+    ? [preferred, ...group.filter((m) => m.key !== preferred.key)]
+    : group;
+  for (let i = 0; i < ordered.length; i++) {
+    const first = ordered[i]!;
+    for (let j = i + 1; j < ordered.length; j++) {
+      const second = ordered[j]!;
+      if (shareCompareContract(first, second)) {
+        return [first.key, second.key];
+      }
+    }
+  }
+  return null;
+}
+
 function resolveDefaultCompareModels(
   models: AvailableModel[],
   comparison: ComparisonPayload | null,
+  activeModelKey?: string | null,
 ): [string, string] {
   if (models.length === 0) return ["", ""];
   const matchA = comparison
@@ -82,20 +112,36 @@ function resolveDefaultCompareModels(
       (m.capabilities.includes("activations") || m.framework === "pytorch"),
   );
   const compatAll = models.filter((m) => m.compatible_with_session !== false);
-  const pool =
-    compatActivations.length >= 2
-      ? compatActivations
-      : compatActivations.length === 1
-        ? [
-            compatActivations[0]!,
-            ...compatAll.filter((m) => m.key !== compatActivations[0]!.key),
-          ]
-        : compatAll.length > 0
-          ? compatAll
-          : models;
 
-  const defaultA = matchA ?? pool[0]?.key ?? models[0]?.key ?? "";
-  const defaultB = matchB ?? pool[1]?.key ?? pool[0]?.key ?? models[1]?.key ?? models[0]?.key ?? "";
+  // Group activations/PyTorch candidates by input contract (is_multimodal),
+  // preferring the active model's contract group when it yields a compatible pair.
+  const activeMeta = activeModelKey
+    ? compatActivations.find((m) => m.key === activeModelKey)
+    : undefined;
+  const singleMod = compatActivations.filter((m) => !m.is_multimodal);
+  const multiMod = compatActivations.filter((m) => m.is_multimodal);
+
+  const orderedGroups: Array<{ group: AvailableModel[]; preferred?: string | null }> = [];
+  if (activeMeta) {
+    orderedGroups.push({
+      group: activeMeta.is_multimodal ? multiMod : singleMod,
+      preferred: activeMeta.key,
+    });
+  }
+  orderedGroups.push({ group: singleMod, preferred: activeModelKey });
+  orderedGroups.push({ group: multiMod, preferred: activeModelKey });
+  orderedGroups.push({ group: compatAll.filter((m) => !m.is_multimodal), preferred: activeModelKey });
+  orderedGroups.push({ group: compatAll.filter((m) => m.is_multimodal), preferred: activeModelKey });
+
+  for (const { group, preferred } of orderedGroups) {
+    const pair = findCompatiblePair(group, preferred);
+    if (pair) return pair;
+  }
+
+  const fallbackPool = compatActivations.length > 0 ? compatActivations : compatAll.length > 0 ? compatAll : models;
+  const defaultA = matchA ?? fallbackPool[0]?.key ?? models[0]?.key ?? "";
+  const defaultB =
+    matchB ?? fallbackPool[1]?.key ?? fallbackPool[0]?.key ?? models[1]?.key ?? models[0]?.key ?? "";
   return [defaultA, defaultB];
 }
 
@@ -158,13 +204,19 @@ export function ModelsProvenanceView({
   hasImaging,
   onWorkspaceUpdated,
 }: ModelsProvenanceViewProps) {
-  const models: AvailableModel[] = status?.available_models ?? [];
+  const models = useMemo<AvailableModel[]>(
+    () => status?.available_models ?? [],
+    [status?.available_models],
+  );
+  const activeModelKey = status?.active_model_key ?? null;
+  const presetKey = status?.preset_key ?? "";
   const cases = overview.cases;
 
-  const [initialModelA, initialModelB] = resolveDefaultCompareModels(models, null);
+  const [initialModelA, initialModelB] = resolveDefaultCompareModels(models, null, activeModelKey);
   const [modelA, setModelA] = useState<string>(initialModelA);
   const [modelB, setModelB] = useState<string>(initialModelB);
   const userPickedModelsRef = useRef(false);
+  const userRanCompareRef = useRef(false);
   const [compCaseId, setCompCaseId] = useState<string>(cases[0]?.case_id ?? "");
   const [comparison, setComparison] = useState<ComparisonPayload | null>(null);
   const [compBusy, setCompBusy] = useState(false);
@@ -193,16 +245,48 @@ export function ModelsProvenanceView({
   const [slicerMsg, setSlicerMsg] = useState<string | null>(null);
   const [slicerError, setSlicerError] = useState<string | null>(null);
 
+  // Fetch cached comparison only on mount or when preset_key changes so unrelated
+  // workspace refreshes (Evaluate Cohort / Set Active) never overwrite live comparisons.
+  useEffect(() => {
+    let cancelled = false;
+    userRanCompareRef.current = false;
+    userPickedModelsRef.current = false;
+    fetchComparison()
+      .then((res) => {
+        if (cancelled || userRanCompareRef.current) return;
+        setComparison(res ?? null);
+      })
+      .catch(() => {
+        // Ignore missing cached comparison
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [presetKey]);
+
+  // Reconcile default dropdown keys when models, active model, or cached comparison update.
   useEffect(() => {
     if (models.length === 0) return;
-    const [defA, defB] = resolveDefaultCompareModels(models, comparison);
+    const [defA, defB] = resolveDefaultCompareModels(models, comparison, activeModelKey);
     if (!models.some((m) => m.key === modelA)) {
       setModelA(defA);
     }
     if (!models.some((m) => m.key === modelB)) {
       setModelB(defB);
     }
-  }, [models, comparison, modelA, modelB]);
+    if (!userPickedModelsRef.current && comparison) {
+      const matchA =
+        findMatchingModelKey(models, comparison.model_a_key) ??
+        findMatchingModelKey(models, comparison.model_a_name);
+      const matchB =
+        findMatchingModelKey(models, comparison.model_b_key) ??
+        findMatchingModelKey(models, comparison.model_b_name);
+      if (matchA && matchB && (modelA !== matchA || modelB !== matchB)) {
+        setModelA(matchA);
+        setModelB(matchB);
+      }
+    }
+  }, [models, comparison, activeModelKey, modelA, modelB]);
 
   useEffect(() => {
     if (cases.length > 0 && !cases.some((c) => c.case_id === compCaseId)) {
@@ -212,34 +296,6 @@ export function ModelsProvenanceView({
       setSlicerCaseId(cases[0]?.case_id ?? "");
     }
   }, [cases, compCaseId, slicerCaseId]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchComparison()
-      .then((res) => {
-        if (!cancelled && res) {
-          setComparison(res);
-          if (!userPickedModelsRef.current && models.length > 0) {
-            const matchA =
-              findMatchingModelKey(models, res.model_a_key) ??
-              findMatchingModelKey(models, res.model_a_name);
-            const matchB =
-              findMatchingModelKey(models, res.model_b_key) ??
-              findMatchingModelKey(models, res.model_b_name);
-            if (matchA && matchB) {
-              setModelA(matchA);
-              setModelB(matchB);
-            }
-          }
-        }
-      })
-      .catch(() => {
-        // Ignore missing cached comparison
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [models]);
 
   const handleSetActive = async (key: string) => {
     setSwitchBusyKey(key);
@@ -260,6 +316,8 @@ export function ModelsProvenanceView({
     setCompError(null);
     try {
       const res = await compareModels(modelA, modelB, compCaseId || undefined);
+      userRanCompareRef.current = true;
+      userPickedModelsRef.current = true;
       setComparison(res);
     } catch (err) {
       setCompError(err instanceof Error ? err.message : "Checkpoint comparison failed.");

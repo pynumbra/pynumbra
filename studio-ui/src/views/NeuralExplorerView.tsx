@@ -136,13 +136,13 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
     const colIndexMap = new Map<number, number>();
     sortedColKeys.forEach((k, idx) => colIndexMap.set(k, idx));
 
-    const nodeW = 132;
+    const nodeW = 126;
     const nodeH = 54;
-    const virtualW = 54;
+    const virtualW = 48;
     const virtualH = 30;
-    const colGap = 28;
+    const colGap = 22;
     const rowGap = 16;
-    const padX = 12;
+    const padX = 10;
     const padY = 18;
 
     const maxRows = Math.max(1, ...Array.from(columns.values()).map((c) => c.length));
@@ -256,7 +256,7 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
             const y1 = src.y + src.h / 2;
             const x2 = tgt.x - 2;
             const y2 = tgt.y + tgt.h / 2;
-            const dx = Math.max(16, Math.abs(x2 - x1) * 0.45);
+            const dx = Math.max(12, Math.abs(x2 - x1) * 0.45);
             const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
             return (
               <path
@@ -311,6 +311,10 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
             const outShape = node.output_shapes[0] ? formatShape(node.output_shapes[0]) : "—";
             return (
               <g key={node.node_id} data-node-id={node.node_id}>
+                <title>
+                  #{node.execution_order} {node.module_name} · {node.module_type}
+                  {isReused ? ` (call ${node.call_index})` : ""} · {outShape}
+                </title>
                 <rect
                   x={rect.x}
                   y={rect.y}
@@ -323,9 +327,9 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   data-reused={isReused ? "true" : "false"}
                 />
                 <text
-                  x={rect.x + 7}
+                  x={rect.x + 6}
                   y={rect.y + 18}
-                  fontSize="10"
+                  fontSize="9.5"
                   fontWeight="600"
                   fill="var(--text-primary)"
                   className="font-mono"
@@ -333,16 +337,16 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   #{node.execution_order} {node.module_name}
                 </text>
                 <text
-                  x={rect.x + 7}
+                  x={rect.x + 6}
                   y={rect.y + 33}
-                  fontSize="10"
+                  fontSize="9.5"
                   fill="var(--text-secondary)"
                 >
                   {node.module_type}
                   {isReused ? ` (call ${node.call_index})` : ""}
                 </text>
                 <text
-                  x={rect.x + 7}
+                  x={rect.x + 6}
                   y={rect.y + 46}
                   fontSize="9.5"
                   fill="var(--text-muted)"

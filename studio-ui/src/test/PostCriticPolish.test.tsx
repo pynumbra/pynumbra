@@ -76,6 +76,18 @@ const STATUS_MIXED_ADAPTERS: WorkspaceStatusPayload = {
       output_names: ["seg"],
     },
     {
+      key: "multimodal_fusion",
+      name: "multimodal_fusion",
+      framework: "pytorch",
+      capabilities: ["predict", "activations", "gradients", "logits", "probabilities"],
+      is_demo_adapter: true,
+      weights_status: "synthetic_untrained",
+      checkpoint_sha256: null,
+      is_multimodal: true,
+      compatible_with_session: true,
+      output_names: ["seg", "cls"],
+    },
+    {
       key: "pytorch_3d_cnn",
       name: "studio_3d_segnet",
       framework: "pytorch",
@@ -111,7 +123,7 @@ const STATUS_MIXED_ADAPTERS: WorkspaceStatusPayload = {
 describe("Post-critic polish regressions (UC-013..UC-017, UI-011..UI-018)", () => {
   it("ModelsProvenanceView defaults to compatible PyTorch adapters, warns on cached comparison mismatch, collapses cka_spatial_subsampled, and spaces Model / Scope text", async () => {
     const user = userEvent.setup();
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url === "/api/comparison") {
         return new Response(
@@ -158,7 +170,7 @@ describe("Post-critic polish regressions (UC-013..UC-017, UI-011..UI-018)", () =
       return new Response(JSON.stringify({}), { status: 200 });
     });
 
-    render(
+    const { rerender } = render(
       <ModelsProvenanceView
         overview={OVERVIEW}
         status={STATUS_MIXED_ADAPTERS}
@@ -210,6 +222,74 @@ describe("Post-critic polish regressions (UC-013..UC-017, UI-011..UI-018)", () =
     await user.click(screen.getByTestId("btn-compare-models"));
     await waitFor(() => {
       expect(screen.queryByTestId("comparison-mismatch-banner")).not.toBeInTheDocument();
+      expect(screen.getByText("0.9800")).toBeInTheDocument();
+    });
+
+    // CA-002: Rerendering with a new available_models reference (same preset_key)
+    // must NOT refetch /api/comparison or overwrite the live comparison result.
+    const comparisonFetchesBefore = fetchSpy.mock.calls.filter(([input]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      return url === "/api/comparison";
+    }).length;
+    rerender(
+      <ModelsProvenanceView
+        overview={OVERVIEW}
+        status={{
+          ...STATUS_MIXED_ADAPTERS,
+          available_models: [...STATUS_MIXED_ADAPTERS.available_models],
+        }}
+        manifests={[
+          {
+            run_id: "run_1",
+            workflow: "studio.demo",
+            status: "completed",
+            cache_key: "abc123def456",
+            model: { name: "studio_3d_segnet" },
+            outputs: { evaluation_scope: "full_volume" },
+            findings: [],
+          },
+        ]}
+        hasImaging={true}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const comparisonFetchesAfter = fetchSpy.mock.calls.filter(([input]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      return url === "/api/comparison";
+    }).length;
+    expect(comparisonFetchesAfter).toBe(comparisonFetchesBefore);
+    expect(screen.queryByTestId("comparison-mismatch-banner")).not.toBeInTheDocument();
+    expect(screen.getByText("0.9800")).toBeInTheDocument();
+  });
+
+  it("ModelsProvenanceView does not refetch /api/comparison repeatedly when status is null (CA-002)", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(null), { status: 200 }),
+    );
+    const { rerender } = render(
+      <ModelsProvenanceView
+        overview={OVERVIEW}
+        status={null}
+        manifests={[]}
+        hasImaging={true}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    rerender(
+      <ModelsProvenanceView
+        overview={{ ...OVERVIEW, n_manifests: 2 }}
+        status={null}
+        manifests={[]}
+        hasImaging={true}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    await waitFor(() => {
+      const comparisonCalls = fetchSpy.mock.calls.filter(([input]) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        return url === "/api/comparison";
+      });
+      expect(comparisonCalls).toHaveLength(1);
     });
   });
 
@@ -256,6 +336,7 @@ describe("Post-critic polish regressions (UC-013..UC-017, UI-011..UI-018)", () =
                 { source: "relu#0", target: "shared_refine#0", tensor_shape: [1, 4, 8, 16, 16], dtype: "float32" },
                 { source: "shared_refine#0", target: "shared_refine#1", tensor_shape: [1, 4, 8, 16, 16], dtype: "float32" },
                 { source: "shared_refine#1", target: "head#0", tensor_shape: [1, 4, 8, 16, 16], dtype: "float32" },
+                { source: "head#0", target: "output", tensor_shape: [1, 2, 8, 16, 16], dtype: "float32" },
               ],
               reused_modules: ["shared_refine"],
               unexecuted_modules: [],
@@ -298,7 +379,7 @@ describe("Post-critic polish regressions (UC-013..UC-017, UI-011..UI-018)", () =
 
     await waitFor(() => {
       const svg = screen.getByRole("img", { name: /Executed computation graph/i });
-      expect(Number(svg.getAttribute("width"))).toBeLessThanOrEqual(920);
+      expect(Number(svg.getAttribute("width"))).toBeLessThanOrEqual(900);
       const reusedRects = Array.from(svg.querySelectorAll('rect[data-reused="true"]'));
       expect(reusedRects).toHaveLength(2);
       for (const rect of reusedRects) {
