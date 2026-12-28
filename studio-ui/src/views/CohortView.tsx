@@ -570,7 +570,7 @@ export function CohortView({
                             ))}
                           </div>
                         </TableCell>
-                        <TableCell className="font-mono text-[10px] break-all text-[var(--text-secondary)]">
+                        <TableCell className="font-mono text-[10px] [overflow-wrap:anywhere] text-[var(--text-secondary)]">
                           {cluster.case_ids.join(", ")}
                         </TableCell>
                         <TableCell className="text-[11px] tabular-nums">
@@ -636,7 +636,7 @@ export function CohortView({
                   <TableBody>
                     {audit.metadata_columns.map((field) => (
                       <TableRow key={field}>
-                        <TableCell className="font-mono text-[11px] font-medium break-all">
+                        <TableCell className="font-mono text-[11px] font-medium [overflow-wrap:anywhere]">
                           {field}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
@@ -847,7 +847,7 @@ export function CohortView({
                     );
                     return (
                       <TableRow key={cov.field_name}>
-                        <TableCell className="font-mono text-[11px] font-medium break-all">
+                        <TableCell className="font-mono text-[11px] font-medium [overflow-wrap:anywhere]">
                           {cov.field_name}
                         </TableCell>
                         <TableCell className="text-right tabular-nums font-mono text-[11px]">

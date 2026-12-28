@@ -496,4 +496,124 @@ describe("LoadDataModal", () => {
       expect(screen.queryByRole("option", { name: /· — ·/ })).not.toBeInTheDocument();
     });
   });
+
+  it("supports WAI-ARIA tablist keyboard navigation, tabpanel wiring, and focuses the active tab on open (UI-021)", async () => {
+    const user = userEvent.setup();
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={() => undefined}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="presets"
+      />,
+    );
+
+    const presetsTab = screen.getByRole("tab", { name: "Presets" });
+    const csvTab = screen.getByRole("tab", { name: "CSV Cohort" });
+    const dicomTab = screen.getByRole("tab", { name: "DICOM Scanner" });
+    const sessionTab = screen.getByRole("tab", { name: "Session Save/Load" });
+
+    // Opening modal focuses the active tab, NOT the Close button
+    expect(presetsTab).toHaveFocus();
+    expect(presetsTab).toHaveAttribute("tabindex", "0");
+    expect(csvTab).toHaveAttribute("tabindex", "-1");
+    expect(presetsTab).toHaveAttribute("id", "load-data-tab-presets");
+    expect(presetsTab).toHaveAttribute("aria-controls", "load-data-panel-presets");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "load-data-tab-presets");
+
+    // ArrowRight moves focus and selects CSV Cohort
+    await user.keyboard("{ArrowRight}");
+    expect(csvTab).toHaveFocus();
+    expect(csvTab).toHaveAttribute("aria-selected", "true");
+    expect(csvTab).toHaveAttribute("tabindex", "0");
+    expect(presetsTab).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "load-data-tab-csv");
+
+    // End jumps to Session Save/Load
+    await user.keyboard("{End}");
+    expect(sessionTab).toHaveFocus();
+    expect(sessionTab).toHaveAttribute("aria-selected", "true");
+
+    // ArrowRight wraps to Presets
+    await user.keyboard("{ArrowRight}");
+    expect(presetsTab).toHaveFocus();
+    expect(presetsTab).toHaveAttribute("aria-selected", "true");
+
+    // ArrowLeft wraps to Session Save/Load
+    await user.keyboard("{ArrowLeft}");
+    expect(sessionTab).toHaveFocus();
+
+    // Home jumps to Presets
+    await user.keyboard("{Home}");
+    expect(presetsTab).toHaveFocus();
+
+    // ArrowLeft from Session -> DICOM after End
+    await user.keyboard("{End}");
+    await user.keyboard("{ArrowLeft}");
+    expect(dicomTab).toHaveFocus();
+    expect(dicomTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("resets focus to initialTab when closed from a non-default tab and reopened (UI-021)", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <LoadDataModal
+        open={true}
+        onClose={() => undefined}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="presets"
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "DICOM Scanner" }));
+    expect(screen.getByRole("tab", { name: "DICOM Scanner" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    rerender(
+      <LoadDataModal
+        open={false}
+        onClose={() => undefined}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="presets"
+      />,
+    );
+    rerender(
+      <LoadDataModal
+        open={true}
+        onClose={() => undefined}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="presets"
+      />,
+    );
+
+    const presetsTab = screen.getByRole("tab", { name: "Presets" });
+    expect(presetsTab).toHaveAttribute("aria-selected", "true");
+    expect(presetsTab).toHaveFocus();
+  });
+
+  it("shows replace-mode warning hint when dicomAppend is false and hides it when checked (UC-018)", async () => {
+    const user = userEvent.setup();
+    render(
+      <LoadDataModal
+        open={true}
+        onClose={() => undefined}
+        status={BASE_STATUS}
+        onWorkspaceUpdated={vi.fn().mockResolvedValue(undefined)}
+        initialTab="dicom"
+      />,
+    );
+
+    const hint = screen.getByTestId("dicom-replace-hint");
+    expect(hint).toHaveTextContent(/Replace mode is active/i);
+    expect(hint).toHaveTextContent("DICOM_CASE_01");
+
+    await user.click(screen.getByLabelText("Append to active cohort"));
+    expect(screen.queryByTestId("dicom-replace-hint")).not.toBeInTheDocument();
+  });
 });

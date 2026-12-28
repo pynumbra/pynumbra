@@ -34,6 +34,7 @@ export interface LineCurveMarker {
 export interface LineCurveChartProps {
   title: string;
   description?: string;
+  descriptionTitle?: string;
   xLabel: string;
   yLabel: string;
   series: LineCurveSeries[];
@@ -53,6 +54,7 @@ export interface LineCurveChartProps {
 export function LineCurveChart({
   title,
   description,
+  descriptionTitle,
   xLabel,
   yLabel,
   series,
@@ -86,7 +88,13 @@ export function LineCurveChart({
   const nonEmptySeries = series.filter((s) => s.x.length > 0 && s.y.length > 0);
   if (nonEmptySeries.length === 0) {
     return (
-      <ChartFrame title={title} description={description} empty emptyMessage={emptyMessage}>
+      <ChartFrame
+        title={title}
+        description={description}
+        descriptionTitle={descriptionTitle}
+        empty
+        emptyMessage={emptyMessage}
+      >
         {null}
       </ChartFrame>
     );
@@ -131,6 +139,7 @@ export function LineCurveChart({
     <ChartFrame
       title={title}
       description={effectiveDesc}
+      descriptionTitle={descriptionTitle}
       width={width}
       height={height}
       containerRef={containerRef}

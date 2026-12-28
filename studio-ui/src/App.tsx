@@ -37,6 +37,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
+  const [datasetReloadToken, setDatasetReloadToken] = useState(0);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -50,19 +51,28 @@ export default function App() {
     }
   }, [theme]);
 
-  const reloadWorkspace = useCallback(async (extraFindings: FindingItem[] = []) => {
-    setLoading((prev) => prev || data === null);
-    setErrorMsg(null);
-    try {
-      const next = await fetchAllStudioData(extraFindings);
-      setData(next);
-      setRefreshToken((n) => n + 1);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load workspace state.");
-    } finally {
-      setLoading(false);
-    }
-  }, [data]);
+  const reloadWorkspace = useCallback(
+    async (
+      extraFindings: FindingItem[] = [],
+      options?: { isDatasetReload?: boolean },
+    ) => {
+      setLoading((prev) => prev || data === null);
+      setErrorMsg(null);
+      try {
+        const next = await fetchAllStudioData(extraFindings);
+        setData(next);
+        setRefreshToken((n) => n + 1);
+        if (options?.isDatasetReload) {
+          setDatasetReloadToken((n) => n + 1);
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load workspace state.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [data],
+  );
 
   useEffect(() => {
     let active = true;
@@ -159,6 +169,7 @@ export default function App() {
                 overview={data.overview}
                 status={data.status}
                 hasImaging={hasImaging}
+                refreshToken={refreshToken}
                 onOpenLoadData={() => setLoadDataOpen(true)}
               />
             ) : activeSection === "neural" ? (
@@ -166,6 +177,7 @@ export default function App() {
                 overview={data.overview}
                 status={data.status}
                 hasImaging={hasImaging}
+                datasetReloadToken={datasetReloadToken}
                 onOpenLoadData={() => setLoadDataOpen(true)}
                 onWorkspaceUpdated={() => reloadWorkspace()}
               />
@@ -195,7 +207,9 @@ export default function App() {
                 status={data.status}
                 manifests={data.manifests}
                 hasImaging={hasImaging}
+                datasetReloadToken={datasetReloadToken}
                 onWorkspaceUpdated={() => reloadWorkspace()}
+                onDatasetReload={() => reloadWorkspace([], { isDatasetReload: true })}
               />
             )
           ) : null}
@@ -212,7 +226,9 @@ export default function App() {
         open={loadDataOpen}
         onClose={() => setLoadDataOpen(false)}
         status={data?.status ?? null}
-        onWorkspaceUpdated={reloadWorkspace}
+        onWorkspaceUpdated={(extraFindings) =>
+          reloadWorkspace(extraFindings, { isDatasetReload: true })
+        }
       />
     </div>
   );

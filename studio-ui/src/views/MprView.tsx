@@ -1,8 +1,8 @@
-import { Download, Layers, Loader2, RotateCcw } from "lucide-react";
+import { Crosshair, Download, Layers, Loader2, Move, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportSlicer, fetchSlice, fetchVoxel } from "@/lib/api";
 import { formatDecimal, formatShape, formatSpacing } from "@/lib/format";
-import { formatErrorCodeLabel, renderMprPlaneCanvas } from "@/lib/mprCanvas";
+import { formatErrorCodeLabel, MPR_COLORS, renderMprPlaneCanvas } from "@/lib/mprCanvas";
 import type {
   CaseSummary,
   OverviewPayload,
@@ -20,6 +20,7 @@ export interface MprViewProps {
   overview: OverviewPayload;
   status: WorkspaceStatusPayload | null;
   hasImaging: boolean;
+  refreshToken?: number;
   onOpenLoadData: () => void;
 }
 
@@ -43,6 +44,7 @@ const PLANE_META: Record<
   PlaneName,
   {
     label: string;
+    axisLabel: string;
     accentColor: string;
     rowColor: string;
     colColor: string;
@@ -52,11 +54,13 @@ const PLANE_META: Record<
     right: string;
   }
 > = {
+  // Okabe-Ito color-blind-safe plane/crosshair colors: Sky / Orange / Yellow
   axial: {
     label: "Axial",
-    accentColor: "#f43f5e",
-    rowColor: "#10b981",
-    colColor: "#f59e0b",
+    axisLabel: "S–I",
+    accentColor: "#56b4e9",
+    rowColor: "#e69f00",
+    colColor: "#f0e442",
     top: "A",
     bottom: "P",
     left: "R",
@@ -64,9 +68,10 @@ const PLANE_META: Record<
   },
   coronal: {
     label: "Coronal",
-    accentColor: "#10b981",
-    rowColor: "#f43f5e",
-    colColor: "#f59e0b",
+    axisLabel: "A–P",
+    accentColor: "#e69f00",
+    rowColor: "#56b4e9",
+    colColor: "#f0e442",
     top: "S",
     bottom: "I",
     left: "R",
@@ -74,14 +79,21 @@ const PLANE_META: Record<
   },
   sagittal: {
     label: "Sagittal",
-    accentColor: "#f59e0b",
-    rowColor: "#f43f5e",
-    colColor: "#10b981",
+    axisLabel: "R–L",
+    accentColor: "#f0e442",
+    rowColor: "#56b4e9",
+    colColor: "#e69f00",
     top: "S",
     bottom: "I",
     left: "A",
     right: "P",
   },
+};
+
+const ZERO_PAN: Record<PlaneName, { x: number; y: number }> = {
+  axial: { x: 0, y: 0 },
+  coronal: { x: 0, y: 0 },
+  sagittal: { x: 0, y: 0 },
 };
 
 function overlayEntriesFromCase(c: CaseSummary | undefined): Array<[string, OverlayMeta]> {
@@ -103,7 +115,13 @@ function formatOverlayOptionLabel(key: string, meta: OverlayMeta): string {
   return `${label} (${unit})`;
 }
 
-export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprViewProps) {
+export function MprView({
+  overview,
+  status,
+  hasImaging,
+  refreshToken = 0,
+  onOpenLoadData,
+}: MprViewProps) {
   const cases = overview.cases;
   const [selectedCaseId, setSelectedCaseId] = useState<string>(cases[0]?.case_id ?? "");
 
@@ -141,9 +159,11 @@ export function MprView({ overview, status, hasImaging, onOpenLoadData }: MprVie
     );
   }
 
+  const viewerKey = `${refreshToken}:${activeCase.case_id}:${activeCase.intensity_unit ?? ""}:${activeCase.shape.join("x")}`;
+
   return (
     <MprCaseViewer
-      key={activeCase.case_id}
+      key={viewerKey}
       activeCase={activeCase}
       cases={cases}
       isSyntheticDemo={overview.is_synthetic_demo}
@@ -195,6 +215,12 @@ function MprCaseViewer({
   const [showErrorMap, setShowErrorMap] = useState(false);
   const [overlayOpacity, setOverlayOpacity] = useState(0.5);
   const [zoom, setZoom] = useState(1);
+  const [interactionMode, setInteractionMode] = useState<"crosshair" | "pan">("crosshair");
+  const [pan, setPan] = useState<Record<PlaneName, { x: number; y: number }>>(() => ({
+    axial: { x: 0, y: 0 },
+    coronal: { x: 0, y: 0 },
+    sagittal: { x: 0, y: 0 },
+  }));
 
   const [winCenter, setWinCenter] = useState<number>(40);
   const [winWidth, setWinWidth] = useState<number>(400);
@@ -206,6 +232,8 @@ function MprCaseViewer({
     sagittal: null,
   });
   const [voxel, setVoxel] = useState<VoxelPayload | null>(null);
+  const [voxelLoading, setVoxelLoading] = useState(false);
+  const [voxelError, setVoxelError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -222,6 +250,13 @@ function MprCaseViewer({
     sagittal: null,
   });
   const draggingPlaneRef = useRef<PlaneName | null>(null);
+  const panDragRef = useRef<{
+    plane: PlaneName;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
 
   const [curS, curR, curC] = crosshair;
 
@@ -270,12 +305,20 @@ function MprCaseViewer({
   // Fetch backend LPS voxel readout for active crosshair
   useEffect(() => {
     let cancelled = false;
+    setVoxelLoading(true);
+    setVoxelError(null);
+    setVoxel(null);
     fetchVoxel(selectedCaseId, curS, curR, curC, selectedMask || undefined)
       .then((res) => {
-        if (!cancelled) setVoxel(res);
+        if (cancelled) return;
+        setVoxel(res);
+        setVoxelLoading(false);
       })
-      .catch(() => {
-        if (!cancelled) setVoxel(null);
+      .catch((err) => {
+        if (cancelled) return;
+        setVoxel(null);
+        setVoxelError(err instanceof Error ? err.message : "Failed to load voxel readout.");
+        setVoxelLoading(false);
       });
     return () => {
       cancelled = true;
@@ -377,6 +420,20 @@ function MprCaseViewer({
     setWinWidth(Math.max(1e-3, Number((ax.volume_max - ax.volume_min).toFixed(2))));
   };
 
+  const resetZoomAndPan = () => {
+    setZoom(1);
+    setPan({ ...ZERO_PAN });
+    setInteractionMode("crosshair");
+  };
+
+  const handleZoomChange = (nextZoom: number) => {
+    setZoom(nextZoom);
+    if (nextZoom <= 1) {
+      setPan({ ...ZERO_PAN });
+      setInteractionMode("crosshair");
+    }
+  };
+
   const handleExportSlicer = async () => {
     if (!selectedCaseId) return;
     if (!slicerOutDir.trim()) {
@@ -448,11 +505,53 @@ function MprCaseViewer({
               </option>
             ))}
           </Select>
+          <div
+            role="group"
+            aria-label="MPR pointer tool"
+            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="mpr-tool-crosshair"
+              aria-pressed={interactionMode === "crosshair"}
+              onClick={() => setInteractionMode("crosshair")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                interactionMode === "crosshair"
+                  ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Crosshair className="h-3 w-3" aria-hidden="true" />
+              Crosshair
+            </button>
+            <button
+              type="button"
+              data-testid="mpr-tool-pan"
+              aria-pressed={interactionMode === "pan"}
+              disabled={zoom <= 1}
+              onClick={() => setInteractionMode("pan")}
+              title={
+                zoom <= 1
+                  ? "Zoom above 1.0× to enable panning (or hold Shift while dragging when zoomed)"
+                  : "Drag to pan zoomed planes (or hold Shift + drag in Crosshair mode)"
+              }
+              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                zoom <= 1
+                  ? "cursor-not-allowed text-[var(--text-muted)] opacity-50"
+                  : interactionMode === "pan"
+                    ? "cursor-pointer bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                    : "cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Move className="h-3 w-3" aria-hidden="true" />
+              Pan
+            </button>
+          </div>
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setZoom(1)}
-            title="Reset zoom to 100%"
+            onClick={resetZoomAndPan}
+            title="Reset zoom and pan to 100%"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Reset Zoom
@@ -611,28 +710,49 @@ function MprCaseViewer({
               >
                 Auto
               </button>
-              <label className="ml-auto inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
-                <span>Zoom</span>
-                <input
-                  type="range"
-                  aria-label="Zoom factor"
-                  min={1}
-                  max={2.5}
-                  step={0.1}
-                  value={zoom}
-                  onChange={(e) => setZoom(Number(e.target.value))}
-                  className="w-16"
-                />
-                <span className="font-mono tabular-nums">{zoom.toFixed(1)}×</span>
-              </label>
             </div>
+            <label className="flex items-center gap-2 pt-0.5 text-[11px] text-[var(--text-muted)]">
+              <span>Zoom</span>
+              <input
+                type="range"
+                aria-label="Zoom factor"
+                min={1}
+                max={2.5}
+                step={0.1}
+                value={zoom}
+                onChange={(e) => handleZoomChange(Number(e.target.value))}
+                className="flex-1"
+              />
+              <span className="w-9 text-right font-mono tabular-nums">{zoom.toFixed(1)}×</span>
+            </label>
           </div>
 
           {/* LPS Voxel Readout */}
           <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5 text-[11px] tabular-nums">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Crosshair Readout (LPS)
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Crosshair Readout (LPS)
+              </p>
+              {voxelLoading ? (
+                <span
+                  role="status"
+                  data-testid="voxel-loading-indicator"
+                  className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  Loading…
+                </span>
+              ) : null}
+            </div>
+            {voxelError ? (
+              <p
+                role="alert"
+                data-testid="voxel-error-notice"
+                className="rounded border border-[var(--sem-error-border)] bg-[var(--sem-error-bg)] px-2 py-1 text-[10px] text-[var(--sem-error-text)]"
+              >
+                {voxelError}
+              </p>
+            ) : null}
             <div className="flex justify-between gap-2">
               <span className="text-[var(--text-secondary)]">Index (s,r,c):</span>
               <span className="font-mono text-[var(--text-primary)]">
@@ -644,13 +764,19 @@ function MprCaseViewer({
               <span className="font-mono text-[var(--text-primary)]">
                 {voxel
                   ? `(${formatDecimal(voxel.lps_mm[0], 1)}, ${formatDecimal(voxel.lps_mm[1], 1)}, ${formatDecimal(voxel.lps_mm[2], 1)})`
-                  : "—"}
+                  : voxelLoading
+                    ? "Loading…"
+                    : "—"}
               </span>
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-[var(--text-secondary)]">Intensity:</span>
               <span className="font-mono text-[var(--text-primary)]">
-                {voxel ? `${formatDecimal(voxel.intensity, 2)} ${voxel.intensity_unit}` : "—"}
+                {voxel
+                  ? `${formatDecimal(voxel.intensity, 2)} ${voxel.intensity_unit}`
+                  : voxelLoading
+                    ? "Loading…"
+                    : "—"}
               </span>
             </div>
             <div className="flex justify-between gap-2">
@@ -755,24 +881,54 @@ function MprCaseViewer({
                       maxHeight: "100%",
                       height: aspectRatio < 1 ? "100%" : "auto",
                       width: aspectRatio >= 1 ? "100%" : "auto",
-                      transform: `scale(${zoom})`,
+                      transform: `translate(${pan[plane].x}px, ${pan[plane].y}px) scale(${zoom})`,
                       imageRendering: "pixelated",
                     }}
-                    className="cursor-crosshair"
+                    className={
+                      zoom > 1 && interactionMode === "pan"
+                        ? "cursor-grab active:cursor-grabbing"
+                        : "cursor-crosshair"
+                    }
                     onMouseDown={(e) => {
+                      if (zoom > 1 && (interactionMode === "pan" || e.shiftKey)) {
+                        panDragRef.current = {
+                          plane,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          originX: pan[plane].x,
+                          originY: pan[plane].y,
+                        };
+                        return;
+                      }
                       draggingPlaneRef.current = plane;
                       updateCrosshairFromCanvas(plane, e.clientX, e.clientY);
                     }}
                     onMouseMove={(e) => {
+                      if (panDragRef.current?.plane === plane) {
+                        const drag = panDragRef.current;
+                        const maxOffset = Math.max(60, Math.round(160 * zoom));
+                        const nextX = Math.max(
+                          -maxOffset,
+                          Math.min(maxOffset, drag.originX + (e.clientX - drag.startX)),
+                        );
+                        const nextY = Math.max(
+                          -maxOffset,
+                          Math.min(maxOffset, drag.originY + (e.clientY - drag.startY)),
+                        );
+                        setPan((prev) => ({ ...prev, [plane]: { x: nextX, y: nextY } }));
+                        return;
+                      }
                       if (draggingPlaneRef.current === plane) {
                         updateCrosshairFromCanvas(plane, e.clientX, e.clientY);
                       }
                     }}
                     onMouseUp={() => {
                       draggingPlaneRef.current = null;
+                      panDragRef.current = null;
                     }}
                     onMouseLeave={() => {
                       draggingPlaneRef.current = null;
+                      panDragRef.current = null;
                     }}
                   />
                 </div>
@@ -813,18 +969,92 @@ function MprCaseViewer({
               {activeCase ? `${formatShape(activeCase.shape)} · ${formatSpacing(activeCase.spacing_mm)}` : ""}
             </span>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2 text-[11px]">
-            <Badge variant="neutral">GT / SEG: Sky Tint</Badge>
-            <Badge variant="neutral">Prediction: Emerald Contour</Badge>
-            <Badge variant="pass">1 = TP</Badge>
-            <Badge variant="warning">2 = FP</Badge>
-            <Badge variant="error">3 = FN</Badge>
-            <Badge variant="neutral" className="font-mono">
-              255 = UNEVALUATED (Hatched)
-            </Badge>
-            {activeCase?.rtplan_summary ? (
-              <Badge variant="neutral">RTPLAN metadata present (read-only)</Badge>
-            ) : null}
+          <CardContent className="space-y-2.5 text-[11px]">
+            <div className="flex flex-wrap gap-2" data-testid="mpr-overlay-legend">
+              <Badge variant="neutral" className="gap-1.5">
+                <span
+                  aria-hidden="true"
+                  data-testid="legend-swatch-ref"
+                  className="inline-block h-2.5 w-2.5 rounded-[2px] border border-white/25"
+                  style={{ backgroundColor: MPR_COLORS.refMask.css }}
+                />
+                GT / SEG: Sky Tint
+              </Badge>
+              <Badge variant="neutral" className="gap-1.5">
+                <span
+                  aria-hidden="true"
+                  data-testid="legend-swatch-pred"
+                  className="inline-block h-2.5 w-2.5 rounded-[2px] border-2"
+                  style={{
+                    borderColor: MPR_COLORS.predMask.css,
+                    backgroundColor: "rgba(232, 121, 249, 0.18)",
+                  }}
+                />
+                Prediction: Magenta Contour
+              </Badge>
+              <Badge variant="pass" className="gap-1.5">
+                <span
+                  aria-hidden="true"
+                  data-testid="legend-swatch-tp"
+                  className="inline-block h-2.5 w-2.5 rounded-[2px]"
+                  style={{ backgroundColor: MPR_COLORS.tp.css }}
+                />
+                1 = TP
+              </Badge>
+              <Badge variant="warning" className="gap-1.5">
+                <span
+                  aria-hidden="true"
+                  data-testid="legend-swatch-fp"
+                  className="inline-block h-2.5 w-2.5 rounded-[2px]"
+                  style={{ backgroundColor: MPR_COLORS.fp.css }}
+                />
+                2 = FP
+              </Badge>
+              <Badge variant="error" className="gap-1.5">
+                <span
+                  aria-hidden="true"
+                  data-testid="legend-swatch-fn"
+                  className="inline-block h-2.5 w-2.5 rounded-[2px]"
+                  style={{ backgroundColor: MPR_COLORS.fn.css }}
+                />
+                3 = FN
+              </Badge>
+              <Badge variant="neutral" className="gap-1.5 font-mono">
+                <span
+                  aria-hidden="true"
+                  data-testid="legend-swatch-unevaluated"
+                  className="inline-block h-2.5 w-2.5 rounded-[2px] border border-white/20"
+                  style={{
+                    backgroundImage: `repeating-linear-gradient(-45deg, ${MPR_COLORS.unevaluatedLight.css} 0 2px, ${MPR_COLORS.unevaluatedDark.css} 2px 4px)`,
+                  }}
+                />
+                255 = UNEVALUATED (Hatched)
+              </Badge>
+              {activeCase?.rtplan_summary ? (
+                <Badge variant="neutral">RTPLAN metadata present (read-only)</Badge>
+              ) : null}
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-2 text-[10px] text-[var(--text-secondary)]"
+              data-testid="mpr-crosshair-legend"
+            >
+              <span className="font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Crosshair Axes:
+              </span>
+              {(["axial", "coronal", "sagittal"] as PlaneName[]).map((plane) => (
+                <span key={plane} className="inline-flex items-center gap-1.5 font-mono">
+                  <span
+                    aria-hidden="true"
+                    data-testid={`crosshair-legend-swatch-${plane}`}
+                    className="inline-block h-1 w-3.5 rounded-full"
+                    style={{ backgroundColor: PLANE_META[plane].accentColor }}
+                  />
+                  <span>
+                    {PLANE_META[plane].label} ({PLANE_META[plane].axisLabel})
+                  </span>
+                </span>
+              ))}
+            </div>
           </CardContent>
         </Card>
 

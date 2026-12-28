@@ -1,7 +1,12 @@
 import { FindingsBannerList } from "@/components/FindingsBannerList";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatCount, formatDecimal, formatHorizonSource } from "@/lib/format";
+import {
+  formatCount,
+  formatDecimal,
+  formatHorizonSource,
+  horizonSourceTooltip,
+} from "@/lib/format";
 import type { AnalyticsPayload, FindingItem, TabularPayload } from "@/lib/types";
 
 export interface AnalyticsOverviewTabProps {
@@ -162,7 +167,11 @@ export function AnalyticsOverviewTab({
           <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
             {formatDecimal(horizonTime, 2)} {tabular?.time_unit ?? analytics?.kaplan_meier?.time_unit ?? "units"}
           </span>
-          <Badge variant="neutral" className="font-mono">
+          <Badge
+            variant="neutral"
+            className="font-mono"
+            title={horizonSourceTooltip(horizonSource)}
+          >
             {formatHorizonSource(horizonSource)}
           </Badge>
         </div>

@@ -129,3 +129,14 @@ export function riskSourceTooltip(source: string | null | undefined): string {
   }
   return `Event risk source: ${source}.`;
 }
+
+export function predictedSurvivalSourceTooltip(source: string | null | undefined): string {
+  if (!source) return "Predicted survival probability source was not specified.";
+  if (source === "lso_recalibrated_out_of_sample") {
+    return "Out-of-sample leave-site-out recalibrated survival probability at the evaluation horizon (lso_recalibrated_out_of_sample).";
+  }
+  if (source === "score_col_probability") {
+    return "Survival probability supplied directly via score_col (score_col_probability).";
+  }
+  return `Predicted survival probability source: ${source}.`;
+}

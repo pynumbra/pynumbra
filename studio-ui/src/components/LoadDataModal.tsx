@@ -8,7 +8,7 @@ import {
   Sparkles,
   Table as TableIcon,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   browseDirectory,
   inspectCsv,
@@ -140,6 +140,7 @@ export function LoadDataModal({
   initialTab = "presets",
 }: LoadDataModalProps) {
   const [tab, setTab] = useState<LoadDataTab>(initialTab);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -199,8 +200,8 @@ export function LoadDataModal({
   };
 
   useEffect(() => {
+    setTab(initialTab);
     if (open) {
-      setTab(initialTab);
       setErrorMsg(null);
       setNoticeMsg(null);
       setActiveAction(null);
@@ -416,6 +417,34 @@ export function LoadDataModal({
     { id: "session", label: "Session Save/Load", icon: HardDrive },
   ];
 
+  const selectTab = (nextId: LoadDataTab) => {
+    setTab(nextId);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setBrowserTarget(null);
+  };
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % tabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex !== -1) {
+      event.preventDefault();
+      const targetTab = tabs[nextIndex];
+      if (targetTab) {
+        selectTab(targetTab.id);
+        tabRefs.current[nextIndex]?.focus();
+      }
+    }
+  };
+
   const ctOptions = dicomScan
     ? seriesListFromScan(dicomScan, "ct_series", ["CT", "MR", "PT", "PET", "CBCT"])
     : [];
@@ -509,23 +538,30 @@ export function LoadDataModal({
       description="Switch built-in synthetic phantoms, inspect and load CSV cohorts, scan local DICOM folders, or manage saved sessions."
       footer={stickyFooter}
     >
-      <div className="mb-4 flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2" role="tablist">
-        {tabs.map((item) => {
+      <div
+        className="mb-4 flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2"
+        role="tablist"
+        aria-label="Load data sources"
+      >
+        {tabs.map((item, index) => {
           const Icon = item.icon;
           const active = tab === item.id;
           return (
             <button
               key={item.id}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
+              id={`load-data-tab-${item.id}`}
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => {
-                setTab(item.id);
-                setErrorMsg(null);
-                setNoticeMsg(null);
-                setBrowserTarget(null);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              aria-controls={`load-data-panel-${item.id}`}
+              tabIndex={active ? 0 : -1}
+              data-autofocus={active ? "" : undefined}
+              onClick={() => selectTab(item.id)}
+              onKeyDown={(e) => onTabKeyDown(e, index)}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                 active
                   ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
@@ -537,6 +573,12 @@ export function LoadDataModal({
           );
         })}
       </div>
+
+      <div
+        id={`load-data-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`load-data-tab-${tab}`}
+      >
 
       {errorMsg ? (
         <div
@@ -1008,6 +1050,18 @@ export function LoadDataModal({
               />
             </div>
           </div>
+
+          {!dicomAppend ? (
+            <p
+              data-testid="dicom-replace-hint"
+              className="rounded-md border border-[var(--sem-warning-border)] bg-[var(--sem-warning-bg)] px-3 py-2 text-[11px] text-[var(--sem-warning-text)]"
+            >
+              Replace mode is active: loading will replace the active cohort under{" "}
+              <code className="font-mono">{dicomCaseId.trim() || "DICOM_CASE_01"}</code>. Check{" "}
+              <strong>Append to active cohort</strong> or set a distinct Case ID to keep existing
+              studies.
+            </p>
+          ) : null}
         </div>
       ) : null}
 
@@ -1126,6 +1180,7 @@ export function LoadDataModal({
           </div>
         </div>
       ) : null}
+      </div>
     </Dialog>
   );
 }

@@ -38,6 +38,7 @@ export interface NeuralExplorerViewProps {
   overview: OverviewPayload;
   status: WorkspaceStatusPayload | null;
   hasImaging: boolean;
+  datasetReloadToken?: number;
   onOpenLoadData: () => void;
   onWorkspaceUpdated?: () => Promise<void>;
 }
@@ -393,6 +394,7 @@ export function NeuralExplorerView({
   overview,
   status,
   hasImaging,
+  datasetReloadToken = 0,
   onOpenLoadData,
   onWorkspaceUpdated,
 }: NeuralExplorerViewProps) {
@@ -480,7 +482,16 @@ export function NeuralExplorerView({
     if (!hasImaging || !selectedCaseId) return;
     let cancelled = false;
     setLoading(true);
+    setExplorer(null);
     setExplorerError(null);
+    setLayerMaps(null);
+    setAblateResult(null);
+    setOccResult(null);
+    setMmResult(null);
+    setLayerError(null);
+    setAblateError(null);
+    setOccError(null);
+    setMmError(null);
     fetchExplorerOverview(selectedCaseId)
       .then((res) => {
         if (cancelled) return;
@@ -496,7 +507,7 @@ export function NeuralExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [hasImaging, selectedCaseId]);
+  }, [hasImaging, selectedCaseId, datasetReloadToken]);
 
   const handleSwitchModel = async (modelKey: string) => {
     if (!selectedCaseId || !modelKey) return;

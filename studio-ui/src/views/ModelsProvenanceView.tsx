@@ -46,7 +46,9 @@ export interface ModelsProvenanceViewProps {
   status: WorkspaceStatusPayload | null;
   manifests: Array<Record<string, unknown>>;
   hasImaging: boolean;
+  datasetReloadToken?: number;
   onWorkspaceUpdated: () => Promise<void>;
+  onDatasetReload?: () => Promise<void>;
 }
 
 function pluralizeItems(n: number): string {
@@ -202,7 +204,9 @@ export function ModelsProvenanceView({
   status,
   manifests,
   hasImaging,
+  datasetReloadToken = 0,
   onWorkspaceUpdated,
+  onDatasetReload,
 }: ModelsProvenanceViewProps) {
   const models = useMemo<AvailableModel[]>(
     () => status?.available_models ?? [],
@@ -219,8 +223,10 @@ export function ModelsProvenanceView({
   const userRanCompareRef = useRef(false);
   const [compCaseId, setCompCaseId] = useState<string>(cases[0]?.case_id ?? "");
   const [comparison, setComparison] = useState<ComparisonPayload | null>(null);
+  const [compLoading, setCompLoading] = useState(false);
   const [compBusy, setCompBusy] = useState(false);
   const [compError, setCompError] = useState<string | null>(null);
+  const [localReloadToken, setLocalReloadToken] = useState(0);
 
   const [switchBusyKey, setSwitchBusyKey] = useState<string | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);
@@ -245,24 +251,30 @@ export function ModelsProvenanceView({
   const [slicerMsg, setSlicerMsg] = useState<string | null>(null);
   const [slicerError, setSlicerError] = useState<string | null>(null);
 
-  // Fetch cached comparison only on mount or when preset_key changes so unrelated
-  // workspace refreshes (Evaluate Cohort / Set Active) never overwrite live comparisons.
+  // Fetch cached comparison only on mount, preset_key change, or dataset/session reload
+  // so in-place Set Active / Evaluate Cohort refreshes never overwrite live comparisons.
   useEffect(() => {
     let cancelled = false;
     userRanCompareRef.current = false;
     userPickedModelsRef.current = false;
+    setComparison(null);
+    setCompError(null);
+    setCompLoading(true);
     fetchComparison()
       .then((res) => {
         if (cancelled || userRanCompareRef.current) return;
         setComparison(res ?? null);
+        setCompLoading(false);
       })
       .catch(() => {
-        // Ignore missing cached comparison
+        if (cancelled) return;
+        setComparison(null);
+        setCompLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [presetKey]);
+  }, [presetKey, datasetReloadToken, localReloadToken]);
 
   // Reconcile default dropdown keys when models, active model, or cached comparison update.
   useEffect(() => {
@@ -374,7 +386,12 @@ export function ModelsProvenanceView({
     setSessionMsg(null);
     try {
       await loadSessionDir(sessionPath.trim());
-      await onWorkspaceUpdated();
+      if (onDatasetReload) {
+        await onDatasetReload();
+      } else {
+        setLocalReloadToken((n) => n + 1);
+        await onWorkspaceUpdated();
+      }
       setSessionMsg("Loaded session from disk.");
     } catch (err) {
       setSessionError(err instanceof Error ? err.message : "Failed to load session.");
@@ -627,7 +644,16 @@ export function ModelsProvenanceView({
               </div>
             ) : null}
 
-            {!comparison ? (
+            {compLoading && !comparison ? (
+              <div
+                role="status"
+                data-testid="comparison-loading"
+                className="flex items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2 text-xs text-[var(--text-secondary)]"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
+                <span>Loading cached checkpoint comparison…</span>
+              </div>
+            ) : !comparison ? (
               <p className="text-xs text-[var(--text-secondary)]">
                 {hasImaging
                   ? "Select two compatible adapters and click Compare Checkpoints to compute prediction overlap and per-layer CKA."

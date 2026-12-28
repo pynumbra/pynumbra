@@ -5,6 +5,21 @@
 
 export type ColormapName = "viridis" | "turbo" | "inferno" | "rdbu" | "gray";
 
+/**
+ * Shared overlay/error color palette kept in sync between canvas pixel rendering
+ * and MPR legend swatches. Prediction contour uses fuchsia/magenta (#e879f9) so
+ * it stays visually distinct from both TP emerald (#10b981) and GT/SEG sky (#38bdf8).
+ */
+export const MPR_COLORS = {
+  refMask: { rgb: [56, 189, 248] as const, css: "rgb(56, 189, 248)" },
+  predMask: { rgb: [232, 121, 249] as const, css: "rgb(232, 121, 249)" },
+  tp: { rgb: [16, 185, 129] as const, css: "rgb(16, 185, 129)" },
+  fp: { rgb: [245, 158, 11] as const, css: "rgb(245, 158, 11)" },
+  fn: { rgb: [239, 68, 68] as const, css: "rgb(239, 68, 68)" },
+  unevaluatedLight: { rgb: [148, 163, 184] as const, css: "rgb(148, 163, 184)" },
+  unevaluatedDark: { rgb: [71, 85, 105] as const, css: "rgb(71, 85, 105)" },
+} as const;
+
 const COLOR_STOPS: Record<Exclude<ColormapName, "gray">, Array<[number, number, number]>> = {
   viridis: [
     [68, 1, 84],
@@ -191,52 +206,57 @@ export function renderMprPlaneCanvas(
         const code = errRow[dc] ?? 0;
         if (code === 255) {
           const stripe = (dr + dc) % 4 < 2;
-          const srC = stripe ? 148 : 71;
-          const sgC = stripe ? 163 : 85;
-          const sbC = stripe ? 184 : 105;
+          const [srC, sgC, sbC] = stripe
+            ? MPR_COLORS.unevaluatedLight.rgb
+            : MPR_COLORS.unevaluatedDark.rgb;
           r = Math.round(r * 0.45 + srC * 0.55);
           g = Math.round(g * 0.45 + sgC * 0.55);
           b = Math.round(b * 0.45 + sbC * 0.55);
         } else if (code === 1) {
           // True positive (emerald)
-          r = Math.round(r * 0.45 + 16 * 0.55);
-          g = Math.round(g * 0.45 + 185 * 0.55);
-          b = Math.round(b * 0.45 + 129 * 0.55);
+          const [er, eg, eb] = MPR_COLORS.tp.rgb;
+          r = Math.round(r * 0.45 + er * 0.55);
+          g = Math.round(g * 0.45 + eg * 0.55);
+          b = Math.round(b * 0.45 + eb * 0.55);
         } else if (code === 2) {
           // False positive (amber)
-          r = Math.round(r * 0.4 + 245 * 0.6);
-          g = Math.round(g * 0.4 + 158 * 0.6);
-          b = Math.round(b * 0.4 + 11 * 0.6);
+          const [er, eg, eb] = MPR_COLORS.fp.rgb;
+          r = Math.round(r * 0.4 + er * 0.6);
+          g = Math.round(g * 0.4 + eg * 0.6);
+          b = Math.round(b * 0.4 + eb * 0.6);
         } else if (code === 3) {
           // False negative (rose/red)
-          r = Math.round(r * 0.4 + 239 * 0.6);
-          g = Math.round(g * 0.4 + 68 * 0.6);
-          b = Math.round(b * 0.4 + 68 * 0.6);
+          const [er, eg, eb] = MPR_COLORS.fn.rgb;
+          r = Math.round(r * 0.4 + er * 0.6);
+          g = Math.round(g * 0.4 + eg * 0.6);
+          b = Math.round(b * 0.4 + eb * 0.6);
         }
       }
 
       // Reference GT / SEG mask tint (sky blue)
       if (refRow && (refRow[dc] ?? 0) > 0) {
-        r = Math.round(r * 0.65 + 56 * 0.35);
-        g = Math.round(g * 0.65 + 189 * 0.35);
-        b = Math.round(b * 0.65 + 248 * 0.35);
+        const [rr, rg, rb] = MPR_COLORS.refMask.rgb;
+        r = Math.round(r * 0.65 + rr * 0.35);
+        g = Math.round(g * 0.65 + rg * 0.35);
+        b = Math.round(b * 0.65 + rb * 0.35);
       }
 
-      // Prediction mask border/tint (emerald)
+      // Prediction mask contour/tint (fuchsia/magenta, separated from TP emerald and GT sky blue)
       if (predRow && (predRow[dc] ?? 0) > 0) {
+        const [pr, pg, pb] = MPR_COLORS.predMask.rgb;
         const up = opts.predictionMask?.[sr - 1]?.[dc] ?? 0;
         const dn = opts.predictionMask?.[sr + 1]?.[dc] ?? 0;
         const lf = opts.predictionMask?.[sr]?.[dc - 1] ?? 0;
         const rt = opts.predictionMask?.[sr]?.[dc + 1] ?? 0;
         const isEdge = up === 0 || dn === 0 || lf === 0 || rt === 0;
         if (isEdge) {
-          r = 52;
-          g = 211;
-          b = 153;
+          r = pr;
+          g = pg;
+          b = pb;
         } else {
-          r = Math.round(r * 0.8 + 52 * 0.2);
-          g = Math.round(g * 0.8 + 211 * 0.2);
-          b = Math.round(b * 0.8 + 153 * 0.2);
+          r = Math.round(r * 0.86 + pr * 0.14);
+          g = Math.round(g * 0.86 + pg * 0.14);
+          b = Math.round(b * 0.86 + pb * 0.14);
         }
       }
 

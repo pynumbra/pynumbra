@@ -253,6 +253,7 @@ export function DecisionCurvesTab({
                 <LineCurveChart
                   title="Survival Net Benefit"
                   description={`t = ${formatDecimal(survivalDca.horizon_time, 2)} ${timeUnit} · risk_source: ${formatRiskSource(survivalDca.risk_source)}`}
+                  descriptionTitle={riskSourceTooltip(survivalDca.risk_source)}
                   xLabel="Threshold probability"
                   yLabel="Net benefit"
                   yDomain={survivalY?.domain}

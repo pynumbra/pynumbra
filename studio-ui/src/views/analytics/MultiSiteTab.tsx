@@ -16,6 +16,8 @@ import {
   formatHorizonSource,
   formatInterval,
   formatPercent,
+  horizonSourceTooltip,
+  predictedSurvivalSourceTooltip,
 } from "@/lib/format";
 import type { AnalyticsPayload, FindingItem, TabularPayload } from "@/lib/types";
 
@@ -77,11 +79,19 @@ export function MultiSiteTab({ analytics, tabular, findings }: MultiSiteTabProps
         <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
           {horizonTime != null ? `${formatDecimal(horizonTime, 2)} ${timeUnit}` : "—"}
         </span>
-        <Badge variant="neutral" className="font-mono">
+        <Badge
+          variant="neutral"
+          className="font-mono"
+          title={horizonSourceTooltip(horizonSource)}
+        >
           {formatHorizonSource(horizonSource)}
         </Badge>
         {siteSurvival?.predicted_survival_source ? (
-          <Badge variant="neutral" className="font-mono">
+          <Badge
+            variant="neutral"
+            className="font-mono"
+            title={predictedSurvivalSourceTooltip(siteSurvival.predicted_survival_source)}
+          >
             {siteSurvival.predicted_survival_source}
           </Badge>
         ) : null}

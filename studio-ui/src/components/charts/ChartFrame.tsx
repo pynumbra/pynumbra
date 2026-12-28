@@ -10,6 +10,7 @@ export interface ChartLegendItem {
 export interface ChartFrameProps {
   title: string;
   description?: string;
+  descriptionTitle?: string;
   width?: number;
   height?: number;
   containerRef?: RefObject<HTMLDivElement | null>;
@@ -24,6 +25,7 @@ export interface ChartFrameProps {
 export function ChartFrame({
   title,
   description,
+  descriptionTitle,
   width = 640,
   height = 280,
   containerRef,
@@ -40,7 +42,12 @@ export function ChartFrame({
         <figcaption className="min-w-0">
           <span className="text-xs font-semibold text-[var(--text-primary)]">{title}</span>
           {description ? (
-            <span className="ml-2 text-[11px] text-[var(--text-muted)]">{description}</span>
+            <span
+              className="ml-2 text-[11px] text-[var(--text-muted)]"
+              title={descriptionTitle}
+            >
+              {description}
+            </span>
           ) : null}
         </figcaption>
         {legend && legend.length > 0 ? (
