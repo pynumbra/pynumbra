@@ -379,14 +379,17 @@ export function collectSessionFindings(
 export async function fetchAllStudioData(
   extraFindings: FindingItem[] = [],
 ): Promise<StudioAppData> {
-  const [overview, status, tabular, cohort, analytics, manifests] = await Promise.all([
-    fetchOverview(),
-    fetchWorkspaceStatus(),
-    fetchTabular(),
-    fetchCohort(),
-    fetchAnalytics(),
-    fetchManifests(),
-  ]);
+  const [overview, status, tabular, cohort, analytics, manifests, discovery, nlp] =
+    await Promise.all([
+      fetchOverview(),
+      fetchWorkspaceStatus(),
+      fetchTabular(),
+      fetchCohort(),
+      fetchAnalytics(),
+      fetchManifests(),
+      fetchDiscovery().catch(() => undefined),
+      fetchNlp().catch(() => undefined),
+    ]);
   const mergedOverview: OverviewPayload = extraFindings.length
     ? { ...overview, findings: [...(overview.findings ?? []), ...extraFindings] }
     : overview;
@@ -397,6 +400,8 @@ export async function fetchAllStudioData(
     tabular,
     cohort,
     analytics,
+    discovery,
+    nlp,
     manifests,
     findings,
   };

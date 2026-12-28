@@ -1,4 +1,5 @@
 import {
+  Check,
   FileText,
   FolderOpen,
   HardDrive,
@@ -130,6 +131,12 @@ function tabularHintType(path: string): "JSON" | "CSV" | null {
   if (low.endsWith(".json")) return "JSON";
   if (low.endsWith(".csv")) return "CSV";
   return null;
+}
+
+function normalizeHintPath(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length > 1) return trimmed.replace(/[/\\]+$/, "");
+  return trimmed;
 }
 
 export function LoadDataModal({
@@ -928,19 +935,72 @@ export function LoadDataModal({
               <span>Scan subfolders recursively</span>
             </label>
             {(status?.local_data_hints ?? []).length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <span className="text-[10px] text-[var(--text-muted)]">Detected:</span>
-                {status?.local_data_hints.map((hint) => (
-                  <button
-                    key={hint}
-                    type="button"
-                    onClick={() => updateDicomPath(hint)}
-                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    {folderBasename(hint)}
-                  </button>
-                ))}
-              </div>
+              <section
+                aria-label="Detected local DICOM datasets"
+                data-testid="dicom-detected-datasets"
+                className="space-y-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)]/60 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Layers
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
+                      aria-hidden="true"
+                    />
+                    <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                      Detected local datasets
+                    </h3>
+                  </div>
+                  <Badge variant="neutral" className="tabular-nums">
+                    {status?.local_data_hints.length}{" "}
+                    {status?.local_data_hints.length === 1 ? "folder" : "folders"}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Select a detected folder to populate the DICOM path, then click{" "}
+                  <strong>Scan</strong>.
+                </p>
+                <div className="grid gap-1.5 sm:grid-cols-2">
+                  {status?.local_data_hints.map((hint) => {
+                    const isSelected =
+                      dicomPath.trim() !== "" &&
+                      normalizeHintPath(dicomPath) === normalizeHintPath(hint);
+                    return (
+                      <button
+                        key={hint}
+                        type="button"
+                        aria-pressed={isSelected}
+                        data-selected={isSelected ? "true" : "false"}
+                        onClick={() => updateDicomPath(hint)}
+                        className={`group flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                          isSelected
+                            ? "border-[var(--accent)] bg-[var(--accent-muted)] font-semibold text-[var(--accent-text)] ring-1 ring-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          {isSelected ? (
+                            <Check
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <FolderOpen
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="truncate">{folderBasename(hint)}</span>
+                        </span>
+                        {isSelected ? (
+                          <span className="shrink-0 rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent-fg)]">
+                            Selected
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
             ) : null}
           </div>
 

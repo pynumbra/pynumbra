@@ -1,10 +1,10 @@
 import { Loader2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchAllStudioData } from "@/lib/api";
-import type { FindingItem, NavSectionId, StudioAppData } from "@/lib/types";
+import type { AnalyticsPayload, FindingItem, NavSectionId, StudioAppData } from "@/lib/types";
 import { FindingsDrawer } from "@/components/FindingsDrawer";
 import { LoadDataModal } from "@/components/LoadDataModal";
-import { Sidebar } from "@/components/Sidebar";
+import { Sidebar, type SectionAvailability } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
 import { Button } from "@/components/ui/button";
 import { AnalyticsView } from "@/views/AnalyticsView";
@@ -25,6 +25,90 @@ function getInitialTheme(): ThemeMode {
     // Ignore storage access restrictions
   }
   return "dark";
+}
+
+function hasNonEmptyAnalytics(analytics: AnalyticsPayload | null): boolean {
+  if (!analytics) return false;
+  return Object.values(analytics).some((value) => {
+    if (value == null || value === false) return false;
+    if (Array.isArray(value)) return value.length > 0;
+    if (typeof value === "object") return Object.keys(value as Record<string, unknown>).length > 0;
+    return Boolean(value);
+  });
+}
+
+function deriveSectionAvailability(
+  data: StudioAppData | null,
+  hasImaging: boolean,
+): Record<NavSectionId, SectionAvailability> | undefined {
+  if (!data) return undefined;
+  const { overview, cohort, tabular, analytics, manifests } = data;
+  const hasCohortData = Boolean(
+    overview.has_cohort || overview.has_tabular || cohort !== null || tabular !== null,
+  );
+  const hasAnalyticsData = Boolean(overview.has_analytics || hasNonEmptyAnalytics(analytics));
+  const hasDiscoveryPayload = data.discovery !== undefined || data.nlp !== undefined;
+  const hasDiscoveryData = hasDiscoveryPayload
+    ? Boolean(
+        data.discovery?.failure_discovery ||
+          (data.discovery?.representation_points.length ?? 0) > 0 ||
+          data.nlp != null ||
+          overview.has_interventions,
+      )
+    : Boolean(overview.has_discovery || overview.has_nlp || overview.has_interventions);
+  const hasModelsData = Boolean(
+    overview.model_spec !== null ||
+      overview.has_comparison ||
+      overview.n_manifests > 0 ||
+      overview.n_case_manifests > 0 ||
+      manifests.length > 0,
+  );
+
+  return {
+    overview: { available: true },
+    mpr: hasImaging
+      ? { available: true }
+      : {
+          available: false,
+          badge: "No imaging",
+          reason: "no spatial imaging volumes in active session",
+        },
+    neural: hasImaging
+      ? { available: true }
+      : {
+          available: false,
+          badge: "No imaging",
+          reason: "no spatial imaging volumes in active session",
+        },
+    cohort: hasCohortData
+      ? { available: true }
+      : {
+          available: false,
+          badge: "No cohort",
+          reason: "no cohort evaluation or tabular integrity data in active session",
+        },
+    analytics: hasAnalyticsData
+      ? { available: true }
+      : {
+          available: false,
+          badge: "No data",
+          reason: "no survival, calibration, decision-curve, or dose analytics in active session",
+        },
+    discovery: hasDiscoveryData
+      ? { available: true }
+      : {
+          available: false,
+          badge: "No discovery",
+          reason: "no failure discovery, PCA, intervention, or clinical NLP audit data in active session",
+        },
+    models: hasModelsData
+      ? { available: true }
+      : {
+          available: false,
+          badge: "No data",
+          reason: "no model metadata, comparisons, or manifests in active session",
+        },
+  };
 }
 
 export default function App() {
@@ -100,6 +184,11 @@ export default function App() {
       ? (data.overview.has_imaging ?? data.overview.n_cases > 0)
       : false;
 
+  const sectionAvailability = useMemo(
+    () => deriveSectionAvailability(data, hasImaging),
+    [data, hasImaging],
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Sidebar
@@ -108,6 +197,7 @@ export default function App() {
         collapsed={sidebarCollapsed}
         onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
         hasImaging={hasImaging}
+        availability={sectionAvailability}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">

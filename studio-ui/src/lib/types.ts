@@ -1143,6 +1143,8 @@ export interface StudioAppData {
   tabular: TabularPayload | null;
   cohort: CohortPayload | null;
   analytics: AnalyticsPayload | null;
+  discovery?: DiscoveryPayload | null;
+  nlp?: NlpPayload | null;
   manifests: Array<Record<string, unknown>>;
   findings: FindingItem[];
 }

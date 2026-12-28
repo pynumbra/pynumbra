@@ -15,6 +15,7 @@ import type {
   ExecutedGraphPayload,
   ExplorerAblationPayload,
   ExplorerLayerMapsPayload,
+  ExplorerLayerSummary,
   ExplorerMultimodalProbePayload,
   ExplorerOcclusionPayload,
   ExplorerOverviewPayload,
@@ -113,11 +114,32 @@ function ScalarCanvas({
   );
 }
 
-function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
+function ExecutedGraphSvg({
+  graph,
+  layers = [],
+  selectedLayer = "",
+  controlsEnabled = false,
+  onSelectLayer,
+}: {
+  graph: ExecutedGraphPayload;
+  layers?: ExplorerLayerSummary[];
+  selectedLayer?: string;
+  controlsEnabled?: boolean;
+  onSelectLayer?: (layerName: string) => void;
+}) {
   const [showMermaid, setShowMermaid] = useState(false);
   const rawClipPrefix = useId();
   const clipPrefix = useMemo(() => rawClipPrefix.replace(/[^a-zA-Z0-9_-]/g, ""), [rawClipPrefix]);
   const reusedSet = useMemo(() => new Set(graph.reused_modules), [graph.reused_modules]);
+  const inspectableMaps = useMemo(() => {
+    const byNodeId = new Map<string, string>();
+    const byLayerName = new Map<string, string>();
+    for (const layer of layers) {
+      if (layer.node_id) byNodeId.set(layer.node_id, layer.layer_name);
+      if (layer.layer_name) byLayerName.set(layer.layer_name, layer.layer_name);
+    }
+    return { byNodeId, byLayerName };
+  }, [layers]);
 
   const layout = useMemo(() => {
     const nodeById = new Map(graph.nodes.map((n) => [n.node_id, n]));
@@ -264,6 +286,12 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
         ) : null}
       </div>
 
+      {controlsEnabled && layers.length > 0 && onSelectLayer ? (
+        <p className="text-[11px] text-[var(--text-secondary)]" data-testid="graph-click-hint">
+          Click any inspectable node (or press <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">Enter</kbd> / <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">Space</kbd>) to load its feature maps below.
+        </p>
+      ) : null}
+
       <div className="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-3">
         <svg
           width={layout.totalW}
@@ -318,7 +346,7 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
           {Array.from(layout.rects.values()).map((rect) => {
             if (rect.isVirtual) {
               return (
-                <g key={rect.id} data-node-id={rect.id}>
+                <g key={rect.id} data-node-id={rect.id} data-clickable="false">
                   <rect
                     x={rect.x}
                     y={rect.y}
@@ -346,13 +374,56 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
             const node = layout.nodeById.get(rect.id);
             if (!node) return null;
             const isReused = reusedSet.has(node.module_name);
+            const inspectableLayer =
+              controlsEnabled && onSelectLayer
+                ? (inspectableMaps.byNodeId.get(node.node_id) ??
+                  inspectableMaps.byLayerName.get(node.module_name) ??
+                  null)
+                : null;
+            const isInteractive = inspectableLayer !== null;
+            const isSelected = isInteractive && selectedLayer === inspectableLayer;
             const outShape = node.output_shapes[0] ? formatShape(node.output_shapes[0]) : "—";
             const titleLine = `#${node.execution_order} ${node.module_name}`;
             const typeLine = `${node.module_type}${isReused ? ` (call ${node.call_index})` : ""}`;
-            const fullTooltip = `${titleLine} · ${typeLine} · ${outShape}`;
+            const fullTooltip = isInteractive
+              ? `${titleLine} · ${typeLine} · ${outShape} — Click to inspect feature maps`
+              : `${titleLine} · ${typeLine} · ${outShape} — Not inspectable`;
             const clipId = `graph-node-clip-${clipPrefix}-${node.execution_order}-${node.call_index}`;
             return (
-              <g key={node.node_id} data-node-id={node.node_id}>
+              <g
+                key={node.node_id}
+                data-node-id={node.node_id}
+                data-clickable={isInteractive ? "true" : "false"}
+                data-selected={isSelected ? "true" : "false"}
+                role={isInteractive ? "button" : undefined}
+                tabIndex={isInteractive ? 0 : undefined}
+                aria-label={
+                  isInteractive
+                    ? `Inspect layer ${inspectableLayer} (${node.module_type})`
+                    : undefined
+                }
+                aria-pressed={isInteractive ? isSelected : undefined}
+                onClick={
+                  isInteractive && onSelectLayer
+                    ? () => onSelectLayer(inspectableLayer)
+                    : undefined
+                }
+                onKeyDown={
+                  isInteractive && onSelectLayer
+                    ? (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectLayer(inspectableLayer);
+                        }
+                      }
+                    : undefined
+                }
+                className={
+                  isInteractive
+                    ? "group cursor-pointer focus-visible:outline-none"
+                    : "cursor-default"
+                }
+              >
                 <title>{fullTooltip}</title>
                 <defs>
                   <clipPath id={clipId}>
@@ -371,10 +442,28 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                   width={rect.w}
                   height={rect.h}
                   rx="6"
-                  fill="var(--bg-elevated)"
-                  stroke={isReused ? "var(--accent)" : "var(--border-strong)"}
-                  strokeWidth={isReused ? "2" : "1"}
+                  fill={
+                    isSelected
+                      ? "var(--accent-muted)"
+                      : isInteractive
+                        ? "var(--bg-elevated)"
+                        : "var(--bg-surface)"
+                  }
+                  stroke={
+                    isSelected || isReused
+                      ? "var(--accent)"
+                      : isInteractive
+                        ? "var(--border-strong)"
+                        : "var(--border-subtle)"
+                  }
+                  strokeWidth={isSelected ? "2.5" : isReused ? "2" : "1"}
+                  strokeDasharray={isInteractive ? undefined : "3 2"}
                   data-reused={isReused ? "true" : "false"}
+                  className={
+                    isInteractive
+                      ? "transition-colors group-hover:fill-[var(--bg-hover)] group-hover:stroke-[var(--accent)] group-focus-visible:stroke-[var(--accent)] group-focus-visible:stroke-[2.5]"
+                      : undefined
+                  }
                 />
                 <g clipPath={`url(#${clipId})`}>
                   <text
@@ -382,7 +471,13 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                     y={rect.y + 18}
                     fontSize="9.5"
                     fontWeight="600"
-                    fill="var(--text-primary)"
+                    fill={
+                      isSelected
+                        ? "var(--accent-text)"
+                        : isInteractive
+                          ? "var(--text-primary)"
+                          : "var(--text-muted)"
+                    }
                     className="font-mono"
                     data-testid={`graph-node-label-${node.node_id}`}
                   >
@@ -392,7 +487,7 @@ function ExecutedGraphSvg({ graph }: { graph: ExecutedGraphPayload }) {
                     x={rect.x + 6}
                     y={rect.y + 33}
                     fontSize="9.5"
-                    fill="var(--text-secondary)"
+                    fill={isInteractive ? "var(--text-secondary)" : "var(--text-muted)"}
                     data-testid={`graph-node-type-${node.node_id}`}
                   >
                     {truncateGraphLabel(typeLine, 21)}
@@ -474,6 +569,7 @@ export function NeuralExplorerView({
   const [layerMaps, setLayerMaps] = useState<ExplorerLayerMapsPayload | null>(null);
   const [layerError, setLayerError] = useState<string | null>(null);
   const [layerBusy, setLayerBusy] = useState(false);
+  const layerReqSeqRef = useRef(0);
 
   // Channel ablation
   const [ablateChannel, setAblateChannel] = useState<number>(0);
@@ -526,9 +622,11 @@ export function NeuralExplorerView({
     setOccResult(null);
     setMmResult(null);
     setLayerError(null);
+    setLayerBusy(false);
     setAblateError(null);
     setOccError(null);
     setMmError(null);
+    layerReqSeqRef.current += 1;
   };
 
   const hasValidEffectiveCase =
@@ -547,9 +645,11 @@ export function NeuralExplorerView({
     setOccResult(null);
     setMmResult(null);
     setLayerError(null);
+    setLayerBusy(false);
     setAblateError(null);
     setOccError(null);
     setMmError(null);
+    layerReqSeqRef.current += 1;
     fetchExplorerOverview(effectiveCaseId)
       .then((res) => {
         if (cancelled) return;
@@ -584,18 +684,27 @@ export function NeuralExplorerView({
     }
   };
 
-  const handleLoadLayer = async () => {
-    if (!effectiveCaseId || !selectedLayer) return;
+  const handleLoadLayer = async (layerNameOverride?: string) => {
+    const targetLayer = layerNameOverride ?? selectedLayer;
+    if (!effectiveCaseId || !targetLayer) return;
+    if (layerNameOverride !== undefined) {
+      setSelectedLayer(targetLayer);
+    }
+    const seq = ++layerReqSeqRef.current;
     setLayerBusy(true);
     setLayerError(null);
     try {
-      const res = await fetchExplorerLayer(effectiveCaseId, selectedLayer, sliceIndex);
+      const res = await fetchExplorerLayer(effectiveCaseId, targetLayer, sliceIndex);
+      if (seq !== layerReqSeqRef.current) return;
       setLayerMaps(res);
       setAblateChannel(0);
     } catch (err) {
+      if (seq !== layerReqSeqRef.current) return;
       setLayerError(err instanceof Error ? err.message : "Failed to inspect layer feature maps.");
     } finally {
-      setLayerBusy(false);
+      if (seq === layerReqSeqRef.current) {
+        setLayerBusy(false);
+      }
     }
   };
 
@@ -854,7 +963,15 @@ export function NeuralExplorerView({
             </Badge>
           </CardHeader>
           <CardContent>
-            <ExecutedGraphSvg graph={explorer.executed_graph} />
+            <ExecutedGraphSvg
+              graph={explorer.executed_graph}
+              layers={explorer.layers}
+              selectedLayer={selectedLayer}
+              controlsEnabled={controlsEnabled}
+              onSelectLayer={(layerName) => {
+                void handleLoadLayer(layerName);
+              }}
+            />
           </CardContent>
         </Card>
       ) : null}

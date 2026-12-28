@@ -158,8 +158,12 @@ describe("App shell and navigation", () => {
       "Discovery & NLP",
       "Models & Provenance",
     ]) {
-      expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
     }
+    expect(screen.getByRole("button", { name: /Discovery & NLP/i })).toHaveAttribute(
+      "data-availability-badge",
+      "No discovery",
+    );
 
     expect(screen.getByTestId("header-active-model")).toHaveTextContent("pytorch_3d_cnn");
     expect(screen.getByTestId("btn-open-load-data")).toHaveClass("text-[var(--accent-fg)]");

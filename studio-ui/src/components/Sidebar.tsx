@@ -20,16 +20,62 @@ export interface NavItemConfig {
   label: string;
   icon: ComponentType<{ className?: string }>;
   imagingOnly?: boolean;
+  defaultUnavailableBadge?: string;
+  defaultUnavailableReason?: string;
+}
+
+export interface SectionAvailability {
+  available: boolean;
+  badge?: string;
+  reason?: string;
 }
 
 export const NAV_ITEMS: NavItemConfig[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "mpr", label: "3-View MPR", icon: Layers, imagingOnly: true },
-  { id: "neural", label: "Neural Explorer", icon: Cpu, imagingOnly: true },
-  { id: "cohort", label: "Cohort & Integrity", icon: ShieldCheck },
-  { id: "analytics", label: "Survival & Analytics", icon: Activity },
-  { id: "discovery", label: "Discovery & NLP", icon: Search },
-  { id: "models", label: "Models & Provenance", icon: GitBranch },
+  {
+    id: "mpr",
+    label: "3-View MPR",
+    icon: Layers,
+    imagingOnly: true,
+    defaultUnavailableBadge: "No imaging",
+    defaultUnavailableReason: "no imaging volumes in active session",
+  },
+  {
+    id: "neural",
+    label: "Neural Explorer",
+    icon: Cpu,
+    imagingOnly: true,
+    defaultUnavailableBadge: "No imaging",
+    defaultUnavailableReason: "no imaging volumes in active session",
+  },
+  {
+    id: "cohort",
+    label: "Cohort & Integrity",
+    icon: ShieldCheck,
+    defaultUnavailableBadge: "No cohort",
+    defaultUnavailableReason: "no cohort evaluation or tabular integrity data in active session",
+  },
+  {
+    id: "analytics",
+    label: "Survival & Analytics",
+    icon: Activity,
+    defaultUnavailableBadge: "No data",
+    defaultUnavailableReason: "no survival, calibration, decision-curve, or dose analytics in active session",
+  },
+  {
+    id: "discovery",
+    label: "Discovery & NLP",
+    icon: Search,
+    defaultUnavailableBadge: "No discovery",
+    defaultUnavailableReason: "no failure discovery, PCA, intervention, or NLP audit data in active session",
+  },
+  {
+    id: "models",
+    label: "Models & Provenance",
+    icon: GitBranch,
+    defaultUnavailableBadge: "No data",
+    defaultUnavailableReason: "no model metadata, comparisons, or manifests in active session",
+  },
 ];
 
 export interface SidebarProps {
@@ -38,6 +84,7 @@ export interface SidebarProps {
   collapsed: boolean;
   onToggleCollapsed: () => void;
   hasImaging: boolean;
+  availability?: Partial<Record<NavSectionId, SectionAvailability>>;
 }
 
 export function Sidebar({
@@ -46,6 +93,7 @@ export function Sidebar({
   collapsed,
   onToggleCollapsed,
   hasImaging,
+  availability,
 }: SidebarProps) {
   return (
     <aside
@@ -84,21 +132,34 @@ export function Sidebar({
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeSection === item.id;
-          const isDimmed = Boolean(item.imagingOnly && !hasImaging);
+          const explicit = availability?.[item.id];
+          const isAvailable =
+            explicit !== undefined
+              ? explicit.available
+              : !(item.imagingOnly && !hasImaging);
+          const isDimmed = !isAvailable;
+          const badgeLabel = isDimmed
+            ? (explicit?.badge ?? item.defaultUnavailableBadge ?? "No data")
+            : undefined;
+          const reasonText = isDimmed
+            ? (explicit?.reason ?? item.defaultUnavailableReason ?? "no data in active session")
+            : undefined;
+          const tooltipText = isDimmed
+            ? `${item.label} — ${reasonText} (click to view empty state)`
+            : collapsed
+              ? item.label
+              : undefined;
+
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onSelectSection(item.id)}
-              title={
-                collapsed
-                  ? isDimmed
-                    ? `${item.label} (no imaging volumes)`
-                    : item.label
-                  : undefined
-              }
+              aria-label={collapsed ? item.label : undefined}
+              title={tooltipText}
               aria-current={isActive ? "page" : undefined}
               data-unavailable={isDimmed ? "true" : "false"}
+              data-availability-badge={badgeLabel}
               className={cn(
                 "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors cursor-pointer",
                 collapsed && "justify-center px-0",
@@ -109,17 +170,17 @@ export function Sidebar({
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
               )}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon className={cn("h-4 w-4 shrink-0", isDimmed && !isActive && "opacity-60")} />
               {!collapsed ? (
                 <>
                   <span className="min-w-0 flex-1 whitespace-nowrap">{item.label}</span>
-                  {isDimmed ? (
+                  {badgeLabel ? (
                     <Badge
                       variant="neutral"
-                      className="inline-flex shrink-0 items-center gap-1 px-1.5 py-0 text-[10px]"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-1.5 py-0 text-[10px]"
                     >
                       <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                      <span>No imaging</span>
+                      <span>{badgeLabel}</span>
                     </Badge>
                   ) : null}
                 </>

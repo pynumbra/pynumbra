@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- PyNumbra Studio UI v2 usability upgrades (`studio-ui/` rebuilt into `src/pynumbra/studio/_static/`, zero Python backend or dependency changes):
+  - `LoadDataModal`: replaced inline DICOM hint chips with a framed `Detected local datasets` panel (folder count badge, accessible `aria-pressed` state, accent border/fill, checkmark icon, and `Selected` pill across dark and light themes; normalizes trailing slashes when matching paths).
+  - `MprView` & `mprCanvas`: added an accessible `Crosshairs` visibility toggle (`aria-pressed`, defaulting to visible) that hides/shows rendered crosshair lines across all 3 planes while preserving slice indices and LPS voxel readouts; added layout switcher (`3-Up Grid`, `Stacked`, and `Single` with plane selector plus per-pane Maximize/Restore preserving prior multi-plane layout) and viewport size scaling (`Standard` / `Wide` / `Full`) with accurate `getBoundingClientRect()` click-to-voxel mapping and container-scaled pan bounds.
+  - `NeuralExplorerView`: made inspectable `ExecutedGraphSvg` nodes clickable and keyboard-activatable (`Enter`/`Space`, `role="button"`, `aria-pressed`, hover/focus/selected styling, stale-response request sequence guard) to immediately select and load layer feature maps while keeping non-inspectable/virtual nodes non-interactive and preserving the dropdown + `Inspect Layer` fallback.
+  - `Sidebar` & `App`: extended data-aware tab dimming/badging (`No imaging`, `No cohort`, `No discovery`, `No data`) and accessible `title` tooltips to all sections based on session payloads (`overview`, `cohort`, `tabular`, `analytics`, `discovery`, `nlp`, `manifests`), including fetching `discovery`/`nlp` optionally in `fetchAllStudioData()` so plain imaging studies whose backend `overview.has_discovery` reflects only `modality_columns` still accurately dim `Discovery & NLP`.
+
 ### Fixed
 
 - PyNumbra Studio UI v2 post-critic polish pass (`UC-013`–`UC-017`, `UI-011`–`UI-018`; frontend-only rebuild under `studio-ui/` into `src/pynumbra/studio/_static/`, zero Python backend changes):

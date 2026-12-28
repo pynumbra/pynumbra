@@ -1,4 +1,18 @@
-import { Crosshair, Download, Layers, Loader2, Move, RotateCcw } from "lucide-react";
+import {
+  Crosshair,
+  Download,
+  Eye,
+  EyeOff,
+  LayoutGrid,
+  Layers,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Move,
+  RotateCcw,
+  Rows3,
+  Square,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportSlicer, fetchSlice, fetchVoxel } from "@/lib/api";
 import { formatDecimal, formatShape, formatSpacing } from "@/lib/format";
@@ -25,6 +39,32 @@ export interface MprViewProps {
 }
 
 type PlaneName = "axial" | "coronal" | "sagittal";
+type MprLayoutMode = "grid" | "stacked" | "single";
+type MprViewportSize = "standard" | "wide" | "full";
+
+const VIEWPORT_CONTAINER_CLASS: Record<MprViewportSize, string> = {
+  standard: "w-full max-w-5xl mx-auto",
+  wide: "w-full max-w-[1440px] mx-auto",
+  full: "w-full max-w-none",
+};
+
+const PANE_HEIGHT_CLASS: Record<MprLayoutMode, Record<MprViewportSize, string>> = {
+  grid: {
+    standard: "h-64",
+    wide: "h-80",
+    full: "h-[26rem]",
+  },
+  stacked: {
+    standard: "h-[24rem]",
+    wide: "h-[32rem]",
+    full: "h-[40rem]",
+  },
+  single: {
+    standard: "h-[28rem]",
+    wide: "h-[36rem]",
+    full: "h-[72vh] min-h-[30rem]",
+  },
+};
 
 interface WindowPreset {
   id: string;
@@ -213,6 +253,11 @@ function MprCaseViewer({
   const [showRefMask, setShowRefMask] = useState(true);
   const [showPredMask, setShowPredMask] = useState(true);
   const [showErrorMap, setShowErrorMap] = useState(false);
+  const [showCrosshairs, setShowCrosshairs] = useState(true);
+  const [layoutMode, setLayoutMode] = useState<MprLayoutMode>("grid");
+  const [maximizedPlane, setMaximizedPlane] = useState<PlaneName>("axial");
+  const [viewportSize, setViewportSize] = useState<MprViewportSize>("standard");
+  const previousMultiLayoutRef = useRef<"grid" | "stacked">("grid");
   const [overlayOpacity, setOverlayOpacity] = useState(0.5);
   const [zoom, setZoom] = useState(1);
   const [interactionMode, setInteractionMode] = useState<"crosshair" | "pan">("crosshair");
@@ -360,6 +405,7 @@ function MprCaseViewer({
         showErrorMap,
         showOverlay: selectedOverlay !== "none" && payload.overlay_map !== null,
         overlayOpacity,
+        showCrosshairs,
         crosshairRow: safeRow,
         crosshairCol: safeCol,
         crosshairColorRow: meta.rowColor,
@@ -373,11 +419,14 @@ function MprCaseViewer({
     showRefMask,
     showPredMask,
     showErrorMap,
+    showCrosshairs,
     selectedOverlay,
     overlayOpacity,
     curS,
     curR,
     curC,
+    layoutMode,
+    maximizedPlane,
   ]);
 
   const updateCrosshairFromCanvas = useCallback(
@@ -464,6 +513,30 @@ function MprCaseViewer({
   const maxC = Math.max(0, (activeCase.shape[2] ?? 1) - 1);
   const isHu = (activeCase.intensity_unit ?? "").toUpperCase() === "HU";
   const canExportSlicer = status?.can_export_slicer ?? false;
+  const visiblePlanes: PlaneName[] =
+    layoutMode === "single" ? [maximizedPlane] : ["axial", "coronal", "sagittal"];
+  const paneHeightClass = PANE_HEIGHT_CLASS[layoutMode][viewportSize];
+  const planeGridClass =
+    layoutMode === "grid" ? "grid gap-4 xl:grid-cols-3" : "grid gap-4 grid-cols-1";
+
+  const handleSetLayoutMode = (next: MprLayoutMode) => {
+    if (next === "grid" || next === "stacked") {
+      previousMultiLayoutRef.current = next;
+    } else if (layoutMode === "grid" || layoutMode === "stacked") {
+      previousMultiLayoutRef.current = layoutMode;
+    }
+    setLayoutMode(next);
+  };
+
+  const handleTogglePlaneMaximize = (plane: PlaneName) => {
+    if (layoutMode === "single") {
+      setLayoutMode(previousMultiLayoutRef.current);
+      return;
+    }
+    previousMultiLayoutRef.current = layoutMode;
+    setMaximizedPlane(plane);
+    setLayoutMode("single");
+  };
 
   return (
     <div className="space-y-4">
@@ -547,6 +620,29 @@ function MprCaseViewer({
               Pan
             </button>
           </div>
+          <button
+            type="button"
+            data-testid="mpr-toggle-crosshairs"
+            aria-pressed={showCrosshairs}
+            onClick={() => setShowCrosshairs((v) => !v)}
+            title={
+              showCrosshairs
+                ? "Hide rendered crosshair lines across all 3 planes"
+                : "Show rendered crosshair lines across all 3 planes"
+            }
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+              showCrosshairs
+                ? "border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {showCrosshairs ? (
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>Crosshairs</span>
+          </button>
           <Button
             variant="ghost"
             size="sm"
@@ -800,9 +896,137 @@ function MprCaseViewer({
         </CardContent>
       </Card>
 
+      {/* Layout & Viewport Size Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Layout
+            </span>
+            <div
+              role="group"
+              aria-label="MPR layout mode"
+              className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="mpr-layout-grid"
+                aria-pressed={layoutMode === "grid"}
+                onClick={() => handleSetLayoutMode("grid")}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                  layoutMode === "grid"
+                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                3-Up Grid
+              </button>
+              <button
+                type="button"
+                data-testid="mpr-layout-stacked"
+                aria-pressed={layoutMode === "stacked"}
+                onClick={() => handleSetLayoutMode("stacked")}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                  layoutMode === "stacked"
+                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Rows3 className="h-3 w-3" aria-hidden="true" />
+                Stacked
+              </button>
+              <button
+                type="button"
+                data-testid="mpr-layout-single"
+                aria-pressed={layoutMode === "single"}
+                onClick={() => handleSetLayoutMode("single")}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                  layoutMode === "single"
+                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Square className="h-3 w-3" aria-hidden="true" />
+                Single
+              </button>
+            </div>
+          </div>
+
+          {layoutMode === "single" ? (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Plane
+              </span>
+              <div
+                role="group"
+                aria-label="Active single plane"
+                className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
+              >
+                {(["axial", "coronal", "sagittal"] as PlaneName[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    data-testid={`mpr-single-plane-${p}`}
+                    aria-pressed={maximizedPlane === p}
+                    onClick={() => setMaximizedPlane(p)}
+                    className={`rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                      maximizedPlane === p
+                        ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {PLANE_META[p].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Size
+          </span>
+          <div
+            role="group"
+            aria-label="MPR viewport size"
+            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
+          >
+            {(
+              [
+                { id: "standard", label: "Standard" },
+                { id: "wide", label: "Wide" },
+                { id: "full", label: "Full" },
+              ] as Array<{ id: MprViewportSize; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`mpr-size-${opt.id}`}
+                aria-pressed={viewportSize === opt.id}
+                onClick={() => setViewportSize(opt.id)}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                  viewportSize === opt.id
+                    ? "bg-[var(--accent-muted)] text-[var(--accent-text)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
       {/* 3-Plane Canvas Grid */}
-      <div className="grid gap-4 xl:grid-cols-3">
-        {(["axial", "coronal", "sagittal"] as PlaneName[]).map((plane) => {
+      <div
+        data-testid="mpr-planes-container"
+        data-layout-mode={layoutMode}
+        data-viewport-size={viewportSize}
+        className={`${VIEWPORT_CONTAINER_CLASS[viewportSize]} ${planeGridClass}`}
+      >
+        {visiblePlanes.map((plane) => {
           const meta = PLANE_META[plane];
           const payload = slices[plane];
           const idx = plane === "axial" ? curS : plane === "coronal" ? curR : curC;
@@ -811,6 +1035,7 @@ function MprCaseViewer({
             payload && payload.physical_height_mm > 0
               ? payload.physical_width_mm / payload.physical_height_mm
               : 1;
+          const isSingle = layoutMode === "single";
 
           return (
             <Card key={plane} data-testid={`mpr-plane-${plane}`}>
@@ -830,16 +1055,44 @@ function MprCaseViewer({
                   <CardTitle>{meta.label}</CardTitle>
                   {loading ? <Loader2 className="h-3 w-3 animate-spin text-[var(--text-muted)]" /> : null}
                 </div>
-                <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                  {idx} / {maxIdx}
-                  {payload
-                    ? ` · ${formatDecimal(payload.physical_width_mm, 0)}×${formatDecimal(payload.physical_height_mm, 0)} mm`
-                    : ""}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                    {idx} / {maxIdx}
+                    {payload
+                      ? ` · ${formatDecimal(payload.physical_width_mm, 0)}×${formatDecimal(payload.physical_height_mm, 0)} mm`
+                      : ""}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={isSingle ? `mpr-restore-${plane}` : `mpr-expand-${plane}`}
+                    aria-label={
+                      isSingle
+                        ? "Restore multi-plane view"
+                        : `Maximize ${meta.label} plane`
+                    }
+                    title={
+                      isSingle
+                        ? "Restore multi-plane view"
+                        : `Maximize ${meta.label} plane`
+                    }
+                    onClick={() => handleTogglePlaneMaximize(plane)}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  >
+                    {isSingle ? (
+                      <>
+                        <Minimize2 className="h-3 w-3" aria-hidden="true" />
+                        <span>Restore</span>
+                      </>
+                    ) : (
+                      <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </CardHeader>
               <CardContent className="space-y-2.5 p-3">
                 <div
-                  className="relative flex h-64 w-full items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-black select-none"
+                  data-testid={`mpr-viewport-${plane}`}
+                  className={`relative flex ${paneHeightClass} w-full items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-black select-none`}
                   onWheel={(e) => {
                     e.preventDefault();
                     const delta = e.deltaY > 0 ? 1 : -1;
@@ -912,14 +1165,22 @@ function MprCaseViewer({
                     onMouseMove={(e) => {
                       if (panDragRef.current?.plane === plane) {
                         const drag = panDragRef.current;
-                        const maxOffset = Math.max(60, Math.round(160 * zoom));
+                        const rect = canvasRefs.current[plane]?.getBoundingClientRect();
+                        const maxOffsetX =
+                          rect && rect.width > 0
+                            ? Math.max(60, Math.round(rect.width * 0.5))
+                            : Math.max(60, Math.round(160 * zoom));
+                        const maxOffsetY =
+                          rect && rect.height > 0
+                            ? Math.max(60, Math.round(rect.height * 0.5))
+                            : Math.max(60, Math.round(160 * zoom));
                         const nextX = Math.max(
-                          -maxOffset,
-                          Math.min(maxOffset, drag.originX + (e.clientX - drag.startX)),
+                          -maxOffsetX,
+                          Math.min(maxOffsetX, drag.originX + (e.clientX - drag.startX)),
                         );
                         const nextY = Math.max(
-                          -maxOffset,
-                          Math.min(maxOffset, drag.originY + (e.clientY - drag.startY)),
+                          -maxOffsetY,
+                          Math.min(maxOffsetY, drag.originY + (e.clientY - drag.startY)),
                         );
                         setPan((prev) => ({ ...prev, [plane]: { x: nextX, y: nextY } }));
                         return;

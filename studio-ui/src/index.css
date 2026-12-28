@@ -127,6 +127,11 @@ html.light {
     stroke-width: 3px;
     fill: var(--bg-surface);
   }
+
+  svg g[role="button"]:focus-visible rect {
+    stroke: var(--accent);
+    stroke-width: 2.5px;
+  }
 }
 
 .tabular-nums {

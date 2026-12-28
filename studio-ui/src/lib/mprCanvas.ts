@@ -131,6 +131,7 @@ export interface MprPlaneRenderOptions {
   showErrorMap: boolean;
   showOverlay: boolean;
   overlayOpacity: number;
+  showCrosshairs?: boolean;
   crosshairRow: number;
   crosshairCol: number;
   crosshairColorRow: string;
@@ -271,24 +272,26 @@ export function renderMprPlaneCanvas(
   ctx.putImageData(imgData, 0, 0);
 
   // Draw crisp crosshair lines inside canvas buffer (1px scaled visually)
-  const displayRow = opts.flipVertical ? rows - 1 - opts.crosshairRow : opts.crosshairRow;
-  const displayCol = opts.crosshairCol;
-  ctx.save();
-  ctx.globalAlpha = 0.85;
-  ctx.lineWidth = 0.75;
+  if (opts.showCrosshairs !== false) {
+    const displayRow = opts.flipVertical ? rows - 1 - opts.crosshairRow : opts.crosshairRow;
+    const displayCol = opts.crosshairCol;
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 0.75;
 
-  ctx.strokeStyle = opts.crosshairColorRow;
-  ctx.beginPath();
-  ctx.moveTo(0, displayRow + 0.5);
-  ctx.lineTo(cols, displayRow + 0.5);
-  ctx.stroke();
+    ctx.strokeStyle = opts.crosshairColorRow;
+    ctx.beginPath();
+    ctx.moveTo(0, displayRow + 0.5);
+    ctx.lineTo(cols, displayRow + 0.5);
+    ctx.stroke();
 
-  ctx.strokeStyle = opts.crosshairColorCol;
-  ctx.beginPath();
-  ctx.moveTo(displayCol + 0.5, 0);
-  ctx.lineTo(displayCol + 0.5, rows);
-  ctx.stroke();
-  ctx.restore();
+    ctx.strokeStyle = opts.crosshairColorCol;
+    ctx.beginPath();
+    ctx.moveTo(displayCol + 0.5, 0);
+    ctx.lineTo(displayCol + 0.5, rows);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 export function formatErrorCodeLabel(code: number | null | undefined): string {
