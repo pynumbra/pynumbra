@@ -7,17 +7,50 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/pynumbra/pynumbra/blob/main/LICENSE)
 [Licences and notices](architecture/dependency-strategy.md)
 
-**Model-agnostic scientific software infrastructure for biomedical AI research.**
+**Python-first, model-agnostic, imaging-optional biomedical AI research and auditing framework.**
 
 > **Research Use Only — Pre-Alpha (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, is **not** validated for clinical use, and has **not** been published to PyPI.
 
 ## Overview
 
-PyNumbra provides framework-independent spatial data contracts, validated multi-modality DICOM ingestion (`CT`/`MR`/`PET`/`CBCT`/`SEG`/DICOM-RT), spatial resampling, NIfTI/3D Slicer interchange, leakage-free patient-grouped, K-fold, and leave-site-out dataset splitting, capability-negotiated model adapters (`PyTorch`, `MONAI`, `scikit-learn`, thin `nnU-Net v2` and MONAI Bundle adapters), 3D segmentation and multi-instance morphometry, dose/Gamma QA, radiobiology (BED/EQD2, TG-263, IBSI-aligned 3D and multimodal radiomics), affine-preserving preprocessing, multi-omic tabular/cBioPortal/CSV contracts, classification/survival/competing-risks/DCA and external-recalibration analytics, pre-modeling cohort integrity auditing, label-conditioned signal auditing, decision-flip auditing, clinical NLP provenance auditing, attribution sanity gates, perturbation QA, uncertainty/calibration diagnostics, reproducible provenance manifests, and the zero-dependency localhost **PyNumbra Studio** research workbench.
+PyNumbra is built for **multiaxial and multimodal oncology research—with or without imaging data**. Radiation oncology and medical imaging are primary application areas, not limits of the library:
+
+- **Clinical & Longitudinal Data:** performance status, comorbidities, prior treatments, staging, demographics, multi-site cohorts, right-censored survival, competing risks, decision curve analysis (DCA), and evidence-grounded clinical notes/NLP.
+- **Genomics & Multi-Omics:** tabular and matrix contracts (`FeatureTable`, `MultimodalCase`) for whole-exome sequencing (WES) summaries, mutation profiles, transcriptomics/cBioPortal cohorts (`load_cbioportal_study_json`), and molecular subtypes—with explicit `np.nan` and missing-modality handling (no raw FASTQ/BAM variant-calling pipelines are claimed).
+- **Proteomics & Assay Data:** circulating biomarkers, microarray/panel expression tables (`load_cohort_csv`), batch-affected multi-center assays harmonized strictly out of sample (`FeatureTable.combat_harmonize`, `CombatParameters.transform`), and cross-source assay-cutoff shifts audited via `audit_cohort_integrity` and `audit_feature_signals`.
+- **Medical Imaging & Radiotherapy (Optional Axis):** validated multi-modality DICOM ingestion (`CT`/`MR`/`PET`/`CBCT`/`SEG`/DICOM-RT), explicit LPS/RAS spatial geometry, NIfTI/3D Slicer interchange, IBSI-aligned 3D and multimodal radiomics, multi-instance segmentation morphometry, contour perturbation QA (`perturb_mask_mm`), and dose/Gamma QA.
+
+Every axis shares leakage-free patient-grouped, K-fold, and leave-site-out dataset splitting, capability-negotiated model adapters (`CallableModelAdapter`, `PyTorchModelAdapter`, `ScikitLearnModelAdapter`, `MonaiSlidingWindowAdapter`, thin `nnU-Net v2` and MONAI Bundle adapters), reproducible SHA-256 provenance manifests, and the zero-dependency localhost **PyNumbra Studio** research workbench.
+
+## Start Here by Role
+
+| Role | Recommended Entry Path |
+| --- | --- |
+| **Clinicians & Translational Researchers** *(imaging-optional)* | Begin with [Getting Started](getting-started/index.md), run `pynumbra studio --demo` for a no-code tour, read Layers 1–2 of [Concepts](concepts/index.md), and explore {doc}`/_generated/notebooks/09_multiomics_classification_and_survival` and {doc}`/_generated/notebooks/14_multi_instance_cohort_and_survival_audit`. |
+| **Imaging & Radiation Oncology Researchers** | Read [Concept Chapter 1: Medical Image Geometry](concepts/01-medical-image-geometry.md), review [Imaging & RT Guides](guides/index.md), check [Coordinate Conventions](architecture/coordinate-conventions.md), and step through Notebooks 01–04 and 11. |
+| **ML & Evaluation Scientists** | Explore [How-To Guides](guides/index.md) for patient-grouped / leave-site-out splits, out-of-sample ComBat, `audit_feature_signals`, `run_modality_ablation`, calibration/abstention, attribution sanity gates, and executed-graph tracing (Notebooks 05–10, 12–13). |
+| **Contributors & Maintainers** | Review [Architecture Overview](architecture/overview.md), [ADRs 0001–0027](adr/README.md), and [Development Guide](development.md) for layering rules and reference-parity verification gates. |
+
+## Documentation Map (Diátaxis)
+
+- [Getting Started (Tutorials)](getting-started/index.md) — zero-jargon offline walkthroughs on deterministic synthetic data.
+- [How-To Guides](guides/index.md) — task-oriented recipes across multiaxial/omics data, imaging/RT, model adapters, evaluation/QA, and Studio/provenance.
+- [Concepts (Educational Hub)](concepts/index.md) — progressive 4-layer chapters bridging clinical intuition, synthetic examples, math/physics, and verified PyNumbra enforcement.
+- [Technical Reference](reference/index.md) — API contracts, CLI, findings catalog, and Studio schema alongside [Scientific Methods](methods/README.md) and [ADRs](adr/README.md).
 
 ```{toctree}
 :maxdepth: 2
-:caption: Getting Started
+:caption: Documentation (Diátaxis)
+
+getting-started/index
+guides/index
+concepts/index
+reference/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Development & API
 
 development
 api
