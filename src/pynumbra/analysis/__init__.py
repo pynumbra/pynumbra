@@ -48,6 +48,13 @@ from pynumbra.analysis.discovery import (
     adjusted_rand_index,
     discover_failure_modes,
 )
+from pynumbra.analysis.fusion import (
+    FusionComparisonRecord,
+    FusionFoldSummary,
+    FusionModelMetrics,
+    StackedFusionResult,
+    evaluate_stacked_late_fusion,
+)
 from pynumbra.analysis.interventions import (
     MaskPerturbationResult,
     OcclusionInterventionPlugin,
@@ -118,6 +125,9 @@ __all__ = [
     "FailureDiscoveryResult",
     "FeatureSignalRecord",
     "FitPredictFn",
+    "FusionComparisonRecord",
+    "FusionFoldSummary",
+    "FusionModelMetrics",
     "GroupComparisonRecord",
     "GroupSignalRecord",
     "IntegratedGradientsPlugin",
@@ -137,6 +147,7 @@ __all__ = [
     "SelectiveClassificationResult",
     "ShortcutTier",
     "SignalAuditResult",
+    "StackedFusionResult",
     "ThresholdCondition",
     "adjusted_rand_index",
     "audit_decision_flips",
@@ -151,6 +162,7 @@ __all__ = [
     "evaluate_decision_policy",
     "evaluate_deletion_faithfulness",
     "evaluate_perturbation_stability",
+    "evaluate_stacked_late_fusion",
     "find_exact_duplicate_features",
     "fit_probability_recalibrator",
     "fit_reference_pca",

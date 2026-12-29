@@ -13,14 +13,19 @@ import pytest
 
 from pynumbra.core._metrics import (
     PairedAurocDiffResult,
+    PairedBrierDiffResult,
     benjamini_hochberg_fdr,
+    brier_score,
     kruskal_wallis_eta_squared,
     label_stratified_site_rank_eta_squared,
     mann_whitney_u_two_sided_pvalue,
     paired_bootstrap_auroc_diff,
+    paired_bootstrap_brier_diff,
+    step_auprc,
     stratified_mann_whitney_pvalue,
 )
 from pynumbra.errors import InputError
+from pynumbra.evaluation.classification import evaluate_classification
 
 
 def test_benjamini_hochberg_fdr_exact_values_ties_and_nan_exclusion() -> None:
@@ -349,6 +354,129 @@ def test_paired_bootstrap_auroc_diff_invariants_clustering_and_json(
         paired_bootstrap_auroc_diff(y, score_strong, score_weak, patient_ids=pids[:-1])
 
 
+def test_step_auprc_tie_parity_and_single_class_rejection() -> None:
+    # Hand-derived with ties:
+    # y=[1, 0, 1, 0, 1], scores=[0.9, 0.7, 0.7, 0.2, 0.2]
+    # Sorted desc thresholds:
+    #   s=0.9: tp=1, fp=0 -> prec=1.0, rec=1/3 -> d=1/3 * 1.0 = 1/3
+    #   s=0.7: tp=2, fp=1 -> prec=2/3, rec=2/3 -> d=1/3 * 2/3 = 2/9
+    #   s=0.2: tp=3, fp=2 -> prec=3/5, rec=1.0 -> d=1/3 * 3/5 = 1/5
+    # Exact AP = 1/3 + 2/9 + 1/5 = (15 + 10 + 9) / 45 = 34/45
+    y = np.array([1, 0, 1, 0, 1], dtype=np.int64)
+    scores = np.array([0.9, 0.7, 0.7, 0.2, 0.2], dtype=np.float64)
+    ap = step_auprc(y, scores)
+    assert ap == pytest.approx(34.0 / 45.0, rel=1e-12)
+    cls_res = evaluate_classification(y, scores)
+    assert cls_res.auprc == pytest.approx(ap, rel=1e-15)
+
+    # All-tied scores yield exact prevalence.
+    y_tied = np.array([0, 0, 1, 0, 1], dtype=np.int64)
+    s_tied = np.full(5, 0.5, dtype=np.float64)
+    assert step_auprc(y_tied, s_tied) == pytest.approx(0.4, rel=1e-12)
+    assert evaluate_classification(y_tied, s_tied).auprc == pytest.approx(0.4, rel=1e-15)
+
+    with pytest.raises(InputError, match="Both positive"):
+        step_auprc(np.zeros(4, dtype=np.int64), np.linspace(0.1, 0.4, 4))
+
+
+def test_brier_score_analytical_and_rejections() -> None:
+    y = np.array([0, 0, 1, 1], dtype=np.int64)
+    p = np.array([0.1, 0.3, 0.7, 0.9], dtype=np.float64)
+    # MSE = (0.01 + 0.09 + 0.09 + 0.01) / 4 = 0.05
+    assert brier_score(y, p) == pytest.approx(0.05, rel=1e-12)
+    assert brier_score(y, y.astype(np.float64)) == 0.0
+    assert brier_score(y, 1.0 - y.astype(np.float64)) == 1.0
+    # Single-class cohort is valid for Brier score.
+    assert brier_score([0, 0], [0.1, 0.2]) == pytest.approx(0.025, rel=1e-12)
+
+    with pytest.raises(InputError, match="booleans"):
+        brier_score([0, 1], [False, True])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="strings or bytes"):
+        brier_score([0, 1], ["0.2", "0.8"])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="finite"):
+        brier_score([0, 1], [0.2, np.nan])
+    with pytest.raises(InputError, match="infinite"):
+        brier_score([0, 1], [0.2, float("inf")])
+    with pytest.raises(InputError, match=r"\[0\.0, 1\.0\]"):
+        brier_score([0, 1], [-0.01, 0.5])
+    with pytest.raises(InputError, match=r"\[0\.0, 1\.0\]"):
+        brier_score([0, 1], [0.2, 1.01])
+    with pytest.raises(InputError, match="length"):
+        brier_score([0, 1], [0.5])
+
+
+def test_paired_bootstrap_brier_diff_invariants_clustering_and_json() -> None:
+    rng = np.random.default_rng(42)
+    n_patients = 40
+    pids = np.repeat(np.array([f"PAT_BRIER_{i:03d}" for i in range(n_patients)]), 3)
+    y_pat = rng.integers(0, 2, size=n_patients)
+    y = np.repeat(y_pat, 3).astype(np.int64)
+
+    probs_good = np.clip(np.where(y == 1, 0.85, 0.15) + rng.normal(0.0, 0.05, y.size), 0.0, 1.0)
+    probs_bad = np.clip(np.where(y == 1, 0.45, 0.55) + rng.normal(0.0, 0.08, y.size), 0.0, 1.0)
+
+    # Identical models -> exact delta=0, CI=[0,0], Phipson-Smyth p=1.0.
+    ident = paired_bootstrap_brier_diff(
+        y, probs_good, probs_good, patient_ids=pids, n_bootstrap=100, seed=5
+    )
+    assert isinstance(ident, PairedBrierDiffResult)
+    assert ident.brier_a == pytest.approx(brier_score(y, probs_good), rel=1e-12)
+    assert ident.brier_b == pytest.approx(brier_score(y, probs_good), rel=1e-12)
+    assert ident.delta_brier == 0.0
+    assert ident.ci_low == 0.0
+    assert ident.ci_high == 0.0
+    assert ident.two_sided_p_value == 1.0
+    assert ident.n_valid_draws == 100
+    assert ident.clustered is True
+    assert ident.n_clusters == n_patients
+
+    # Good model has strictly lower Brier -> negative delta_brier, CI < 0.
+    res_a = paired_bootstrap_brier_diff(
+        y, probs_good, probs_bad, patient_ids=pids, n_bootstrap=200, ci_level=0.95, seed=9
+    )
+    res_b = paired_bootstrap_brier_diff(
+        y, probs_good, probs_bad, patient_ids=pids, n_bootstrap=200, ci_level=0.95, seed=9
+    )
+    assert res_a == res_b
+    assert res_a.delta_brier == pytest.approx(res_a.brier_a - res_a.brier_b, rel=1e-12)
+    assert res_a.delta_brier < 0.0
+    assert res_a.ci_low <= res_a.delta_brier <= res_a.ci_high < 0.0
+    assert 0.0 < res_a.two_sided_p_value <= 0.05
+
+    # Strict JSON-safe serialization with zero raw patient IDs.
+    encoded = json.dumps(res_a.to_dict(), allow_nan=False)
+    decoded = json.loads(encoded)
+    assert decoded["clustered"] is True
+    assert decoded["n_clusters"] == n_patients
+    assert decoded["delta_brier"] == pytest.approx(res_a.delta_brier, rel=1e-12)
+    assert "PAT_BRIER_" not in encoded
+
+    # Unclustered mode resamples individual rows.
+    uncl = paired_bootstrap_brier_diff(
+        y, probs_good, probs_bad, patient_ids=None, n_bootstrap=50, seed=9
+    )
+    assert uncl.clustered is False
+    assert uncl.n_clusters == y.size
+
+    # Validation rejections.
+    with pytest.raises(InputError, match="booleans"):
+        paired_bootstrap_brier_diff([0, 1], [True, False], [0.2, 0.8])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="finite"):
+        paired_bootstrap_brier_diff([0, 1], [0.2, np.nan], [0.2, 0.8])
+    with pytest.raises(InputError, match=r"\[0\.0, 1\.0\]"):
+        paired_bootstrap_brier_diff([0, 1], [0.2, 1.2], [0.2, 0.8])
+    with pytest.raises(InputError, match="length"):
+        paired_bootstrap_brier_diff(y, probs_good[:-1], probs_bad)
+    with pytest.raises(InputError, match="n_bootstrap"):
+        paired_bootstrap_brier_diff(y, probs_good, probs_bad, n_bootstrap=9)
+    with pytest.raises(InputError, match="ci_level"):
+        paired_bootstrap_brier_diff(y, probs_good, probs_bad, ci_level=0.0)
+    with pytest.raises(InputError, match="ci_level"):
+        paired_bootstrap_brier_diff(y, probs_good, probs_bad, ci_level=1.0)
+    with pytest.raises(InputError, match="patient_ids"):
+        paired_bootstrap_brier_diff(y, probs_good, probs_bad, patient_ids=pids[:-1])
+
+
 def test_pure_numpy_blocked_extras_subprocess_smoke() -> None:
     script = """
 import sys
@@ -374,14 +502,18 @@ import numpy as np
 from pynumbra.core.splits import CaseRecord, nested_splits
 from pynumbra.core._metrics import (
     benjamini_hochberg_fdr,
+    brier_score,
     kruskal_wallis_eta_squared,
     label_stratified_site_rank_eta_squared,
     mann_whitney_u_two_sided_pvalue,
     paired_bootstrap_auroc_diff,
+    paired_bootstrap_brier_diff,
+    step_auprc,
     stratified_mann_whitney_pvalue,
 )
 from pynumbra.core.tabular import FeatureTable
 from pynumbra.analysis.signal_audit import audit_feature_signals
+from pynumbra.analysis.fusion import evaluate_stacked_late_fusion
 
 recs = [
     CaseRecord(case_id=f"c{i}", patient_id=f"p{i}", label=i % 2, site_id=("A" if i < 6 else "B"))
@@ -402,6 +534,12 @@ assert h >= 0.0 and 0.0 <= eta2 <= 1.0
 assert 0.0 <= label_stratified_site_rank_eta_squared(s1, y, sites) <= 1.0
 diff = paired_bootstrap_auroc_diff(y, s1, s2, n_bootstrap=20, seed=0)
 assert diff.n_valid_draws > 0
+assert 0.0 <= step_auprc(y, s1) <= 1.0
+p1 = np.clip(0.5 + 0.3 * (y - 0.5), 0.0, 1.0)
+p2 = np.full(24, 0.5)
+assert 0.0 <= brier_score(y, p1) <= 1.0
+bdiff = paired_bootstrap_brier_diff(y, p1, p2, n_bootstrap=20, seed=0)
+assert bdiff.n_valid_draws == 20 and bdiff.delta_brier < 0.0
 
 table = FeatureTable(
     modality="synth",
@@ -424,6 +562,30 @@ res = audit_feature_signals(
     seed=0,
 )
 assert len(res.group_comparisons) == 3
+t_b = FeatureTable(
+    modality="base",
+    sample_ids=tuple(f"s{i}" for i in range(24)),
+    patient_ids=tuple(f"p{i}" for i in range(24)),
+    feature_names=("f0",),
+    values=s1[:, None],
+)
+t_c = FeatureTable(
+    modality="cand",
+    sample_ids=tuple(f"s{i}" for i in range(24)),
+    patient_ids=tuple(f"p{i}" for i in range(24)),
+    feature_names=("f1",),
+    values=s2[:, None],
+)
+fres = evaluate_stacked_late_fusion(
+    {"base": t_b, "cand": t_c},
+    y,
+    baseline_block="base",
+    site_ids=sites,
+    n_inner_splits=2,
+    n_bootstrap=20,
+    seed=0,
+)
+assert fres.n_outer_folds_evaluated == 2
 for mod in blocked:
     assert mod not in sys.modules, f"{mod} unexpectedly imported"
 """

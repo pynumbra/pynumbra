@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.core._metrics import step_auprc as _step_auprc
 from pynumbra.core._metrics import tie_aware_auroc as _tie_aware_auroc
 from pynumbra.core.findings import Finding
 from pynumbra.errors import ContractViolationError, InputError
@@ -107,25 +108,6 @@ class ClassificationMetrics:
 
 def _safe_ratio(num: int, den: int) -> float | None:
     return None if den == 0 else float(num / den)
-
-
-def _step_auprc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:
-    n_pos = int(np.count_nonzero(y == 1))
-    desc = np.argsort(-scores, kind="mergesort")
-    sorted_scores = scores[desc]
-    sorted_y = y[desc]
-
-    tp_cum = np.cumsum(sorted_y == 1, dtype=np.float64)
-    distinct_mask = np.r_[np.diff(sorted_scores) != 0.0, True]
-    threshold_idx = np.nonzero(distinct_mask)[0]
-
-    tps = tp_cum[threshold_idx]
-    fps = (threshold_idx + 1).astype(np.float64) - tps
-    precisions = tps / (tps + fps)
-    recalls = tps / float(n_pos)
-
-    recall_prev = np.r_[0.0, recalls[:-1]]
-    return float(np.sum((recalls - recall_prev) * precisions))
 
 
 def _validate_real_scalar(name: str, value: Any) -> float:

@@ -32,5 +32,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0026](0026-domain-agnostic-cohort-integrity-auditing.md) | Domain-agnostic pre-modeling cohort integrity auditing | Accepted |
 | [0027](0027-survival-external-recalibration-multisite-and-dca.md) | External survival recalibration, multi-site survival evaluation, and survival decision curve analysis | Accepted |
 | [0028](0028-audit-report-and-reporting-checklist-provenance.md) | AuditReport and reporting-checklist provenance | Accepted |
+| [0029](0029-statistical-inference-nested-cv-and-late-fusion.md) | Pure-NumPy statistical inference, nested CV splits, and stacked late-fusion comparator | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

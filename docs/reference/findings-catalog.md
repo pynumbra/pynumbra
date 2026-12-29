@@ -15,7 +15,7 @@ Finding(code: str, message: str, severity: Literal["info", "warning", "error", "
 - `severity`: `"info"`, `"warning"`, `"error"`, or `"critical"`.
 - `.to_dict()`: returns `{"code": str, "severity": str, "message": str}`.
 
-Total AST call sites across cataloged emitting subsystems: **144** (131 static literal unique codes + 2 dynamic forwarding/skip helper call sites in `cli/main.py`).
+Total AST call sites across cataloged emitting subsystems: **153** (139 static literal unique codes + 2 dynamic forwarding/skip helper call sites in `cli/main.py`).
 
 ## `core` (18 call sites)
 
@@ -118,7 +118,7 @@ Total AST call sites across cataloged emitting subsystems: **144** (131 static l
 | `uncalibrated_scores` | `info` | `evaluate_classification` | `probabilities_calibrated=False`; scores not declared calibrated. | Run `calibration_metrics` before interpreting decision thresholds. |
 | `zero_reference_dose` | `warning` | `compute_gamma_index` | Reference dose maximum is `<= 0.0` Gy; pass rate set to `0.0`. | Confirm reference RTDOSE scaling and units. |
 
-## `analysis` (37 call sites)
+## `analysis` (46 call sites)
 
 | Code | Severity | Emitting Function | Trigger Summary | Recommended Action |
 | --- | --- | --- | --- | --- |
@@ -134,6 +134,14 @@ Total AST call sites across cataloged emitting subsystems: **144** (131 static l
 | `duplicate_features_detected` | `warning` | `audit_feature_signals` | Exact duplicate feature columns detected. | Deduplicate via `FeatureTable.deduplicate_features()`. |
 | `empty_input_mask` | `warning` | `perturb_mask_mm` | Input mask is empty; returned unchanged. | Confirm mask validity before contour QA. |
 | `erosion_emptied_mask` | `warning` | `perturb_mask_mm` | Erosion radius emptied the ROI mask. | Reduce radius or set `preserve_non_empty=True` if required. |
+| `fusion_all_outer_folds_skipped` | `warning` | `evaluate_stacked_late_fusion` | Zero evaluable two-class pooled outer-test rows remained across all fusion arms. | Inspect outer/inner class counts and missingness before fusion evaluation. |
+| `fusion_auroc_degradation` | `warning` | `evaluate_stacked_late_fusion` | Stacked fusion AUROC CI upper bound lies strictly below `0.0` vs. baseline. | Avoid adding the candidate block; inspect shortcut shift or overfitting. |
+| `fusion_brier_degradation` | `warning` | `evaluate_stacked_late_fusion` | Stacked fusion increased Brier score (`delta_brier > 0.0`) relative to baseline. | Check CI bounds, regularization (`meta_alpha`), and candidate calibration. |
+| `fusion_calibration_drift` | `warning` | `evaluate_stacked_late_fusion` | Stacked fusion outer-test O:E ratio outside `[0.80, 1.25]` or calibration slope outside `[0.70, 1.30]`. | Inspect site shift, prevalence drift, or meta-learner regularization strength. |
+| `fusion_degenerate_inner_fold` | `warning` | `evaluate_stacked_late_fusion` | Inner train or validation fold contains fewer than 2 classes and was skipped. | Use more patients per class or fewer inner folds (with stratification when valid). |
+| `fusion_degenerate_outer_fold` | `warning` | `evaluate_stacked_late_fusion` | Outer train split or inner OOF predictions lack 2 classes; outer fold skipped (2 call sites). | Ensure outer training splits and inner OOF sets contain both binary classes. |
+| `fusion_no_significant_auroc_gain` | `info` | `evaluate_stacked_late_fusion` | Paired bootstrap CI for `stacked_fusion - baseline_only` delta AUROC spans `0.0`. | Report uncertainty overlap rather than claiming incremental fusion gain. |
+| `fusion_ridge_predictions_clipped` | `info` | `evaluate_stacked_late_fusion` | One or more ridge meta-learner outer-test predictions fell outside `[0.0, 1.0]` and were clipped. | Consider `"logistic"` meta-learner or stronger L2 regularization (`meta_alpha`). |
 | `group_comparison_not_significant` | `info` | `audit_feature_signals` | Paired bootstrap CI for candidate vs. baseline delta AUROC spans `0.0`. | Report uncertainty overlap rather than claiming group improvement. |
 | `group_comparison_skipped` | `warning` | `audit_feature_signals` | Paired bootstrap comparison skipped (missing baseline predictions or single-class shared OOF mask). | Ensure both groups produce finite predictions across both classes. |
 | `high_decision_flip_rate` | `warning` | `audit_decision_flips` | Flip rate exceeds `max_flip_rate_warning`. | Review boundary sensitivity, thresholds, or model robustness. |

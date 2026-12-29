@@ -15,8 +15,10 @@ from pynumbra.errors import InputError
 
 __all__ = [
     "PairedAurocDiffResult",
+    "PairedBrierDiffResult",
     "benjamini_hochberg_fdr",
     "binary_predictive_entropy",
+    "brier_score",
     "clip_probabilities",
     "compute_binned_calibration",
     "find_exact_duplicate_columns",
@@ -30,9 +32,11 @@ __all__ = [
     "mann_whitney_u_two_sided_pvalue",
     "min_point_set_distance",
     "paired_bootstrap_auroc_diff",
+    "paired_bootstrap_brier_diff",
     "point_set_nearest_distances",
     "sigmoid",
     "spearman_rank_correlation",
+    "step_auprc",
     "stratified_mann_whitney_pvalue",
     "tie_aware_auroc",
 ]
@@ -199,6 +203,92 @@ def tie_aware_auroc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:
     pos_rank_sum = float(np.sum(ranks[sorted_y == 1]))
     mann_whitney_u = pos_rank_sum - (n_pos * (n_pos + 1)) / 2.0
     return float(mann_whitney_u / (n_pos * n_neg))
+
+
+def step_auprc(y: NDArray[np.int64], scores: NDArray[np.float64]) -> float:
+    """Compute exact step-function Average Precision (area under the PR curve).
+
+    Sorts samples in descending score order and accumulates
+    ``sum((recall_k - recall_{k-1}) * precision_k)`` at each distinct score
+    threshold so tied scores share a single step.
+
+    Parameters
+    ----------
+    y : numpy.ndarray
+        1D integer array containing binary labels in ``{0, 1}`` with both classes present.
+    scores : numpy.ndarray
+        1D finite floating-point scores aligned with ``y`` (unitless; higher scores
+        correspond to positive class ``y == 1``).
+
+    Returns
+    -------
+    float
+        Step-function Average Precision in ``[0.0, 1.0]``.
+    """
+    n_pos = int(np.count_nonzero(y == 1))
+    n_neg = int(np.count_nonzero(y == 0))
+    if n_pos == 0 or n_neg == 0:
+        raise InputError("Both positive (1) and negative (0) classes are required for AUPRC.")
+
+    desc = np.argsort(-scores, kind="mergesort")
+    sorted_scores = scores[desc]
+    sorted_y = y[desc]
+
+    tp_cum = np.cumsum(sorted_y == 1, dtype=np.float64)
+    distinct_mask = np.r_[np.diff(sorted_scores) != 0.0, True]
+    threshold_idx = np.nonzero(distinct_mask)[0]
+
+    tps = tp_cum[threshold_idx]
+    fps = (threshold_idx + 1).astype(np.float64) - tps
+    precisions = tps / (tps + fps)
+    recalls = tps / float(n_pos)
+
+    recall_prev = np.r_[0.0, recalls[:-1]]
+    return float(np.sum((recalls - recall_prev) * precisions))
+
+
+def _validate_unit_probs_1d(
+    values: Any,
+    name: str,
+    *,
+    expected_len: int | None = None,
+) -> NDArray[np.float64]:
+    """Validate a non-empty 1D numeric probability array strictly in ``[0.0, 1.0]``."""
+    arr = _validate_numeric_1d(values, name, allow_nan=False, allow_empty=False)
+    if expected_len is not None and arr.size != expected_len:
+        raise InputError(f"{name} length ({arr.size}) must match y_true length ({expected_len}).")
+    if bool(np.any(arr < 0.0)) or bool(np.any(arr > 1.0)):
+        raise InputError(f"{name} must contain finite probabilities in [0.0, 1.0].")
+    return arr
+
+
+def brier_score(
+    y_true: NDArray[Any] | Sequence[int] | Sequence[bool],
+    probs: NDArray[Any] | Sequence[float],
+) -> float:
+    """Compute binary Brier score (mean squared probability error).
+
+    Validates binary ``{0, 1}`` labels and finite numeric probabilities strictly
+    within ``[0.0, 1.0]`` (booleans, strings, ``NaN``, and ``±inf`` in ``probs``
+    raise :class:`~pynumbra.errors.InputError`). Single-class cohorts are valid.
+
+    Parameters
+    ----------
+    y_true : array_like
+        1D binary labels in ``{0, 1}`` (or ``bool``).
+    probs : array_like
+        1D finite numeric predicted probabilities in ``[0.0, 1.0]`` aligned
+        with ``y_true`` (unitless).
+
+    Returns
+    -------
+    float
+        Mean squared error ``mean((probs - y_true) ** 2)`` in ``[0.0, 1.0]``.
+    """
+    y = _validate_binary_labels_1d(y_true, name="y_true", require_both_classes=False)
+    p = _validate_unit_probs_1d(probs, "probs", expected_len=int(y.size))
+    diff = p - y.astype(np.float64)
+    return float(np.mean(diff * diff))
 
 
 def find_exact_duplicate_columns(
@@ -1239,6 +1329,144 @@ class PairedAurocDiffResult:
         }
 
 
+def _validate_bootstrap_options(
+    n_bootstrap: int,
+    ci_level: float,
+    seed: int,
+) -> tuple[int, float, int]:
+    """Validate bootstrap replicate count, confidence level, and deterministic seed."""
+    n_boot = _validate_int_scalar("n_bootstrap", n_bootstrap, minimum=10)
+    seed_int = _validate_int_scalar("seed", seed)
+    raw_ci: Any = ci_level
+    if isinstance(raw_ci, bool | np.bool_) or not isinstance(
+        raw_ci, int | float | np.integer | np.floating
+    ):
+        raise InputError(f"ci_level must be a finite scalar in (0.0, 1.0), got {ci_level!r}.")
+    ci_val = float(raw_ci.item() if isinstance(raw_ci, np.generic) else raw_ci)
+    if not math.isfinite(ci_val) or not (0.0 < ci_val < 1.0):
+        raise InputError(f"ci_level must be strictly in (0.0, 1.0), got {ci_level!r}.")
+    return n_boot, ci_val, seed_int
+
+
+def _prepare_bootstrap_clusters(
+    n_samples: int,
+    patient_ids: NDArray[Any] | Sequence[str] | None,
+) -> tuple[list[NDArray[np.int64]], int, bool]:
+    """Canonicalize optional patient IDs into sorted cluster row-index arrays."""
+    if patient_ids is None:
+        return [], n_samples, False
+    pids = _validate_nonempty_str_1d(patient_ids, n_samples, "patient_ids")
+    unique_pids = sorted(set(pids.tolist()))
+    cluster_indices = [
+        np.flatnonzero(pids == pid).astype(np.int64, copy=False) for pid in unique_pids
+    ]
+    return cluster_indices, len(cluster_indices), True
+
+
+def _draw_bootstrap_indices(
+    rng: np.random.Generator,
+    cluster_indices: list[NDArray[np.int64]],
+    n_clusters: int,
+    clustered: bool,
+) -> NDArray[np.int64]:
+    """Draw one bootstrap replicate of row indices (cluster-level when enabled)."""
+    picked = rng.integers(0, n_clusters, size=n_clusters)
+    if clustered:
+        return np.concatenate([cluster_indices[int(c)] for c in picked])
+    return np.asarray(picked, dtype=np.int64)
+
+
+def _summarize_bootstrap_deltas(
+    deltas: list[float],
+    ci_level: float,
+) -> tuple[int, float, float, float]:
+    """Compute percentile CI and Phipson-Smyth two-sided p-value from delta draws."""
+    n_valid = len(deltas)
+    if n_valid == 0:
+        return 0, float("nan"), float("nan"), float("nan")
+    arr = np.asarray(deltas, dtype=np.float64)
+    tail = 0.5 * (1.0 - ci_level)
+    ci_low = float(np.quantile(arr, tail))
+    ci_high = float(np.quantile(arr, 1.0 - tail))
+    n_le = int(np.count_nonzero(arr <= 0.0))
+    n_ge = int(np.count_nonzero(arr >= 0.0))
+    denom = float(n_valid + 1)
+    p_val = float(min(1.0, 2.0 * min((n_le + 1.0) / denom, (n_ge + 1.0) / denom)))
+    return n_valid, ci_low, ci_high, p_val
+
+
+@dataclass(frozen=True, slots=True)
+class PairedBrierDiffResult:
+    """Paired (optionally patient-clustered) bootstrap Brier-score difference summary.
+
+    Contains no raw ``patient_id`` strings. Non-finite floating-point fields
+    serialize as ``None`` under strict RFC-8259 JSON. Note sign convention:
+    ``delta_brier = brier_a - brier_b`` (negative values favor model A).
+
+    Parameters
+    ----------
+    brier_a : float
+        Observed Brier score of model A in ``[0.0, 1.0]``.
+    brier_b : float
+        Observed Brier score of model B in ``[0.0, 1.0]``.
+    delta_brier : float
+        Observed difference ``brier_a - brier_b`` (negative indicates lower error
+        for model A).
+    ci_low : float
+        Lower percentile bootstrap confidence bound.
+    ci_high : float
+        Upper percentile bootstrap confidence bound.
+    two_sided_p_value : float
+        Phipson-Smyth smoothed two-sided bootstrap p-value in ``(0.0, 1.0]``.
+    n_bootstrap : int
+        Total number of bootstrap replicates attempted.
+    n_valid_draws : int
+        Number of valid replicates contributing to the interval and p-value.
+    n_samples : int
+        Total number of evaluated observations.
+    n_clusters : int
+        Number of resampled clusters (unique patients if clustered, else ``n_samples``).
+    clustered : bool
+        Whether patient-level cluster resampling was performed.
+    ci_level : float
+        Nominal confidence level strictly in ``(0.0, 1.0)``.
+    seed : int
+        Deterministic NumPy random seed used for resampling.
+    """
+
+    brier_a: float
+    brier_b: float
+    delta_brier: float
+    ci_low: float
+    ci_high: float
+    two_sided_p_value: float
+    n_bootstrap: int
+    n_valid_draws: int
+    n_samples: int
+    n_clusters: int
+    clustered: bool
+    ci_level: float
+    seed: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the paired Brier bootstrap result strictly to JSON without patient IDs."""
+        return {
+            "brier_a": _json_float_or_none(self.brier_a),
+            "brier_b": _json_float_or_none(self.brier_b),
+            "delta_brier": _json_float_or_none(self.delta_brier),
+            "ci_low": _json_float_or_none(self.ci_low),
+            "ci_high": _json_float_or_none(self.ci_high),
+            "two_sided_p_value": _json_float_or_none(self.two_sided_p_value),
+            "n_bootstrap": self.n_bootstrap,
+            "n_valid_draws": self.n_valid_draws,
+            "n_samples": self.n_samples,
+            "n_clusters": self.n_clusters,
+            "clustered": self.clustered,
+            "ci_level": self.ci_level,
+            "seed": self.seed,
+        }
+
+
 def paired_bootstrap_auroc_diff(
     y_true: NDArray[Any] | Sequence[int] | Sequence[bool],
     scores_a: NDArray[Any] | Sequence[float],
@@ -1290,30 +1518,9 @@ def paired_bootstrap_auroc_diff(
             "scores_a and scores_b must match y_true length "
             f"({y.size}); got {sa.size} and {sb.size}."
         )
-    n_boot = _validate_int_scalar("n_bootstrap", n_bootstrap, minimum=10)
-    seed_int = _validate_int_scalar("seed", seed)
-    raw_ci: Any = ci_level
-    if isinstance(raw_ci, bool | np.bool_) or not isinstance(
-        raw_ci, int | float | np.integer | np.floating
-    ):
-        raise InputError(f"ci_level must be a finite scalar in (0.0, 1.0), got {ci_level!r}.")
-    ci_val = float(raw_ci.item() if isinstance(raw_ci, np.generic) else raw_ci)
-    if not math.isfinite(ci_val) or not (0.0 < ci_val < 1.0):
-        raise InputError(f"ci_level must be strictly in (0.0, 1.0), got {ci_level!r}.")
-
+    n_boot, ci_val, seed_int = _validate_bootstrap_options(n_bootstrap, ci_level, seed)
     n_samples = int(y.size)
-    if patient_ids is not None:
-        pids = _validate_nonempty_str_1d(patient_ids, n_samples, "patient_ids")
-        unique_pids = sorted(set(pids.tolist()))
-        cluster_indices = [
-            np.flatnonzero(pids == pid).astype(np.int64, copy=False) for pid in unique_pids
-        ]
-        n_clusters = len(cluster_indices)
-        clustered = True
-    else:
-        cluster_indices = []
-        n_clusters = n_samples
-        clustered = False
+    cluster_indices, n_clusters, clustered = _prepare_bootstrap_clusters(n_samples, patient_ids)
 
     auroc_a = tie_aware_auroc(y, sa)
     auroc_b = tie_aware_auroc(y, sb)
@@ -1322,8 +1529,7 @@ def paired_bootstrap_auroc_diff(
     rng = np.random.default_rng(seed_int)
     deltas: list[float] = []
     for _ in range(n_boot):
-        picked = rng.integers(0, n_clusters, size=n_clusters)
-        idx = np.concatenate([cluster_indices[int(c)] for c in picked]) if clustered else picked
+        idx = _draw_bootstrap_indices(rng, cluster_indices, n_clusters, clustered)
         yb = y[idx]
         n_pos = int(np.count_nonzero(yb == 1))
         if n_pos == 0 or n_pos == yb.size:
@@ -1331,25 +1537,92 @@ def paired_bootstrap_auroc_diff(
         diff = tie_aware_auroc(yb, sa[idx]) - tie_aware_auroc(yb, sb[idx])
         deltas.append(float(diff))
 
-    n_valid = len(deltas)
-    if n_valid == 0:
-        ci_low = float("nan")
-        ci_high = float("nan")
-        p_val = float("nan")
-    else:
-        arr = np.asarray(deltas, dtype=np.float64)
-        tail = 0.5 * (1.0 - ci_val)
-        ci_low = float(np.quantile(arr, tail))
-        ci_high = float(np.quantile(arr, 1.0 - tail))
-        n_le = int(np.count_nonzero(arr <= 0.0))
-        n_ge = int(np.count_nonzero(arr >= 0.0))
-        denom = float(n_valid + 1)
-        p_val = float(min(1.0, 2.0 * min((n_le + 1.0) / denom, (n_ge + 1.0) / denom)))
-
+    n_valid, ci_low, ci_high, p_val = _summarize_bootstrap_deltas(deltas, ci_val)
     return PairedAurocDiffResult(
         auroc_a=auroc_a,
         auroc_b=auroc_b,
         delta_auroc=delta_obs,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        two_sided_p_value=p_val,
+        n_bootstrap=n_boot,
+        n_valid_draws=n_valid,
+        n_samples=n_samples,
+        n_clusters=n_clusters,
+        clustered=clustered,
+        ci_level=ci_val,
+        seed=seed_int,
+    )
+
+
+def paired_bootstrap_brier_diff(
+    y_true: NDArray[Any] | Sequence[int] | Sequence[bool],
+    probs_a: NDArray[Any] | Sequence[float],
+    probs_b: NDArray[Any] | Sequence[float],
+    *,
+    patient_ids: NDArray[Any] | Sequence[str] | None = None,
+    n_bootstrap: int = 1000,
+    ci_level: float = 0.95,
+    seed: int = 0,
+) -> PairedBrierDiffResult:
+    """Compare two probability models via paired (patient-clustered) bootstrap Brier diff.
+
+    Reuses canonicalized cluster-index resampling shared with
+    :func:`paired_bootstrap_auroc_diff`. Computes
+    ``delta_brier = brier_a - brier_b`` (negative values indicate model A has
+    lower squared probability error than model B) and reports a Phipson-Smyth
+    smoothed two-sided bootstrap p-value.
+
+    Parameters
+    ----------
+    y_true : array_like
+        1D binary labels in ``{0, 1}`` (or ``bool``). Single-class cohorts are valid.
+    probs_a : array_like
+        1D finite numeric probabilities in ``[0.0, 1.0]`` for model A aligned with ``y_true``.
+    probs_b : array_like
+        1D finite numeric probabilities in ``[0.0, 1.0]`` for model B aligned with ``y_true``.
+    patient_ids : Sequence[str] | numpy.ndarray | None, optional
+        Optional 1D non-empty patient identifiers aligned with ``y_true`` for
+        cluster bootstrap resampling. When ``None``, individual rows are resampled.
+    n_bootstrap : int, optional
+        Number of bootstrap replicates (``>= 10``). Defaults to ``1000``.
+    ci_level : float, optional
+        Confidence interval level strictly in ``(0.0, 1.0)``. Defaults to ``0.95``.
+    seed : int, optional
+        Deterministic NumPy random seed. Defaults to ``0``.
+
+    Returns
+    -------
+    PairedBrierDiffResult
+        Observed Brier scores, difference ``brier_a - brier_b``, percentile CI,
+        Phipson-Smyth two-sided p-value, and replicate counts (zero raw patient IDs).
+    """
+    y = _validate_binary_labels_1d(y_true, name="y_true", require_both_classes=False)
+    pa = _validate_unit_probs_1d(probs_a, "probs_a", expected_len=int(y.size))
+    pb = _validate_unit_probs_1d(probs_b, "probs_b", expected_len=int(y.size))
+    n_boot, ci_val, seed_int = _validate_bootstrap_options(n_bootstrap, ci_level, seed)
+    n_samples = int(y.size)
+    cluster_indices, n_clusters, clustered = _prepare_bootstrap_clusters(n_samples, patient_ids)
+
+    yf = y.astype(np.float64)
+    sq_err_a = (pa - yf) ** 2
+    sq_err_b = (pb - yf) ** 2
+    sq_diff = sq_err_a - sq_err_b
+    brier_a = float(np.mean(sq_err_a))
+    brier_b = float(np.mean(sq_err_b))
+    delta_obs = float(brier_a - brier_b)
+
+    rng = np.random.default_rng(seed_int)
+    deltas: list[float] = []
+    for _ in range(n_boot):
+        idx = _draw_bootstrap_indices(rng, cluster_indices, n_clusters, clustered)
+        deltas.append(float(np.mean(sq_diff[idx])))
+
+    n_valid, ci_low, ci_high, p_val = _summarize_bootstrap_deltas(deltas, ci_val)
+    return PairedBrierDiffResult(
+        brier_a=brier_a,
+        brier_b=brier_b,
+        delta_brier=delta_obs,
         ci_low=ci_low,
         ci_high=ci_high,
         two_sided_p_value=p_val,

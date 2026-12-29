@@ -213,6 +213,72 @@ cmp=candidate_vs_baseline: all_features vs bio_only, delta=+0.001, 95%CI=[-0.003
 findings: [('warning', 'duplicate_features_detected'), ('warning', 'scanner_shortcut_risk'), ('warning', 'site_rank_effect_dominates'), ('info', 'group_comparison_not_significant')]
 ```
 
+## 5. Compare Candidate Blocks with Leak-Free Stacked Late Fusion
+
+Use `evaluate_stacked_late_fusion` to test whether adding a candidate
+`FeatureTable` block improves outer-test discrimination and Brier score over a
+`baseline_block` under nested CV. Base scorers are trained strictly on
+inner-train splits to fit single-block calibrators and the multi-block
+meta-learner (`"logistic"` or `"ridge"`) solely on `outer_train` inner OOF
+scores, then all arms are evaluated on identical shared outer-test rows.
+
+```python
+from pynumbra.analysis import evaluate_stacked_late_fusion
+
+fusion_report = evaluate_stacked_late_fusion(
+    {
+        "clinical_bio": FeatureTable(
+            modality="clinical",
+            sample_ids=tuple(sample_ids),
+            patient_ids=tuple(patient_ids),
+            feature_names=("bio_signal",),
+            values=bio[:, None],
+        ),
+        "assay_batch": FeatureTable(
+            modality="proteomics",
+            sample_ids=tuple(sample_ids),
+            patient_ids=tuple(patient_ids),
+            feature_names=("assay_batch",),
+            values=assay_shifted[:, None],
+        ),
+    },
+    y,
+    baseline_block="clinical_bio",
+    site_ids=sites,
+    outer_strategy="leave_site_out",
+    n_inner_splits=4,
+    n_bootstrap=200,
+    seed=0,
+)
+for arm in fusion_report.model_metrics:
+    print(
+        f"{arm.model_name}: auroc={arm.auroc:.3f}, auprc={arm.auprc:.3f}, "
+        f"brier={arm.brier_score:.3f}, oe={arm.oe_ratio:.3f}"
+    )
+cmp_a = fusion_report.auroc_comparisons[0]
+print(
+    f"delta_auroc={cmp_a.delta:+.3f}, 95%CI=[{cmp_a.ci_low:+.3f}, {cmp_a.ci_high:+.3f}], "
+    f"p={cmp_a.two_sided_p_value:.3f}"
+)
+cmp_b = fusion_report.brier_comparisons[0]
+print(
+    f"delta_brier={cmp_b.delta:+.4f}, 95%CI=[{cmp_b.ci_low:+.4f}, {cmp_b.ci_high:+.4f}], "
+    f"p={cmp_b.two_sided_p_value:.3f}"
+)
+print("findings:", [(f.severity, f.code) for f in fusion_report.findings])
+```
+
+Output:
+
+```text
+baseline_only: auroc=0.954, auprc=0.964, brier=0.087, oe=1.011
+candidate_only:assay_batch: auroc=0.483, auprc=0.522, brier=0.253, oe=1.047
+stacked_fusion: auroc=0.953, auprc=0.964, brier=0.087, oe=1.040
+delta_auroc=-0.002, 95%CI=[-0.016, +0.007], p=0.726
+delta_brier=+0.0001, 95%CI=[-0.0051, +0.0075], p=0.886
+findings: [('info', 'fusion_no_significant_auroc_gain'), ('warning', 'fusion_brier_degradation'), ('warning', 'fusion_calibration_drift')]
+```
+
 ## Common Pitfalls
 
 - **Fitting ComBat globally before splitting.** Pooled fitting leaks test-set
