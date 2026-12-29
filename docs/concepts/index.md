@@ -23,21 +23,24 @@ Every chapter in this hub follows a consistent **4-Layer Concept Template**:
 | # | Chapter | Status | Available Companion Docs |
 | --- | --- | --- | --- |
 | **01** | [Medical Image Geometry](01-medical-image-geometry.md) — voxels vs. mm, LPS/RAS affines, oblique/anisotropic EDT | **Live** | [DICOM CT Loading](../methods/dicom-ct-series-loading.md), [Resampling & NIfTI](../methods/spatial-resampling-and-nifti.md) |
-| **02** | RT Physics and Dosimetry — `RTSTRUCT` rasterization, `RTDOSE` grids, DVH, BED/EQD2, TG-263 *(Planned)* | *Planned* | [DICOM-RT & DVH](../methods/dicom-rt-and-dvh.md), [Radiobiology & Clinical QA](../methods/radiobiology-multimodality-and-clinical-qa.md) |
+| **02** | [RT Physics and Dosimetry](02-rt-physics-and-dosimetry.md) — `RTSTRUCT` rasterization, `RTDOSE` grids, DVH, BED/EQD2, TG-263 | **Live** | [DICOM-RT & DVH](../methods/dicom-rt-and-dvh.md), [Radiobiology & Clinical QA](../methods/radiobiology-multimodality-and-clinical-qa.md) |
 | **03** | [Segmentation Metrics](03-segmentation-metrics.md) — Dice volume bias, Surface Dice, HD95, 1-to-1 instance matching | **Live** | [Segmentation Metrics](../methods/segmentation-metrics-and-cohort-evaluation.md), [Signal Audit & Decision Stability](../methods/signal-audit-cohort-integrity-and-decision-stability.md) |
 | **04** | [Multiaxial Omics, Radiomics, and Shortcuts](04-multiaxial-omics-radiomics-and-shortcuts.md) — clinical covariates, WES/mutations, proteomics/circulating biomarkers/microarrays, radiomics, missing modalities, out-of-sample ComBat, shortcut & Simpson-shift auditing | **Live** | [Multi-Omic Contracts](../methods/multiomics-classification-and-survival.md), [Signal Audit & Cohort Integrity](../methods/signal-audit-cohort-integrity-and-decision-stability.md) |
 | **05** | [Calibration and Clinical Utility](05-calibration-and-utility.md) — discrimination vs. calibration, O/E/CITL/slope, selective abstention, DCA | **Live** | [Attribution & Uncertainty](../methods/attribution-interventions-and-uncertainty.md), [Multi-Omic Contracts & Survival](../methods/multiomics-classification-and-survival.md) |
 | **06** | [Survival Analysis for AI](06-survival-analysis-for-ai.md) — right-censoring, competing risks, Harrell's C, IPCW Brier, cloglog recalibration | **Live** | [Multi-Omic Contracts & Survival](../methods/multiomics-classification-and-survival.md) |
-| **07** | Interpretability Faithfulness — gradients, IG baselines, signed vs. `|IG|` Adebayo checks, CKA *(Planned)* | *Planned* | [Attribution & Uncertainty](../methods/attribution-interventions-and-uncertainty.md), [Executed Graph & Channel Ablation](../methods/executed-graph-channel-ablation-and-studio.md) |
-| **08** | Clinical NLP and Evidence Grounding — span-grounded extraction, omission severity, mixed labels *(Planned)* | *Planned* | [Clinical NLP & Failure Discovery](../methods/clinical-nlp-representation-and-failure-discovery.md) |
+| **07** | [Interpretability Faithfulness](07-interpretability-faithfulness.md) — gradients, IG baselines, signed vs. `|IG|` Adebayo checks, CKA | **Live** | [Attribution & Uncertainty](../methods/attribution-interventions-and-uncertainty.md), [Executed Graph & Channel Ablation](../methods/executed-graph-channel-ablation-and-studio.md) |
+| **08** | [Clinical NLP and Evidence Grounding](08-clinical-nlp-and-evidence.md) — span-grounded extraction, omission severity, mixed labels | **Live** | [Clinical NLP & Failure Discovery](../methods/clinical-nlp-representation-and-failure-discovery.md) |
 
 ```{toctree}
 :maxdepth: 1
 :caption: Live Chapters
 
 01-medical-image-geometry
+02-rt-physics-and-dosimetry
 03-segmentation-metrics
 04-multiaxial-omics-radiomics-and-shortcuts
 05-calibration-and-utility
 06-survival-analysis-for-ai
+07-interpretability-faithfulness
+08-clinical-nlp-and-evidence
 ```
