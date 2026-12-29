@@ -15,7 +15,7 @@ Finding(code: str, message: str, severity: Literal["info", "warning", "error", "
 - `severity`: `"info"`, `"warning"`, `"error"`, or `"critical"`.
 - `.to_dict()`: returns `{"code": str, "severity": str, "message": str}`.
 
-Total AST call sites: **138** (127 static literal unique codes + 2 dynamic forwarding/skip helper call sites in `cli/main.py`).
+Total AST call sites across cataloged emitting subsystems: **144** (131 static literal unique codes + 2 dynamic forwarding/skip helper call sites in `cli/main.py`).
 
 ## `core` (18 call sites)
 
@@ -118,7 +118,7 @@ Total AST call sites: **138** (127 static literal unique codes + 2 dynamic forwa
 | `uncalibrated_scores` | `info` | `evaluate_classification` | `probabilities_calibrated=False`; scores not declared calibrated. | Run `calibration_metrics` before interpreting decision thresholds. |
 | `zero_reference_dose` | `warning` | `compute_gamma_index` | Reference dose maximum is `<= 0.0` Gy; pass rate set to `0.0`. | Confirm reference RTDOSE scaling and units. |
 
-## `analysis` (31 call sites)
+## `analysis` (37 call sites)
 
 | Code | Severity | Emitting Function | Trigger Summary | Recommended Action |
 | --- | --- | --- | --- | --- |
@@ -134,6 +134,8 @@ Total AST call sites: **138** (127 static literal unique codes + 2 dynamic forwa
 | `duplicate_features_detected` | `warning` | `audit_feature_signals` | Exact duplicate feature columns detected. | Deduplicate via `FeatureTable.deduplicate_features()`. |
 | `empty_input_mask` | `warning` | `perturb_mask_mm` | Input mask is empty; returned unchanged. | Confirm mask validity before contour QA. |
 | `erosion_emptied_mask` | `warning` | `perturb_mask_mm` | Erosion radius emptied the ROI mask. | Reduce radius or set `preserve_non_empty=True` if required. |
+| `group_comparison_not_significant` | `info` | `audit_feature_signals` | Paired bootstrap CI for candidate vs. baseline delta AUROC spans `0.0`. | Report uncertainty overlap rather than claiming group improvement. |
+| `group_comparison_skipped` | `warning` | `audit_feature_signals` | Paired bootstrap comparison skipped (missing baseline predictions or single-class shared OOF mask). | Ensure both groups produce finite predictions across both classes. |
 | `high_decision_flip_rate` | `warning` | `audit_decision_flips` | Flip rate exceeds `max_flip_rate_warning`. | Review boundary sensitivity, thresholds, or model robustness. |
 | `hypothesis_generating_only` | `info` | `discover_failure_modes` | Discovered failure clusters are exploratory hypotheses only. | Confirm on an independent locked held-out cohort. |
 | `ig_convergence_delta_high` | `warning` | `integrated_gradients` | Completeness residual exceeded `convergence_warn_tol`. | Increase `steps` until residual falls within tolerance. |
@@ -141,6 +143,7 @@ Total AST call sites: **138** (127 static literal unique codes + 2 dynamic forwa
 | `ood_ablation_caveat` | `info` | `run_modality_ablation` | Modality ablation measures sensitivity under missingness, not biological causality. | Report as sensitivity analysis rather than causal proof. |
 | `perturbation_rank_instability` | `warning` | `evaluate_perturbation_stability` | Spearman `rho` fell below `min_spearman_warning`. | Investigate fragile features or contour-sensitive preprocessing. |
 | `perturbation_reclassification_high` | `warning` | `evaluate_perturbation_stability` | Reclassification rate reached `max_reclassification_warning`. | Review clinical decision threshold margin or stabilize model inputs. |
+| `pooled_cv_stratification_fallback` | `warning` | `_build_pooled_cv_folds` (`signal_audit.py`) | Pooled patient-grouped CV fell back to unstratified splitting due to inconsistent patient labels or small class strata. | Verify per-patient label consistency and class counts per fold. |
 | `pooled_lso_simpson_shift` | `warning` | `audit_feature_signals` | Group pooled LSO AUROC trails within-site mean beyond `simpson_gap_threshold`. | Audit site shifts and remove batch-shortcut features. |
 | `saturated_channels_detected` | `warning` | `diagnose_layer_channels` | Channels exceed `saturation_abs_limit`. | Check normalization, numerical stability, or exploding activations. |
 | `scanner_shortcut_risk` | `warning` | `audit_feature_signals` | Top features exceed label-conditioned site separability `>= risk_thr`. | Test leave-site-out performance without shortcut features. |
@@ -149,6 +152,7 @@ Total AST call sites: **138** (127 static literal unique codes + 2 dynamic forwa
 | `shift_emptied_mask` | `warning` | `perturb_mask_mm` | Physical shift moved ROI completely outside the volume. | Use smaller shift or verify ROI margin from volume boundary. |
 | `signed_attribution_randomization_failure` | `warning` | `compare_attribution_randomization` | Signed attribution remained correlated after weight randomization. | Do not rely on this saliency method for model-specific explanations. |
 | `site_direction_flip` | `info` | `audit_feature_signals` | Top unique features reverse effect direction across sites. | Inspect label definitions, preprocessing polarity, or site confounding. |
+| `site_rank_effect_dominates` | `warning` | `audit_feature_signals` | Top `scanner_shortcut_risk` features show `site_rank_eta2 > label_rank_eta2`. | Inspect batch/site effects and consider excluding or harmonizing affected features. |
 | `unsigned_magnitude_input_artifact` | `warning` | `compare_attribution_randomization` | Signed check passed, but unsigned `\|attribution\|` remained high after randomization. | Prefer signed attribution overlays or non-zero reference baselines. |
 | `unstable_failure_clusters` | `warning` | `discover_failure_modes` | Bootstrap cluster stability mean ARI below `min_stability_ari`. | Avoid over-interpreting subgroup labels; refine features or `k`. |
 | `weak_uncertainty_flip_detection` | `warning` | `audit_decision_flips` | Uncertainty flip-detection AUROC below `min_flip_auroc_warning`. | Evaluate alternative uncertainty scores for flip triage. |

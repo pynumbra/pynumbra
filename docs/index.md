@@ -20,7 +20,7 @@ PyNumbra is built for **multiaxial and multimodal oncology research—with or wi
 - **Proteomics & Assay Data:** circulating biomarkers, microarray/panel expression tables (`load_cohort_csv`), batch-affected multi-center assays harmonized strictly out of sample (`FeatureTable.combat_harmonize`, `CombatParameters.transform`), and cross-source assay-cutoff shifts audited via `audit_cohort_integrity` and `audit_feature_signals`.
 - **Medical Imaging & Radiotherapy (Optional Axis):** validated multi-modality DICOM ingestion (`CT`/`MR`/`PET`/`CBCT`/`SEG`/DICOM-RT), explicit LPS/RAS spatial geometry, NIfTI/3D Slicer interchange, IBSI-aligned 3D and multimodal radiomics, multi-instance segmentation morphometry, contour perturbation QA (`perturb_mask_mm`), and dose/Gamma QA.
 
-Every axis shares leakage-free patient-grouped, K-fold, and leave-site-out dataset splitting, capability-negotiated model adapters (`CallableModelAdapter`, `PyTorchModelAdapter`, `ScikitLearnModelAdapter`, `MonaiSlidingWindowAdapter`, thin `nnU-Net v2` and MONAI Bundle adapters), reproducible SHA-256 provenance manifests, and the zero-dependency localhost **PyNumbra Studio** research workbench.
+Every axis shares leakage-free patient-grouped, K-fold, leave-site-out, and nested dataset splitting, capability-negotiated model adapters (`CallableModelAdapter`, `PyTorchModelAdapter`, `ScikitLearnModelAdapter`, `MonaiSlidingWindowAdapter`, thin `nnU-Net v2` and MONAI Bundle adapters), reproducible SHA-256 provenance manifests, and the zero-dependency localhost **PyNumbra Studio** research workbench.
 
 ## Start Here by Role
 

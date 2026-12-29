@@ -21,7 +21,13 @@ records a `tabular.deduplicate_features` lineage step.
 import numpy as np
 
 from pynumbra.analysis import audit_feature_signals
-from pynumbra.core import CaseRecord, FeatureTable, group_kfold_cases, leave_site_out_splits
+from pynumbra.core import (
+    CaseRecord,
+    FeatureTable,
+    group_kfold_cases,
+    leave_site_out_splits,
+    nested_splits,
+)
 
 rng = np.random.default_rng(7)
 n_per_site = 40
@@ -83,6 +89,17 @@ assert not (kfold.folds[0].train_patient_ids() & kfold.folds[0].test_patient_ids
 
 lso = leave_site_out_splits(records)
 print("LSO folds:", [(f.fold_id, f.held_out_site, len(f.train), len(f.test)) for f in lso.folds])
+
+nested = nested_splits(records, outer_strategy="leave_site_out", n_inner_splits=4, seed=0)
+print(
+    "nested digest:",
+    nested.digest()[:12],
+    "outer folds:",
+    len(nested.folds),
+    "inner folds:",
+    len(nested.folds[0].inner_plan.folds),
+)
+assert not (nested.folds[0].outer_train_patient_ids() & nested.folds[0].outer_test_patient_ids())
 ```
 
 Output:
@@ -90,10 +107,13 @@ Output:
 ```text
 kfold digest: 5331f4035ecc folds: 5
 LSO folds: [('site_site_A', 'site_A', 80, 40), ('site_site_B', 'site_B', 80, 40), ('site_site_C', 'site_C', 80, 40)]
+nested digest: 908acb4dfabb outer folds: 3 inner folds: 4
 ```
 
 Use `group_split_cases(...)` with `train_fraction`, `val_fraction`, and
-`test_fraction` when you need a single deterministic 3-way split.
+`test_fraction` when you need a single deterministic 3-way split, or
+`nested_splits(..., outer_strategy="group_kfold", n_outer_splits=5, n_inner_splits=4)`
+when hyperparameter tuning runs inside each outer training split.
 
 ## 3. Fit ComBat on Training Sites Only and Apply Out of Sample
 
@@ -131,10 +151,14 @@ on held-out data.
 
 ## 4. Check for Site Shortcuts with `audit_feature_signals`
 
-`audit_feature_signals` evaluates within-site binary AUROC against
-label-conditioned site separability AUROC so site prevalence differences are not
-confused with scanner or assay shortcuts. It also runs leave-site-out group
-evaluation and detects exact duplicates automatically.
+`audit_feature_signals` evaluates within-site binary AUROC, site-stratified
+two-sided p-values, canonical-feature Benjamini-Hochberg FDR q-values, and
+label-conditioned site separability / Kruskal-Wallis rank effect sizes
+(`site_rank_eta2` vs. `label_rank_eta2`) so site prevalence differences are not
+confused with scanner or assay shortcuts. It also runs leave-site-out (and
+optional pooled patient-grouped K-fold) group evaluations with paired
+patient-clustered bootstrap delta AUROC comparisons (`baseline_group`,
+`compare_pooled_vs_lso=True`) and detects exact duplicates automatically.
 
 ```python
 signal_report = audit_feature_signals(
@@ -147,18 +171,30 @@ signal_report = audit_feature_signals(
     },
     min_site_samples=15,
     min_stratum_samples=10,
+    baseline_group="bio_only",
+    compare_pooled_vs_lso=True,
+    n_inner_splits=5,
+    n_bootstrap=200,
+    seed=0,
 )
 for feat in signal_report.feature_reports:
     print(
         f"{feat.feature_name}: within_auroc={feat.within_site_auroc:.3f}, "
-        f"cond_site_auroc={feat.conditional_site_separability_auroc:.3f}, "
+        f"p={feat.within_site_p_value:.3e}, q={feat.fdr_q_value:.3e}, "
+        f"site_eta2={feat.site_rank_eta2:.3f}, label_eta2={feat.label_rank_eta2:.3f}, "
         f"tier={feat.shortcut_tier}, dup_of={feat.duplicate_of}"
     )
 for grp in signal_report.group_reports:
     print(
         f"group={grp.group_name}: unique={grp.n_unique_features}/{grp.n_features}, "
-        f"pooled_lso={grp.pooled_lso_auroc:.3f}, within={grp.weighted_within_site_auroc:.3f}, "
+        f"pooled_lso={grp.pooled_lso_auroc:.3f}, pooled_cv={grp.pooled_cv_auroc:.3f}, "
         f"simpson_gap={grp.simpson_gap:.3f}"
+    )
+for comp in signal_report.group_comparisons:
+    print(
+        f"cmp={comp.comparison_kind}: {comp.group_a} vs {comp.group_b}, "
+        f"delta={comp.delta_auroc:+.3f}, 95%CI=[{comp.ci_low:+.3f}, {comp.ci_high:+.3f}], "
+        f"p={comp.two_sided_p_value:.3f}"
     )
 print("findings:", [(f.severity, f.code) for f in signal_report.findings])
 ```
@@ -166,12 +202,15 @@ print("findings:", [(f.severity, f.code) for f in signal_report.findings])
 Output:
 
 ```text
-bio_signal: within_auroc=0.954, cond_site_auroc=0.580, tier=clean_biological, dup_of=None
-bio_signal_dup: within_auroc=0.954, cond_site_auroc=0.580, tier=clean_biological, dup_of=bio_signal
-assay_batch: within_auroc=0.550, cond_site_auroc=0.924, tier=scanner_shortcut_risk, dup_of=None
-group=bio_only: unique=1/2, pooled_lso=0.955, within=0.954, simpson_gap=-0.001
-group=all_features: unique=2/3, pooled_lso=0.956, within=0.954, simpson_gap=-0.002
-findings: [('warning', 'duplicate_features_detected'), ('warning', 'scanner_shortcut_risk')]
+bio_signal: within_auroc=0.954, p=4.360e-17, q=8.720e-17, site_eta2=0.000, label_eta2=0.594, tier=clean_biological, dup_of=None
+bio_signal_dup: within_auroc=0.954, p=4.360e-17, q=8.720e-17, site_eta2=0.000, label_eta2=0.594, tier=clean_biological, dup_of=bio_signal
+assay_batch: within_auroc=0.550, p=3.469e-01, q=3.469e-01, site_eta2=0.565, label_eta2=0.000, tier=scanner_shortcut_risk, dup_of=None
+group=bio_only: unique=1/2, pooled_lso=0.955, pooled_cv=0.949, simpson_gap=-0.001
+group=all_features: unique=2/3, pooled_lso=0.956, pooled_cv=0.946, simpson_gap=-0.002
+cmp=lso_vs_pooled_cv: bio_only vs bio_only, delta=+0.006, 95%CI=[-0.001, +0.013], p=0.090
+cmp=lso_vs_pooled_cv: all_features vs all_features, delta=+0.010, 95%CI=[+0.002, +0.023], p=0.020
+cmp=candidate_vs_baseline: all_features vs bio_only, delta=+0.001, 95%CI=[-0.003, +0.005], p=0.836
+findings: [('warning', 'duplicate_features_detected'), ('warning', 'scanner_shortcut_risk'), ('warning', 'site_rank_effect_dominates'), ('info', 'group_comparison_not_significant')]
 ```
 
 ## Common Pitfalls

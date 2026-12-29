@@ -1,7 +1,7 @@
 # Scientific Method Card: Signal Auditing, Cohort Integrity, and Decision Stability
 
 - **Core modules:** `pynumbra.core.cohort_audit` (`CohortRow`, `PatientCluster`, `LabelDiscordanceSummary`, `CovariateSiteStats`, `CovariateShiftSummary`, `CohortAuditResult`, `audit_cohort_integrity`), `pynumbra.core.tabular` (`CombatParameters.transform`, `FeatureTable.apply_combat`, `FeatureTable.deduplicate_features`)
-- **Analysis modules:** `pynumbra.analysis.signal_audit` (`FeatureSignalRecord`, `GroupSignalRecord`, `SignalAuditResult`, `ShortcutTier`, `find_exact_duplicate_features`, `default_balanced_ridge_scorer`, `audit_feature_signals`), `pynumbra.analysis.decision_stability` (`ThresholdCondition`, `DecisionTierRule`, `DecisionPolicy`, `DecisionEvaluation`, `CaseFlipRecord`, `DecisionFlipAuditResult`, `evaluate_decision_policy`, `audit_decision_flips`)
+- **Analysis modules:** `pynumbra.analysis.signal_audit` (`FeatureSignalRecord`, `GroupComparisonRecord`, `GroupSignalRecord`, `SignalAuditResult`, `ShortcutTier`, `find_exact_duplicate_features`, `default_balanced_ridge_scorer`, `audit_feature_signals`), `pynumbra.analysis.decision_stability` (`ThresholdCondition`, `DecisionTierRule`, `DecisionPolicy`, `DecisionEvaluation`, `CaseFlipRecord`, `DecisionFlipAuditResult`, `evaluate_decision_policy`, `audit_decision_flips`)
 - **ADRs:** [ADR-0022](../adr/0022-signal-audit-attribution-sanity-and-out-of-sample-combat.md), [ADR-0025](../adr/0025-multi-instance-morphometry-decision-flip-audit-and-external-seg-adapters.md), [ADR-0026](../adr/0026-domain-agnostic-cohort-integrity-auditing.md)
 
 ## 1. Purpose & Scope
@@ -19,12 +19,11 @@ Explicit exclusions: none of these methods establish clinical validity, causal c
 
 ### Feature Signal and Site-Shortcut Audit (`audit_feature_signals`)
 
-- **Within-site signal:** Per feature, tie-aware Mann-Whitney U AUROC (shared with
-  `evaluate_classification`) is computed within each site (`min_site_samples=15` by default) and reported with direction (`"higher"`/`"lower"`).
-- **Raw vs. label-conditioned site separability:** Raw site-separability AUROC measures how well a feature alone separates sites. Label-conditioned site-separability AUROC is computed within class-by-site strata (`min_stratum_samples=10` by default) so label confounding is removed.
+- **Within-site signal & multiplicity control:** Per feature, tie-aware Mann-Whitney U AUROC (shared with `evaluate_classification`) is computed within each site (`min_site_samples=15` by default) and reported with direction (`"higher"`/`"lower"`). `FeatureSignalRecord` also reports `within_site_p_value` (two-sided site-stratified van Elteren test across qualifying sites) and `fdr_q_value` (Benjamini-Hochberg step-up FDR computed strictly over unique canonical non-duplicate evaluated features, with exact duplicates inheriting their canonical feature's q-value).
+- **Raw vs. label-conditioned site separability & rank effect decomposition:** Raw site-separability AUROC measures how well a feature alone separates sites. Label-conditioned site-separability AUROC is computed within class-by-site strata (`min_stratum_samples=10` by default) so label confounding is removed. Alongside AUROC, `FeatureSignalRecord` computes Kruskal-Wallis rank effect sizes ($\eta^2_H$): `label_rank_eta2` (within-site target effect), `raw_site_rank_eta2` (unconditioned site effect), and `site_rank_eta2` (label-stratified site effect). When top unique `scanner_shortcut_risk` features exhibit `site_rank_eta2 > label_rank_eta2`, `audit_feature_signals` emits `site_rank_effect_dominates`.
 - **Shortcut tiers (`ShortcutTier`):** `"clean_biological"`, `"moderate_site_shift"` (conditional site separability `>= moderate_shift_threshold=0.65`), and `"scanner_shortcut_risk"` (`>= shortcut_risk_threshold=0.75`). Cross-site directional agreement flags `site_direction_flip` when within-site directions disagree.
 - **Duplicate detection (`find_exact_duplicate_features`):** Columns with identical values after treating aligned `NaN` entries as equal are grouped, emitting `duplicate_features_detected`.
-- **Leave-site-out transportability:** Optional `feature_groups` are evaluated under strictly out-of-sample leave-site-out folds using `default_balanced_ridge_scorer` (median imputation, standardization, class-balanced L2 linear scorer fit only on training folds) or a custom `FitPredictFn`. A pooled-minus-within-site gap `>= simpson_gap_threshold=0.05` emits `pooled_lso_simpson_shift`.
+- **Leave-site-out transportability, pooled CV & paired bootstrap comparisons:** Optional `feature_groups` are evaluated under strictly out-of-sample leave-site-out folds using `default_balanced_ridge_scorer` (median imputation, standardization, class-balanced L2 linear scorer fit only on training folds) or a custom `FitPredictFn`. A pooled-minus-within-site gap `>= simpson_gap_threshold=0.05` emits `pooled_lso_simpson_shift`. When `compare_pooled_vs_lso=True` (with `n_inner_splits >= 2`), each group is also evaluated via deterministic patient-grouped K-fold CV (`pooled_cv_auroc`, `lso_vs_pooled_delta` on `GroupSignalRecord`, falling back to unstratified folds with `pooled_cv_stratification_fallback` if patient labels conflict or strata are too small) and compared via paired patient-clustered bootstrap (`lso_vs_pooled_cv`). When `baseline_group` is supplied, every other evaluable group is compared against it on their shared finite OOF mask (`candidate_vs_baseline`) using `n_bootstrap`, `ci_level`, `patient_ids` (defaulting to `table.patient_ids`), and `seed`, returning `GroupComparisonRecord` entries on `SignalAuditResult.group_comparisons` with percentile CIs and Phipson-Smyth smoothed two-sided bootstrap p-values (emitting `group_comparison_skipped` or `group_comparison_not_significant` as applicable).
 - **Perturbation stability:** Optional per-feature `perturbation_stability` scores (for example from `summarize_feature_perturbation_stability`) are attached to feature records.
 
 ### Out-of-Sample ComBat (`CombatParameters.transform`, `FeatureTable.apply_combat`)
@@ -51,14 +50,14 @@ Given `CohortRow(case_id, patient_id, site_id, timepoint, label, secondary_label
 
 ## 3. Parameters & Safeguards
 
-- `audit_feature_signals` requires a `FeatureTable`, binary labels with both classes present, and at least two distinct sites; feature names and rows are validated with explicit `InputError`.
+- `audit_feature_signals` requires a `FeatureTable`, binary labels with both classes present, and at least two distinct sites; feature names, rows, `baseline_group`, `n_inner_splits` (`>= 2`), `n_bootstrap` (`>= 10`), `ci_level` (in `(0.0, 1.0)`), `seed`, `compare_pooled_vs_lso`, and `patient_ids` are validated with explicit `InputError`.
 - `audit_cohort_integrity` requires non-empty `case_id`/`patient_id` strings per row and validates all thresholds; invalid rows or containers raise `InputError`.
 - `audit_decision_flips` requires non-empty equal-length reference and candidate sequences; flipping is measured only after both conditions are evaluated under the same `DecisionPolicy`.
 
 ## 4. Rejection Conditions & Findings
 
 - **Fatal:** malformed rows, missing required identifiers, unknown ComBat batches, invalid thresholds, or mismatched audit inputs raise `InputError`; contract violations raise `ContractViolationError`.
-- **Non-fatal findings:** `duplicate_features_detected`, `scanner_shortcut_risk`, `site_direction_flip`, `pooled_lso_simpson_shift`, `high_decision_flip_rate`, `missing_policy_metrics`, `weak_uncertainty_flip_detection`, `duplicate_case_ids`, `cross_site_patient_collision`, `placeholder_patient_ids`, `patient_id_collapse`, `site_missingness_disparity`, `label_discordance`, `site_prevalence_shift`, and `site_covariate_shift` (severities range through `error`/`critical` for cohort integrity failures).
+- **Non-fatal findings:** `duplicate_features_detected`, `scanner_shortcut_risk`, `site_rank_effect_dominates`, `site_direction_flip`, `pooled_lso_simpson_shift`, `pooled_cv_stratification_fallback`, `group_comparison_skipped`, `group_comparison_not_significant`, `high_decision_flip_rate`, `missing_policy_metrics`, `weak_uncertainty_flip_detection`, `duplicate_case_ids`, `cross_site_patient_collision`, `placeholder_patient_ids`, `patient_id_collapse`, `site_missingness_disparity`, `label_discordance`, `site_prevalence_shift`, and `site_covariate_shift` (severities range through `error`/`critical` for cohort integrity failures).
 
 ## 5. Known Limitations
 
@@ -69,7 +68,7 @@ Given `CohortRow(case_id, patient_id, site_id, timepoint, label, secondary_label
 
 ## 6. Validation Evidence & References
 
-- `tests/unit/test_signal_audit.py`: synthetic shortcut labeling, within-site AUROC, duplicate detection, cross-site direction flips, leave-site-out Simpson-shift detection, and strict validation.
+- `tests/unit/test_signal_audit.py` & `tests/unit/test_statistical_primitives.py`: synthetic shortcut labeling, within-site AUROC, site-stratified van Elteren p-values, canonical-only BH-FDR, Kruskal-Wallis `eta2_H` decomposition, duplicate detection, cross-site direction flips, leave-site-out vs. pooled CV comparisons, paired patient-clustered bootstrap delta AUROC CIs and Phipson-Smyth p-values, and strict validation.
 - `tests/unit/test_tabular_and_multimodal.py` and `tests/unit/test_radiobiology_nomenclature_and_radiomics.py`: out-of-sample ComBat transform/apply batch rejection and feature deduplication lineage.
 - `tests/unit/test_decision_stability.py`: ordered first-match policy tiers, missing-metric failure, escalation/de-escalation counts, flip-detection AUROC, and risk-coverage.
 - `tests/unit/test_cohort_audit.py`: duplicate/collision/placeholder/collapse detection, missingness gaps, label discordance and Cohen's kappa, prevalence spread, covariate SMD, Markdown/JSON export, and threshold validation.

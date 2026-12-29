@@ -17,7 +17,7 @@ multiaxial-and-omics/run-cohort-integrity-audit
 | Guide | Core Verified Contracts | Status |
 | --- | --- | --- |
 | {doc}`multiaxial-and-omics/clinical-genomics-proteomics-tables` | `FeatureTable`, `MultimodalCase`, `load_cohort_csv`, `load_cbioportal_study_json` | **Live** |
-| {doc}`multiaxial-and-omics/harmonize-and-prevent-leakage` | `group_kfold_cases`, `leave_site_out_splits`, `FeatureTable.deduplicate_features`, `FeatureTable.combat_harmonize`, `FeatureTable.apply_combat`, `CombatParameters.transform`, `audit_feature_signals` | **Live** |
+| {doc}`multiaxial-and-omics/harmonize-and-prevent-leakage` | `group_kfold_cases`, `leave_site_out_splits`, `nested_splits`, `FeatureTable.deduplicate_features`, `FeatureTable.combat_harmonize`, `FeatureTable.apply_combat`, `CombatParameters.transform`, `audit_feature_signals` | **Live** |
 | {doc}`multiaxial-and-omics/run-cohort-integrity-audit` | `CohortRow`, `audit_cohort_integrity`, `Finding` | **Live** |
 
 **Related references:**

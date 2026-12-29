@@ -4,7 +4,7 @@
 
 Establish mathematically consistent, framework-agnostic contracts for:
 
-1. **Leakage-free patient-grouped, K-fold, and leave-site-out dataset splitting** (`pynumbra.core.splits`).
+1. **Leakage-free patient-grouped, K-fold, leave-site-out, and nested dataset splitting** (`pynumbra.core.splits`).
 2. **Explicit model capability negotiation and typed outputs** (`pynumbra.models.contracts`).
 3. **Deterministic forward inference, selective forward-hook activation capture, and target-specific input gradients** (`pynumbra.models.callable`, `pynumbra.models.pytorch`).
 4. **Safe thin external segmentation adapters** (`NNUNetV2Adapter`, `MonaiBundleAdapter`, `load_monai_bundle_adapter` in `pynumbra.models.nnunet` and `pynumbra.models.monai`).
@@ -22,10 +22,11 @@ Given a sequence of pseudonymous `CaseRecord(case_id, patient_id, label)` entrie
 3. Assign all cases sharing a `patient_id` atomically to one split (`SplitAssignment` rejects any `patient_id` overlap across splits or duplicate `case_id` via `ContractViolationError`).
 4. When `stratify=True`, group patients by `(type(label).__name__, str(label))` after verifying every patient has a single unique non-`None` label.
 
-### Multi-Site Grouped CV Splits (`group_kfold_cases`, `leave_site_out_splits`)
+### Multi-Site Grouped & Nested CV Splits (`group_kfold_cases`, `leave_site_out_splits`, `nested_splits`)
 
 - `group_kfold_cases(cases, *, n_splits=5, seed=0)` builds deterministic patient-grouped K-fold `CrossValidationPlan` / `CrossValidationFold` splits with zero patient overlap between train and test in every fold and an exact partition of all cases across test folds.
 - `leave_site_out_splits(cases, ...)` requires a non-empty `CaseRecord.site_id` on every record (`MissingMetadataError` otherwise) and rejects any cross-site patient leakage with `ContractViolationError`, yielding one fold per held-out site for strictly out-of-sample site generalization checks.
+- `nested_splits(cases, *, outer_strategy="leave_site_out", n_outer_splits=5, n_inner_splits=5, stratify=False, patient_stratify_labels=None, seed=0)` returns a `NestedSplitPlan` of `NestedSplitFold` entries pairing either `"leave_site_out"` or `"group_kfold"` outer folds with inner patient-grouped K-fold `CrossValidationPlan`s constructed strictly over `outer_train` using order-independent `sha256(f"{seed}:{outer_fold.fold_id}")` inner seeds. `NestedSplitFold` and `NestedSplitPlan` enforce exact `outer_train` case containment, zero outer/inner patient overlap with `outer_test`, validated split counts (`>= 2`), deterministic `.digest()`, and raw-patient-ID-free `.to_dict()` serialization.
 
 ### External Segmentation Adapters (`NNUNetV2Adapter`, `MonaiBundleAdapter`)
 
@@ -79,7 +80,7 @@ Given `TargetSpec(output_name, source, class_index, reduction, voxel_index, roi_
 
 ## 6. Validation Evidence & References
 
-- `tests/unit/test_splits.py`: permutation-invariant patient splitting, stratified balance, leakage rejection, deterministic grouped K-fold, and leave-site-out validation.
+- `tests/unit/test_splits.py`: permutation-invariant patient splitting, stratified balance, leakage rejection, deterministic grouped K-fold, leave-site-out validation, and leak-free nested CV splitting (`nested_splits`, `NestedSplitFold`, `NestedSplitPlan`).
 - `tests/unit/test_model_contracts.py`: `CapabilityError` negotiation, probability bounds, ROI provenance.
 - `tests/contracts/test_optional_torch.py`: clean error when `torch` extra is absent.
 - `tests/scientific/test_pytorch_adapter.py`: native PyTorch forward parity, closed-form linear Conv3d transpose-convolution & quadratic analytical gradient checks (`< 1e-5`), parameter `.grad is None`, hook removal under exception, reused module `call_index`, dead-ReLU `zero_fraction == 1.0`.
