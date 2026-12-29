@@ -226,3 +226,59 @@ def test_report_cli_exit_codes_for_errors(
     err_text = capsys.readouterr().err
     assert "PatientName" in err_text
     assert "DO_NOT_ECHO_VALUE" not in err_text
+
+
+def test_report_cli_ca004_utf8_and_oserror_do_not_leak_paths(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_dir = tmp_path / "very_secret_patient_dir"
+    secret_dir.mkdir()
+    bad_utf8 = secret_dir / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe\x00\x01")
+    capsys.readouterr()
+    rc_utf8 = main(
+        [
+            "report",
+            "--report-id",
+            "err_utf8",
+            "--title",
+            "UTF8 Test",
+            "--calibration",
+            str(bad_utf8),
+        ]
+    )
+    assert rc_utf8 == 3
+    err_utf8 = capsys.readouterr().err
+    assert "valid UTF-8" in err_utf8
+    assert "very_secret_patient_dir" not in err_utf8
+    assert "bad_utf8.json" not in err_utf8
+
+    unreadable = secret_dir / "locked.json"
+    unreadable.write_text("{}", encoding="utf-8")
+    orig_read_text = Path.read_text
+
+    def _raise_perm(self: Path, *args: object, **kwargs: object) -> str:
+        if self == unreadable:
+            raise PermissionError(13, "Permission denied", str(unreadable))
+        return orig_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _raise_perm)
+    capsys.readouterr()
+    rc_perm = main(
+        [
+            "report",
+            "--report-id",
+            "err_perm",
+            "--title",
+            "OSError Test",
+            "--calibration",
+            str(unreadable),
+        ]
+    )
+    assert rc_perm == 3
+    err_perm = capsys.readouterr().err
+    assert "Permission denied" in err_perm
+    assert "very_secret_patient_dir" not in err_perm
+    assert "locked.json" not in err_perm

@@ -112,10 +112,51 @@ _CONTRACT_SECTION_NAMES: tuple[str, ...] = (
     "attribution_sanity",
 )
 _PREDICTION_TASK_EXCLUSIONS: frozenset[str] = frozenset({"segmentation", "dose", "extraction"})
+_KNOWN_SECTION_EVIDENCE_KEYS: dict[str, tuple[str, ...]] = {
+    "cohort_audit": (
+        "n_rows",
+        "duplicate_case_ids",
+        "cross_site_patient_ids",
+        "overall_missingness",
+        "site_missingness",
+    ),
+    "signal_audit": ("feature_reports", "n_samples"),
+    "external_validation": ("reference_site_name", "comparisons", "external_cohorts"),
+    "site_classification": ("site_summaries", "pooled_auroc", "n_samples"),
+    "site_survival": ("site_summaries", "pooled_c_index", "n_samples"),
+    "calibration": (
+        "converged",
+        "brier_score",
+        "expected_calibration_error",
+        "oe_ratio",
+        "n_samples",
+    ),
+    "survival_calibration": ("bins", "oe_ratio", "ipcw_brier_score", "n_samples"),
+    "recalibration": ("converged", "method", "intercept", "slope"),
+    "decision_curve": ("thresholds", "net_benefit_model"),
+    "survival_decision_curve": ("thresholds", "net_benefit_model"),
+    "perturbation_stability": (
+        "spearman_rho",
+        "icc_agreement",
+        "reclassification_rate",
+        "n_samples",
+    ),
+    "decision_flip_audit": ("flip_count", "flip_rate", "n_cases"),
+    "attribution_sanity": ("passed_signed_check", "unsigned_input_artifact_detected"),
+}
 
 
 def _empty_dict() -> dict[str, Any]:
     return {}
+
+
+def _deep_copy_json(value: Any) -> Any:
+    """Return a deep copy of a normalized JSON value tree."""
+    if isinstance(value, Mapping):
+        return {str(k): _deep_copy_json(v) for k, v in cast(Mapping[Any, Any], value).items()}
+    if isinstance(value, list):
+        return [_deep_copy_json(item) for item in cast(list[Any], value)]
+    return value
 
 
 def _check_no_phi_key(key: str, context: str) -> None:
@@ -139,6 +180,8 @@ def _normalize_json_value(value: Any, context: str) -> Any:
         numeric = float(cast(Any, value))
         return numeric if math.isfinite(numeric) else None
     if isinstance(value, np.ndarray):
+        if value.ndim == 0:
+            return _normalize_json_value(value.item(), context)
         return [_normalize_json_value(item, context) for item in cast(list[Any], value.tolist())]
     if isinstance(value, Mapping):
         mapping = cast(Mapping[Any, Any], value)
@@ -355,6 +398,102 @@ def _collect_section_findings(
     return collected
 
 
+def _require_optional_bool(payload: Mapping[str, Any], key: str, context: str) -> None:
+    """Reject non-bool values for a known boolean gate field when present."""
+    if key in payload and type(payload[key]) is not bool:
+        raise ContractViolationError(
+            f"{context}.{key} must be a boolean; got {type(payload[key]).__name__}."
+        )
+
+
+def _require_optional_list(
+    payload: Mapping[str, Any],
+    key: str,
+    context: str,
+    *,
+    element_type: Literal["any", "str", "mapping"] = "any",
+) -> None:
+    """Reject non-list values (and optionally invalid element types) when present."""
+    if key not in payload:
+        return
+    raw: Any = payload[key]
+    if not isinstance(raw, list):
+        raise ContractViolationError(f"{context}.{key} must be a list; got {type(raw).__name__}.")
+    items = cast(list[Any], raw)
+    if element_type == "str":
+        for idx, entry in enumerate(items):
+            if type(entry) is not str:
+                raise ContractViolationError(
+                    f"{context}.{key}[{idx}] must be a string; got {type(entry).__name__}."
+                )
+    elif element_type == "mapping":
+        for idx, entry in enumerate(items):
+            if not isinstance(entry, Mapping):
+                raise ContractViolationError(
+                    f"{context}.{key}[{idx}] must be a mapping; got {type(entry).__name__}."
+                )
+
+
+def _require_optional_mapping(payload: Mapping[str, Any], key: str, context: str) -> None:
+    """Reject non-mapping values for a known dict field when present."""
+    if key in payload and not isinstance(payload[key], Mapping):
+        raise ContractViolationError(
+            f"{context}.{key} must be a mapping; got {type(payload[key]).__name__}."
+        )
+
+
+def _validate_known_section(name: str, payload: Mapping[str, Any]) -> None:
+    """Validate gate and CSV-extractor field types for reserved contract sections."""
+    context = f"sections.{name}"
+    if name == "cohort_audit":
+        _require_optional_list(payload, "duplicate_case_ids", context, element_type="str")
+        _require_optional_list(payload, "cross_site_patient_ids", context, element_type="str")
+        _require_optional_mapping(payload, "overall_missingness", context)
+        _require_optional_mapping(payload, "missingness_gap_by_field", context)
+        if "site_missingness" in payload:
+            _require_optional_mapping(payload, "site_missingness", context)
+            site_map = cast(Mapping[str, Any], payload["site_missingness"])
+            for site_id, fields in site_map.items():
+                if not isinstance(fields, Mapping):
+                    raise ContractViolationError(
+                        f"{context}.site_missingness[{site_id!r}] must be a mapping; "
+                        f"got {type(fields).__name__}."
+                    )
+    elif name == "calibration":
+        _require_optional_bool(payload, "converged", context)
+        _require_optional_list(payload, "bin_counts", context)
+        _require_optional_list(payload, "bin_confidences", context)
+        _require_optional_list(payload, "bin_accuracies", context)
+    elif name == "recalibration":
+        _require_optional_bool(payload, "converged", context)
+    elif name == "attribution_sanity":
+        _require_optional_bool(payload, "passed_signed_check", context)
+        _require_optional_bool(payload, "unsigned_input_artifact_detected", context)
+    elif name in ("site_classification", "site_survival"):
+        _require_optional_list(payload, "site_summaries", context, element_type="mapping")
+    elif name == "survival_calibration":
+        _require_optional_list(payload, "bins", context, element_type="mapping")
+    elif name == "signal_audit":
+        _require_optional_list(payload, "feature_reports", context, element_type="mapping")
+    elif name in ("decision_curve", "survival_decision_curve"):
+        for curve_key in (
+            "thresholds",
+            "net_benefit_model",
+            "net_benefit_all",
+            "net_benefit_none",
+            "net_interventions_avoided_per_100",
+        ):
+            _require_optional_list(payload, curve_key, context)
+
+
+def _section_has_evidence(name: str, payload: Mapping[str, Any]) -> bool:
+    """Return True when a known contract section contains at least one expected evidence key."""
+    expected = _KNOWN_SECTION_EVIDENCE_KEYS.get(name)
+    if expected is None:
+        return bool(payload)
+    return any(key in payload for key in expected)
+
+
 def _build_checklist(
     *,
     task_type: str,
@@ -369,8 +508,21 @@ def _build_checklist(
 
     has_manifests = bool(run_manifests)
     failed_manifests = [str(m["run_id"]) for m in run_manifests if m.get("status") == "failed"]
-    has_split_digest = any(bool(m.get("split_digest")) for m in run_manifests)
-    has_seed = any(m.get("seed") is not None for m in run_manifests)
+    completed_manifests = [m for m in run_manifests if m.get("status") == "completed"]
+    has_completed_manifest = bool(completed_manifests)
+    has_split_digest = any(bool(m.get("split_digest")) for m in completed_manifests)
+    has_seed = any(m.get("seed") is not None for m in completed_manifests)
+    has_environment = any(
+        isinstance(m.get("environment"), Mapping) and bool(m["environment"])
+        for m in completed_manifests
+    )
+    has_input_digests = any(
+        isinstance(m.get("input_digests"), Mapping) and bool(m["input_digests"])
+        for m in completed_manifests
+    )
+    has_model = any(
+        isinstance(m.get("model"), Mapping) and bool(m["model"]) for m in completed_manifests
+    )
 
     def human_item(framework: str, item_id: str, title: str, rationale: str) -> ChecklistItem:
         return ChecklistItem(
@@ -394,6 +546,7 @@ def _build_checklist(
         excluded_task_types: frozenset[str] = frozenset(),
         extra_failures: Sequence[str] = (),
         extra_notes: Sequence[str] = (),
+        missing_evidence_reasons: Sequence[str] = (),
     ) -> ChecklistItem:
         present = [name for name in candidate_sections if name in sections]
         if include_manifests and has_manifests:
@@ -444,6 +597,38 @@ def _build_checklist(
                 rationale=f"Failed check: {'; '.join(failure_reasons)}.",
             )
 
+        incomplete_reasons = list(missing_evidence_reasons)
+        substantive_sections = [
+            name
+            for name in candidate_sections
+            if name in sections and _section_has_evidence(name, sections[name])
+        ]
+        if candidate_sections and not substantive_sections:
+            empty_present = [name for name in candidate_sections if name in sections]
+            if empty_present:
+                incomplete_reasons.append(
+                    f"section(s) missing expected evidence keys: {', '.join(empty_present)}"
+                )
+            elif not any("not supplied" in r for r in incomplete_reasons):
+                incomplete_reasons.append(
+                    f"missing required section: {' or '.join(candidate_sections)}"
+                )
+
+        if incomplete_reasons:
+            notes = list(incomplete_reasons)
+            if warning_codes:
+                notes.append(f"warnings: {', '.join(warning_codes)}")
+            return ChecklistItem(
+                framework=framework,
+                item_id=item_id,
+                title=title,
+                status="requires_human_review",
+                machine_verifiable=True,
+                evidence_sections=tuple(present),
+                finding_codes=tuple(warning_codes),
+                rationale=f"Insufficient evidence for verification: {'; '.join(notes)}.",
+            )
+
         notes = [f"verified from {', '.join(present)}"]
         notes.extend(extra_notes)
         if warning_codes:
@@ -475,8 +660,46 @@ def _build_checklist(
         manifest_failures.append(f"failed run_manifests: {', '.join(failed_manifests)}")
     manifest_notes: list[str] = []
     if has_manifests:
+        manifest_notes.append(
+            f"completed_manifest={'present' if has_completed_manifest else 'absent'}"
+        )
         manifest_notes.append(f"split_digest={'present' if has_split_digest else 'absent'}")
         manifest_notes.append(f"seed={'present' if has_seed else 'absent'}")
+
+    tripod12_missing: list[str] = []
+    if not has_completed_manifest:
+        tripod12_missing.append("no completed RunManifest")
+    else:
+        if not has_seed:
+            tripod12_missing.append("missing seed")
+        if not has_split_digest:
+            tripod12_missing.append("missing split_digest")
+
+    claim22_missing: list[str] = []
+    if not has_completed_manifest:
+        claim22_missing.append("no completed RunManifest")
+    else:
+        if not has_environment:
+            claim22_missing.append("missing environment")
+        if not (has_input_digests or has_seed):
+            claim22_missing.append("missing input_digests and seed")
+
+    future_t1_missing: list[str] = []
+    if not has_completed_manifest:
+        future_t1_missing.append("no completed RunManifest")
+    elif not (has_input_digests or has_model):
+        future_t1_missing.append("missing input_digests and model")
+
+    claim15_missing: list[str] = []
+    if "cohort_audit" not in sections:
+        claim15_missing.append(
+            "cohort_audit not supplied"
+            + (
+                " (split_digest alone does not verify duplicate-record exclusion)"
+                if has_split_digest
+                else ""
+            )
+        )
 
     calibration_failures: list[str] = []
     cal = sections.get("calibration")
@@ -530,6 +753,7 @@ def _build_checklist(
                 include_manifests=True,
                 extra_failures=manifest_failures,
                 extra_notes=manifest_notes,
+                missing_evidence_reasons=tripod12_missing,
             ),
             eval_sections_item(
                 tripod,
@@ -579,6 +803,7 @@ def _build_checklist(
                 include_manifests=True,
                 extra_failures=cohort_and_manifest_failures,
                 extra_notes=manifest_notes if has_manifests else (),
+                missing_evidence_reasons=claim15_missing,
             ),
             eval_sections_item(
                 claim,
@@ -588,6 +813,7 @@ def _build_checklist(
                 include_manifests=True,
                 extra_failures=manifest_failures,
                 extra_notes=manifest_notes,
+                missing_evidence_reasons=claim22_missing,
             ),
             eval_sections_item(
                 claim,
@@ -636,6 +862,7 @@ def _build_checklist(
                 include_manifests=True,
                 extra_failures=manifest_failures,
                 extra_notes=manifest_notes,
+                missing_evidence_reasons=future_t1_missing,
             ),
             eval_sections_item(
                 future_ai,
@@ -1017,8 +1244,10 @@ class AuditReport:
             "report_id": self.report_id,
             "title": self.title,
             "task_type": self.task_type,
-            "run_manifests": [dict(manifest) for manifest in self.run_manifests],
-            "sections": {key: dict(val) for key, val in sorted(self.sections.items())},
+            "run_manifests": [_deep_copy_json(dict(manifest)) for manifest in self.run_manifests],
+            "sections": {
+                key: _deep_copy_json(dict(val)) for key, val in sorted(self.sections.items())
+            },
             "findings": [finding.to_dict() for finding in self.findings],
             "checklist": [item.to_dict() for item in self.checklist],
             "checklist_summary": checklist_summary,
@@ -1287,7 +1516,8 @@ class AuditReport:
         )
 
         site_cls = self.sections.get("site_classification")
-        if site_cls is not None and isinstance(site_cls.get("site_summaries"), list):
+        if site_cls is not None and "site_summaries" in site_cls:
+            _validate_known_section("site_classification", site_cls)
             cls_summaries = cast(list[Mapping[str, Any]], site_cls["site_summaries"])
             tables["site_classification.csv"] = _csv_text(
                 [
@@ -1320,7 +1550,8 @@ class AuditReport:
             )
 
         site_surv = self.sections.get("site_survival")
-        if site_surv is not None and isinstance(site_surv.get("site_summaries"), list):
+        if site_surv is not None and "site_summaries" in site_surv:
+            _validate_known_section("site_survival", site_surv)
             surv_summaries = cast(list[Mapping[str, Any]], site_surv["site_summaries"])
             tables["site_survival.csv"] = _csv_text(
                 [
@@ -1357,15 +1588,18 @@ class AuditReport:
             )
 
         dca = self.sections.get("decision_curve")
-        if dca is not None and isinstance(dca.get("thresholds"), list):
+        if dca is not None and "thresholds" in dca:
+            _validate_known_section("decision_curve", dca)
             tables["decision_curve.csv"] = _parallel_curve_csv(dca)
 
         sdca = self.sections.get("survival_decision_curve")
-        if sdca is not None and isinstance(sdca.get("thresholds"), list):
+        if sdca is not None and "thresholds" in sdca:
+            _validate_known_section("survival_decision_curve", sdca)
             tables["survival_decision_curve.csv"] = _parallel_curve_csv(sdca)
 
         cal = self.sections.get("calibration")
-        if cal is not None and isinstance(cal.get("bin_counts"), list):
+        if cal is not None and "bin_counts" in cal:
+            _validate_known_section("calibration", cal)
             counts = cast(list[Any], cal["bin_counts"])
             confs = cast(list[Any], cal.get("bin_confidences", []))
             accs = cast(list[Any], cal.get("bin_accuracies", []))
@@ -1383,7 +1617,8 @@ class AuditReport:
             )
 
         scal = self.sections.get("survival_calibration")
-        if scal is not None and isinstance(scal.get("bins"), list):
+        if scal is not None and "bins" in scal:
+            _validate_known_section("survival_calibration", scal)
             bins = cast(list[Mapping[str, Any]], scal["bins"])
             tables["survival_calibration_bins.csv"] = _csv_text(
                 [
@@ -1406,7 +1641,8 @@ class AuditReport:
             )
 
         signal = self.sections.get("signal_audit")
-        if signal is not None and isinstance(signal.get("feature_reports"), list):
+        if signal is not None and "feature_reports" in signal:
+            _validate_known_section("signal_audit", signal)
             features = cast(list[Mapping[str, Any]], signal["feature_reports"])
             tables["signal_audit_features.csv"] = _csv_text(
                 [
@@ -1440,6 +1676,7 @@ class AuditReport:
 
         cohort = self.sections.get("cohort_audit")
         if cohort is not None:
+            _validate_known_section("cohort_audit", cohort)
             overall = cohort.get("overall_missingness")
             by_site = cohort.get("site_missingness")
             gaps = cohort.get("missingness_gap_by_field")
@@ -1628,6 +1865,7 @@ def build_audit_report(
         value = raw_sections[name]
         if value is not None:
             normalized = _unwrap_mapping(value, f"sections.{name}")
+            _validate_known_section(name, normalized)
             sections[name] = normalized
             extracted = _extract_findings_from_mapping(normalized, f"sections.{name}")
             section_findings[name] = extracted

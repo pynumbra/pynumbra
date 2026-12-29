@@ -332,6 +332,51 @@ def test_live_objects_match_deserialized_json_dicts_byte_for_byte() -> None:
         rows = _parse_csv(csv_text)
         assert len(rows) >= 1
 
+    # Verify headers and populated rows for section-specific CSV tables.
+    cls_rows = _parse_csv(tables["site_classification.csv"])
+    assert cls_rows[0][:4] == ["site_id", "n_samples", "n_positive", "prevalence"]
+    assert len(cls_rows) == 3
+
+    surv_rows = _parse_csv(tables["site_survival.csv"])
+    assert surv_rows[0][:5] == ["site_id", "n_samples", "n_events", "event_rate", "c_index"]
+    assert len(surv_rows) == 3
+
+    dca_rows = _parse_csv(tables["decision_curve.csv"])
+    assert dca_rows[0] == [
+        "threshold",
+        "net_benefit_model",
+        "net_benefit_all",
+        "net_benefit_none",
+        "net_interventions_avoided_per_100",
+    ]
+    assert len(dca_rows) == 5
+
+    sdca_rows = _parse_csv(tables["survival_decision_curve.csv"])
+    assert sdca_rows[0] == dca_rows[0]
+    assert len(sdca_rows) == 5
+
+    cal_rows = _parse_csv(tables["calibration_bins.csv"])
+    assert cal_rows[0] == ["bin_index", "count", "mean_confidence", "observed_accuracy"]
+    assert len(cal_rows) == 6
+
+    scal_rows = _parse_csv(tables["survival_calibration_bins.csv"])
+    assert scal_rows[0] == [
+        "bin_index",
+        "n_samples",
+        "n_events_by_horizon",
+        "mean_predicted_event_probability",
+        "km_observed_event_probability",
+    ]
+    assert len(scal_rows) >= 2
+
+    sig_rows = _parse_csv(tables["signal_audit_features.csv"])
+    assert sig_rows[0][:2] == ["feature_name", "within_site_auroc"]
+    assert len(sig_rows) == 3
+
+    miss_rows = _parse_csv(tables["cohort_missingness.csv"])
+    assert miss_rows[0] == ["scope", "field_name", "missing_rate", "missingness_gap"]
+    assert any(row[0] == "overall" for row in miss_rows[1:])
+
 
 def test_blocking_failures_and_warning_propagation() -> None:
     failed_manifest = build_run_manifest(
@@ -697,3 +742,278 @@ def test_atomic_writers_and_overwrite_guards(tmp_path: Path) -> None:
     write_audit_report_json(report, json_path, overwrite=True)
     write_audit_report_markdown(report, md_path, overwrite=True)
     write_audit_report_csv_dir(report, csv_dir, overwrite=True)
+
+
+def test_ca001_minimal_and_empty_manifests_do_not_falsely_verify() -> None:
+    bare_manifest = {
+        "schema": "pynumbra.run_manifest",
+        "schema_version": "0.1.0",
+        "run_id": "bare_01",
+        "workflow": "eval.bare",
+        "status": "completed",
+        "seed": None,
+        "split_digest": None,
+        "model": None,
+        "input_digests": {},
+        "environment": {},
+        "findings": [],
+        "limitations": [],
+    }
+    r_bare = build_audit_report(
+        report_id="ca001_bare",
+        title="Bare Completed Manifest",
+        run_manifests=[bare_manifest],
+    )
+    by_id_bare = {item.item_id: item for item in r_bare.checklist}
+    for item_id in ("TRIPOD-AI-12", "CLAIM-15", "CLAIM-22", "FUTURE-AI-T1"):
+        assert by_id_bare[item_id].status == "requires_human_review"
+
+    empty_manifest = {
+        **bare_manifest,
+        "run_id": "empty_01",
+        "status": "empty",
+        "seed": 42,
+        "split_digest": "a" * 64,
+        "model": {"name": "m"},
+        "input_digests": {"x": "b" * 64},
+        "environment": {"python": "3.11"},
+    }
+    r_empty = build_audit_report(
+        report_id="ca001_empty",
+        title="Empty Status Manifest",
+        run_manifests=[empty_manifest],
+    )
+    by_id_empty = {item.item_id: item for item in r_empty.checklist}
+    for item_id in ("TRIPOD-AI-12", "CLAIM-15", "CLAIM-22", "FUTURE-AI-T1"):
+        assert by_id_empty[item_id].status == "requires_human_review"
+
+    # split_digest alone still does not verify CLAIM-15 without cohort_audit.
+    split_only = {**bare_manifest, "run_id": "split_01", "split_digest": "c" * 64, "seed": 7}
+    r_split = build_audit_report(
+        report_id="ca001_split",
+        title="Split Without Cohort Audit",
+        run_manifests=[split_only],
+    )
+    by_id_split = {item.item_id: item for item in r_split.checklist}
+    assert by_id_split["TRIPOD-AI-12"].status == "verified"
+    assert by_id_split["CLAIM-15"].status == "requires_human_review"
+    assert "cohort_audit" in by_id_split["CLAIM-15"].rationale
+    assert by_id_split["CLAIM-22"].status == "requires_human_review"
+    assert by_id_split["FUTURE-AI-T1"].status == "requires_human_review"
+
+    # Missing seed with completed manifest + env + digests keeps TRIPOD-AI-12 unverified.
+    no_seed = {
+        **bare_manifest,
+        "run_id": "noseed_01",
+        "split_digest": "d" * 64,
+        "environment": {"python": "3.11"},
+        "input_digests": {"x": "e" * 64},
+    }
+    r_noseed = build_audit_report(
+        report_id="ca001_noseed",
+        title="No Seed",
+        run_manifests=[no_seed],
+    )
+    by_id_noseed = {item.item_id: item for item in r_noseed.checklist}
+    assert by_id_noseed["TRIPOD-AI-12"].status == "requires_human_review"
+    assert "missing seed" in by_id_noseed["TRIPOD-AI-12"].rationale
+    assert by_id_noseed["CLAIM-22"].status == "verified"
+    assert by_id_noseed["FUTURE-AI-T1"].status == "verified"
+
+    # Missing environment keeps CLAIM-22 unverified; missing split_digest keeps TRIPOD-AI-12.
+    no_env_or_split = {
+        **bare_manifest,
+        "run_id": "noenv_01",
+        "seed": 11,
+        "model": {"name": "m"},
+    }
+    r_noenv = build_audit_report(
+        report_id="ca001_noenv",
+        title="No Env Or Split",
+        run_manifests=[no_env_or_split],
+    )
+    by_id_noenv = {item.item_id: item for item in r_noenv.checklist}
+    assert by_id_noenv["CLAIM-22"].status == "requires_human_review"
+    assert "missing environment" in by_id_noenv["CLAIM-22"].rationale
+    assert by_id_noenv["TRIPOD-AI-12"].status == "requires_human_review"
+    assert "missing split_digest" in by_id_noenv["TRIPOD-AI-12"].rationale
+    assert by_id_noenv["FUTURE-AI-T1"].status == "verified"
+
+
+def test_ca002_empty_and_wrong_typed_known_sections() -> None:
+    report = build_audit_report(
+        report_id="ca002_empty",
+        title="Empty Known Sections",
+        task_type="classification",
+        cohort_audit={},
+        signal_audit={},
+        external_validation={},
+        site_classification={},
+        site_survival={},
+        calibration={},
+        survival_calibration={},
+        recalibration={},
+        decision_curve={},
+        survival_decision_curve={},
+        perturbation_stability={},
+        decision_flip_audit={},
+        attribution_sanity={},
+    )
+    assert report.to_dict()["checklist_summary"]["verified"] == 0
+    assert report.to_dict()["checklist_summary"]["failed"] == 0
+
+    with pytest.raises(ContractViolationError, match="duplicate_case_ids"):
+        build_audit_report(
+            report_id="ca002_bad1",
+            title="Bad",
+            cohort_audit={"duplicate_case_ids": "C01"},
+        )
+    with pytest.raises(ContractViolationError, match="duplicate_case_ids"):
+        build_audit_report(
+            report_id="ca002_bad1b",
+            title="Bad",
+            cohort_audit={"duplicate_case_ids": [123]},
+        )
+    with pytest.raises(ContractViolationError, match="cross_site_patient_ids"):
+        build_audit_report(
+            report_id="ca002_bad2",
+            title="Bad",
+            cohort_audit={"cross_site_patient_ids": "P01"},
+        )
+    with pytest.raises(ContractViolationError, match="site_missingness"):
+        build_audit_report(
+            report_id="ca002_bad2b",
+            title="Bad",
+            cohort_audit={"site_missingness": {"SITE_A": "bad"}},
+        )
+    with pytest.raises(ContractViolationError, match="converged"):
+        build_audit_report(
+            report_id="ca002_bad3",
+            title="Bad",
+            calibration={"converged": "false"},
+        )
+    with pytest.raises(ContractViolationError, match="converged"):
+        build_audit_report(
+            report_id="ca002_bad4",
+            title="Bad",
+            recalibration={"converged": "false"},
+        )
+    with pytest.raises(ContractViolationError, match="passed_signed_check"):
+        build_audit_report(
+            report_id="ca002_bad5",
+            title="Bad",
+            attribution_sanity={"passed_signed_check": "false"},
+        )
+    with pytest.raises(ContractViolationError, match="unsigned_input_artifact_detected"):
+        build_audit_report(
+            report_id="ca002_bad6",
+            title="Bad",
+            attribution_sanity={"unsigned_input_artifact_detected": "true"},
+        )
+
+
+def test_ca003_to_dict_mutation_does_not_corrupt_report_or_digest() -> None:
+    manifest = build_run_manifest(
+        run_id="mut_01",
+        workflow="eval.mut",
+        status="completed",
+        parameters={"nested": {"flag": True}},
+        input_digests={"data": "a" * 64},
+    )
+    report = build_audit_report(
+        report_id="ca003_mut",
+        title="Immutability Check",
+        run_manifests=[manifest],
+        extra_sections={"custom": {"items": [1, 2, {"k": "v"}]}},
+    )
+    digest_before = report.content_digest()
+    json_before = report.to_json()
+
+    mutated = report.to_dict()
+    mutated["run_manifests"][0]["parameters"]["nested"]["flag"] = False
+    mutated["sections"]["custom"]["items"][2]["k"] = "tampered"
+    mutated["sections"]["custom"]["items"].append(999)
+
+    assert report.content_digest() == digest_before
+    assert report.to_json() == json_before
+
+
+def test_ca005_malformed_nested_csv_fields_rejected() -> None:
+    with pytest.raises(ContractViolationError, match="site_summaries"):
+        build_audit_report(
+            report_id="ca005_1",
+            title="Bad",
+            site_classification={"site_summaries": "bad"},
+        )
+    with pytest.raises(ContractViolationError, match=r"site_summaries\[0\]"):
+        build_audit_report(
+            report_id="ca005_2",
+            title="Bad",
+            site_survival={"site_summaries": ["not-a-map"]},
+        )
+    with pytest.raises(ContractViolationError, match="bins"):
+        build_audit_report(
+            report_id="ca005_3",
+            title="Bad",
+            survival_calibration={"bins": [123]},
+        )
+    with pytest.raises(ContractViolationError, match="feature_reports"):
+        build_audit_report(
+            report_id="ca005_4",
+            title="Bad",
+            signal_audit={"feature_reports": "bad"},
+        )
+    with pytest.raises(ContractViolationError, match="bin_confidences"):
+        build_audit_report(
+            report_id="ca005_5",
+            title="Bad",
+            calibration={"bin_counts": [1, 2], "bin_confidences": "bad"},
+        )
+    with pytest.raises(ContractViolationError, match="net_benefit_model"):
+        build_audit_report(
+            report_id="ca005_6",
+            title="Bad",
+            decision_curve={"thresholds": [0.5], "net_benefit_model": "bad"},
+        )
+    with pytest.raises(ContractViolationError, match="net_interventions_avoided_per_100"):
+        build_audit_report(
+            report_id="ca005_7",
+            title="Bad",
+            survival_decision_curve={
+                "thresholds": [0.5],
+                "net_interventions_avoided_per_100": 123,
+            },
+        )
+    # Direct AuditReport construction also rejects malformed CSV structures loudly.
+    raw_report = AuditReport(
+        report_id="ca005_direct",
+        title="Direct",
+        task_type="classification",
+        sections={"site_classification": {"site_summaries": ["bad"]}},
+    )
+    with pytest.raises(ContractViolationError, match=r"site_summaries\[0\]"):
+        raw_report.to_csv_tables()
+
+
+def test_ca006_zero_dim_numpy_array_normalization() -> None:
+    report = build_audit_report(
+        report_id="ca006_0d",
+        title="0-D NumPy Array",
+        extra_sections={
+            "scalars": {
+                "float_0d": np.array(2.5),
+                "nan_0d": np.array(float("nan")),
+                "int_0d": np.array(9),
+                "bool_0d": np.array(True),
+                "str_0d": np.array("ok"),
+            }
+        },
+    )
+    scalars = report.to_dict()["sections"]["scalars"]
+    assert scalars == {
+        "bool_0d": True,
+        "float_0d": 2.5,
+        "int_0d": 9,
+        "nan_0d": None,
+        "str_0d": "ok",
+    }

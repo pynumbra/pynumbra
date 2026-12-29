@@ -79,12 +79,21 @@ inside `artifacts/` would violate PyNumbra's enforced layering rule tested in
      logical role/flag are stored.
 
 4. **Honest four-state reporting-checklist semantics:**
-   - Checklist items map actual supplied artifacts to key requirements across
-     **TRIPOD+AI (BMJ 2024)**, **CLAIM 2024**, **FUTURE-AI (BMJ 2025)**, and
-     **PROBAST+AI (BMJ 2025)** using four explicit states:
+   - Checklist items map actual supplied artifacts to representative topic
+     identifiers inspired by **TRIPOD+AI (BMJ 2024)**, **CLAIM 2024**,
+     **FUTURE-AI (BMJ 2025)**, and **PROBAST+AI (BMJ 2025)** (not a line-by-line
+     official submission checklist) using four explicit states:
      - `verified`: concrete machine-verifiable evidence was supplied without
        blocking failures (any associated warning `finding_codes` are attached
-       transparently in both the item record and rationale).
+       transparently in both the item record and rationale). Manifest-backed
+       items require `status == "completed"` manifests plus relevant fields:
+       `TRIPOD-AI-12` requires `seed` and `split_digest`; `CLAIM-15` requires
+       `cohort_audit` (`split_digest` alone does not verify duplicate-record
+       exclusion); `CLAIM-22` requires non-empty `environment` and
+       `input_digests` or `seed`; and `FUTURE-AI-T1` requires non-empty
+       `input_digests` or `model`. Known contract sections require at least one
+       expected evidence key (empty `{}` sections remain
+       `requires_human_review`).
      - `failed`: concrete computational failure was detected
        (`run_manifest.status == "failed"`, cohort `duplicate_case_ids` or
        `cross_site_patient_ids`, `error`/`critical` findings in the relevant
@@ -94,9 +103,10 @@ inside `artifacts/` would violate PyNumbra's enforced layering rule tested in
      - `not_applicable`: explicitly excluded by the declared `task_type` with
        no conflicting section evidence supplied.
      - `requires_human_review`: manuscript-prose, ethics, eligibility,
-       intended-use, and governance items (`machine_verifiable=False`), as well
-       as any unprovided machine-verifiable item. `verified` is never
-       fabricated on missing or incomplete evidence.
+       intended-use, and governance items (`machine_verifiable=False`),
+       manifests with `status == "empty"`, incomplete manifests or empty known
+       sections, and any unprovided machine-verifiable item. `verified` is
+       never fabricated on missing or incomplete evidence.
 
 ## Consequences
 

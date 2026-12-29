@@ -2659,8 +2659,11 @@ def _load_json_object(path: Path, label: str) -> dict[str, Any]:
         raise InputError(f"Input JSON path for {label} is a directory.")
     try:
         raw_text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise InputError(f"Input file for {label} is not valid UTF-8 text.") from exc
     except OSError as exc:
-        raise InputError(f"Could not read JSON file for {label}: {exc}") from exc
+        detail = exc.strerror or type(exc).__name__
+        raise InputError(f"Could not read JSON file for {label}: {detail}.") from exc
     try:
         payload = json.loads(raw_text)
     except json.JSONDecodeError as exc:
