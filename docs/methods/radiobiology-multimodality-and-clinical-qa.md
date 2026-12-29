@@ -39,14 +39,19 @@ Covers the pure-NumPy and DICOM/RT extensions added under `core/`, `imaging/`, `
 
 ## 5. Known Limitations
 
-- Pure-NumPy 3D GLCM uses 6-connected axial/orthogonal offsets (`dz/dy/dx` unit steps) rather than full 26-connected multi-distance interpolation; users needing full IBSI wavelets/LoG filters should pair with a dedicated radiomics backend.
+- Pure-NumPy 3D GLCM uses 6-connected axial/orthogonal offsets (`(0, 0, 1)`, `(0, 1, 0)`, `(1, 0, 0)`, symmetric, merged, unweighted) rather than IBSI-1 13-direction 26-connected (`IAZD`) or multi-distance interpolation; `glcm_homogeneity` implements inverse difference `1 / (1 + |i - j|)` (`IB1Z`). Users needing full IBSI wavelets/LoG filters should pair with a dedicated radiomics backend.
+- Verified IBSI-1 digital phantom intentional definitional deltas (`tests/reference/test_radiomics_ibsi1_parity.py`, 5×4×4 voxels at `2.0 × 2.0 × 2.0 mm`, 74 active ROI voxels, `bin_width=1.0`):
+  - `fo_kurtosis` computes Pearson (raw) kurtosis rather than IBSI-1 excess kurtosis (`IPH6`), so `fo_kurtosis - 3.0 == IPH6` (`-0.3546` vs. consensus mode `-0.355`).
+  - `fo_energy` multiplies by voxel volume (`sum(x^2) * vox_vol_mm3`, units `intensity^2*mm^3`) rather than IBSI-1 unweighted energy `N8CA` (`4536.0 / 8.0 == 567.0`).
+  - `shape_surface_area_mm2` (`488.0 mm^2`), `shape_surface_to_volume_ratio` (`0.824 mm^-1`), and `shape_sphericity` (`0.699`) use an axis-aligned exposed voxel-face mesh rather than IBSI-1 marching-cubes meshes (`C0JK`: `388`, `2PR5`: `0.698`, `QCFX`: `0.843`); voxel-count volume matches `YEKZ` exactly (`shape_volume_cc * 1000.0 == 592.0 mm^3`).
+  - Matching statistics agree exactly with hand-derived ground truth and IBSI-1 3-sig-fig consensus modes: `fo_mean` (`Q4LE`: `2.149` vs. `2.15`), `fo_std**2` (`ECT3`, `ddof=0`: `3.045` vs. `3.05`), `fo_skewness` (`KE2A`: `1.084` vs. `1.08`), `fo_median` (`Y12H`: `1`), `fo_p10` (`QG58`: `1`), `fo_p90` (`8DWT`: `4`), `fo_iqr` (`SALO`: `3`), and `fo_entropy` (`TLU2`, base-2 bits: `1.266` vs. `1.27`).
 - Multimodal radiomics features are extracted on the native grid; resample modalities to a common grid explicitly before comparison when acquisition spacing differs markedly.
 - `compute_gamma_index` searches integer voxel offsets within `dta_mm * search_radius_factor` without sub-voxel dose interpolation.
 - `load_cbioportal_study_json` maps standard `SEX`, `HPV*`, and `CLINICAL_STAGE` attributes heuristically and preserves unmapped numeric strings via float parsing (`NaN` otherwise).
 
 ## 6. Validation Evidence & References
 
-- Analytical known-answer, rejection contract, and SimpleITK reference parity tests in `tests/unit/test_radiobiology_nomenclature_and_radiomics.py`, `tests/scientific/test_dvf_gamma_decision_and_competing_risks.py`, `tests/scientific/test_multimodality_dicom_seg_and_datasets.py`, and `tests/reference/test_simpleitk_parity.py`.
+- Analytical known-answer, rejection contract, SimpleITK reference parity, and IBSI-1 digital phantom benchmark tests in `tests/unit/test_radiobiology_nomenclature_and_radiomics.py`, `tests/scientific/test_dvf_gamma_decision_and_competing_risks.py`, `tests/scientific/test_multimodality_dicom_seg_and_datasets.py`, `tests/reference/test_simpleitk_parity.py`, `tests/reference/test_radiomics_ibsi1_parity.py`, and `tests/reference/test_dca_dcurves_parity.py`.
 - Preprocessing, multimodal radiomics, and identifier sanitization tests in `tests/unit/test_contour_perturbation_and_preprocessing.py` and `tests/unit/test_multimodal_radiomics_and_roi_attribution.py`.
 - Smoke-validated against public TCIA (`Vestibular-Schwannoma-SEG`, `NSCLC-Radiomics`) and cBioPortal (`hnsc_tcga`) artifacts.
 - References: AAPM TG-263 (Mayo et al., *Med Phys* 2018); Low et al. Gamma evaluation (*Med Phys* 1998); Vickers & Elkin Decision Curve Analysis (*Med Decis Making* 2006); Zwanenburg et al. IBSI (*Radiology* 2020).

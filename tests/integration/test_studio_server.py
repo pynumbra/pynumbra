@@ -4552,6 +4552,31 @@ def test_studio_cross_folder_append_prevents_pat_cluster_collision_and_sanitizes
     assert "img 2.dcm" not in sanitized_spaces
     assert "<dicom_dir>/<dicom_file>" in sanitized_spaces
 
+    # CA-009: quoted relative subpaths with spaces and no root prefix (single/double, .dcm/.DCM)
+    sanitized_rel_single = StudioWorkspace._sanitize_batch_error(
+        "Failed reading 'DOE ALICE/slice 1.dcm' during decode",
+        str(folder_a),
+    )
+    assert sanitized_rel_single == "Failed reading '<dicom_file>' during decode"
+
+    sanitized_rel_double = StudioWorkspace._sanitize_batch_error(
+        'Failed reading "MR BOB/img 2.DCM" during decode',
+        str(folder_a),
+    )
+    assert sanitized_rel_double == 'Failed reading "<dicom_file>" during decode'
+
+    sanitized_multi_quote = StudioWorkspace._sanitize_batch_error(
+        f"Mismatch between '{folder_a}/PAT ONE/a 1.dcm', 'DOE ALICE/slice 1.dcm', "
+        'and "MR BOB/img 2.DCM" (code 42)',
+        str(folder_a),
+    )
+    assert sanitized_multi_quote == (
+        "Mismatch between '<dicom_dir>/<dicom_file>', '<dicom_file>', "
+        'and "<dicom_file>" (code 42)'
+    )
+    for leaked in (str(folder_a), "PAT ONE", "DOE ALICE", "MR BOB", ".dcm", ".DCM"):
+        assert leaked not in sanitized_multi_quote
+
     # CA-006: default load without ct_series prefers FoR-matched RTSTRUCT inside the same study
     for_dir = tmp_path / "for_match_test"
     ids_ok = _write_patient_ct_with_optional_rtstruct(

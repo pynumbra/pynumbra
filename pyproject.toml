@@ -87,6 +87,7 @@ docs = [
     "sphinx-copybutton>=0.5",
 ]
 reference = [
+    "dcurves>=1.1.7; python_version < '3.14'",
     "lifelines>=0.30",
     "nibabel>=5.0",
     "scikit-learn>=1.5",
@@ -154,7 +155,7 @@ filterwarnings = [
     "ignore:'collections\\.abc\\.ByteString' is deprecated:DeprecationWarning:pydicom\\..*",
 ]
 markers = [
-    "reference: cross-validation tests against third-party reference libraries (SimpleITK, nibabel, scikit-learn, lifelines)",
+    "reference: cross-validation tests against third-party reference libraries (SimpleITK, nibabel, scikit-learn, lifelines, dcurves)",
 ]
 
 [tool.coverage.run]

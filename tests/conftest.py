@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ _REFERENCE_REQUIREMENTS: tuple[tuple[str, str], ...] = (
     ("lifelines", "lifelines"),
     ("nibabel", "nibabel"),
     ("scikit-learn", "sklearn.linear_model"),
+    *((("dcurves", "dcurves"),) if sys.version_info < (3, 14) else ()),
 )
 
 

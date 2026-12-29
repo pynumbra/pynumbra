@@ -1946,13 +1946,13 @@ class StudioWorkspace:
             flags=re.IGNORECASE,
         )
         cleaned = re.sub(
-            r"(?:[A-Za-z]:)?[/\\][^\r\n'\",;:)\]]*?\.dcm\b",
+            r"(?<=['\"])[^'\"\r\n]*\.dcm\b",
             "<dicom_file>",
             cleaned,
             flags=re.IGNORECASE,
         )
         cleaned = re.sub(
-            r"(?<=['\"])[^'\"\r\n]*\.dcm\b",
+            r"(?:[A-Za-z]:)?[/\\][^\r\n'\",;:)\]]*?\.dcm\b",
             "<dicom_file>",
             cleaned,
             flags=re.IGNORECASE,
