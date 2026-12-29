@@ -47,7 +47,7 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
   - Volumetric segmentation metrics (Dice, face-area-weighted Surface Dice, HD95, ASD, volume error, empty-mask handling, spatial error maps) and patient-clustered bootstrap `CohortResult` (`pynumbra.evaluation`).
   - Domain-agnostic multi-instance 3D morphometry (`analyze_mask_instances`), size-stratified instance segmentation evaluation (`evaluate_instance_segmentation`), declarative decision-flip auditing (`audit_decision_flips`), and safe thin `nnU-Net v2`/MONAI Bundle adapters (`NNUNetV2Adapter`, `MonaiBundleAdapter`, `ADR-0025`), plus interactive **Notebook 14**.
   - Integrated Gradients with completeness convergence delta, controlled spatial occlusion with matched random controls, BALD ensemble uncertainty, ECE/Brier calibration, and AURC risk-coverage (`pynumbra.analysis`).
-  - Reproducible `RunManifest` with SHA-256 `cache_key()` and `completed`/`failed`/`empty` status semantics, plus interactive **Notebooks 05–08**.
+  - Reproducible `RunManifest` with SHA-256 `cache_key()` and `completed`/`failed`/`empty` status semantics, deterministic publication-grade `AuditReport` with honest four-state reporting-checklist provenance across TRIPOD+AI (BMJ 2024), CLAIM 2024, FUTURE-AI (BMJ 2025), and PROBAST+AI (BMJ 2025) (`pynumbra.artifacts.report`, `pynumbra report` CLI, `ADR-0028`), plus interactive **Notebooks 05–08**.
   - **Remaining for `0.2.0`:** Hardening against eclectic real-world public DICOM collections (e.g., compressed transfer syntaxes and messy RT edge cases) and `nnU-Net v2` inference parity spikes (`MonaiSlidingWindowAdapter` `[monai]` extra now implemented).
 
 ### Upcoming Planned Milestones

@@ -31,5 +31,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0025](0025-multi-instance-morphometry-decision-flip-audit-and-external-seg-adapters.md) | Domain-agnostic multi-instance 3D morphometry, size-stratified instance evaluation, decision-flip auditing, and safe external segmentation adapters | Accepted |
 | [0026](0026-domain-agnostic-cohort-integrity-auditing.md) | Domain-agnostic pre-modeling cohort integrity auditing | Accepted |
 | [0027](0027-survival-external-recalibration-multisite-and-dca.md) | External survival recalibration, multi-site survival evaluation, and survival decision curve analysis | Accepted |
+| [0028](0028-audit-report-and-reporting-checklist-provenance.md) | AuditReport and reporting-checklist provenance | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

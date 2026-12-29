@@ -7,7 +7,7 @@ verified against `pynumbra --help` and each subcommand's `--help`.
 ## Invocation & Top-Level Flags
 
 ```text
-pynumbra [-h] [--version] {discover,ct,tcia,rt,studio} ...
+pynumbra [-h] [--version] {discover,ct,tcia,rt,studio,report} ...
 ```
 
 | Flag | Description |
@@ -38,6 +38,7 @@ pynumbra [-h] [--version] {discover,ct,tcia,rt,studio} ...
 | `pynumbra rt dvh` | Rasterize an `RTSTRUCT` ROI onto an `RTDOSE` grid and compute a cumulative DVH. | Yes |
 | `pynumbra rt export-slicer` | Align a DICOM directory (`CT`/`MR`/`PT` + optional `RTSTRUCT`/`RTDOSE`/`SEG`) and export a NIfTI-1 bundle + `case.manifest.json`. | Yes |
 | `pynumbra studio` | Launch or export a localhost PyNumbra Studio session. | Export via `--export-demo` |
+| `pynumbra report` | Compile a deterministic `AuditReport` and reporting checklists from serialized JSON artifacts. | Yes (stdout or `--json`) |
 
 ## Shared TCIA Input Options
 
@@ -276,6 +277,58 @@ pynumbra studio [-h]
 | `--host` | str | `127.0.0.1` | Host interface to bind when serving Studio. |
 | `--port` | int | `8765` | Port to bind when serving Studio. |
 | `--open-browser` | bool flag | `False` | Open the local Studio URL in the default browser after startup. |
+
+## `pynumbra report`
+
+Compile a deterministic `AuditReport` (`pynumbra.artifacts.report.AuditReport`)
+and reporting-checklist provenance (across TRIPOD+AI (BMJ 2024), CLAIM 2024,
+FUTURE-AI (BMJ 2025), and PROBAST+AI (BMJ 2025)) from serialized JSON
+artifacts. When none of `--json`, `--markdown`, or `--csv-dir` is given,
+canonical JSON is written to `stdout`.
+
+```text
+pynumbra report [-h] --report-id REPORT_ID --title TITLE
+                [--task-type {unspecified,classification,survival,segmentation,dose,multimodal,extraction}]
+                [--manifest MANIFEST] [--cohort-audit COHORT_AUDIT]
+                [--signal-audit SIGNAL_AUDIT]
+                [--external-validation EXTERNAL_VALIDATION]
+                [--site-classification SITE_CLASSIFICATION]
+                [--site-survival SITE_SURVIVAL]
+                [--calibration CALIBRATION]
+                [--survival-calibration SURVIVAL_CALIBRATION]
+                [--recalibration RECALIBRATION]
+                [--decision-curve DECISION_CURVE]
+                [--survival-decision-curve SURVIVAL_DECISION_CURVE]
+                [--perturbation-stability PERTURBATION_STABILITY]
+                [--decision-flip-audit DECISION_FLIP_AUDIT]
+                [--attribution-sanity ATTRIBUTION_SANITY]
+                [--json JSON_OUT] [--markdown MARKDOWN]
+                [--csv-dir CSV_DIR] [--overwrite]
+```
+
+| Option | Type / Choices | Default | Description |
+| --- | --- | --- | --- |
+| `--report-id REPORT_ID` | str | required | Pseudonymous report identifier matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. |
+| `--title TITLE` | str | required | Human-readable audit report title. |
+| `--task-type` | `{unspecified,classification,survival,segmentation,dose,multimodal,extraction}` | `unspecified` | Declared task type for `not_applicable` checklist gating. |
+| `--manifest MANIFEST` | path (repeatable) | `[]` | Path to a serialized `RunManifest` JSON file. |
+| `--cohort-audit COHORT_AUDIT` | path | `None` | Path to `CohortAuditResult` JSON file. |
+| `--signal-audit SIGNAL_AUDIT` | path | `None` | Path to `SignalAuditResult` JSON file. |
+| `--external-validation EXTERNAL_VALIDATION` | path | `None` | Path to `ExternalValidationReport` JSON file. |
+| `--site-classification SITE_CLASSIFICATION` | path | `None` | Path to `SiteGeneralizationReport` JSON file. |
+| `--site-survival SITE_SURVIVAL` | path | `None` | Path to `SiteSurvivalResult` JSON file. |
+| `--calibration CALIBRATION` | path | `None` | Path to `CalibrationResult` JSON file. |
+| `--survival-calibration SURVIVAL_CALIBRATION` | path | `None` | Path to `SurvivalCalibrationResult` JSON file. |
+| `--recalibration RECALIBRATION` | path | `None` | Path to recalibrator JSON file. |
+| `--decision-curve DECISION_CURVE` | path | `None` | Path to `DecisionCurveResult` JSON file. |
+| `--survival-decision-curve SURVIVAL_DECISION_CURVE` | path | `None` | Path to `SurvivalDecisionCurveResult` JSON file. |
+| `--perturbation-stability PERTURBATION_STABILITY` | path | `None` | Path to `PerturbationStabilityResult` JSON file. |
+| `--decision-flip-audit DECISION_FLIP_AUDIT` | path | `None` | Path to `DecisionFlipAuditResult` JSON file. |
+| `--attribution-sanity ATTRIBUTION_SANITY` | path | `None` | Path to `AttributionSanityResult` JSON file. |
+| `--json JSON_OUT` | path | `None` | Write canonical JSON audit report to this path. |
+| `--markdown MARKDOWN` | path | `None` | Write Markdown audit report to this path. |
+| `--csv-dir CSV_DIR` | path | `None` | Write RFC-4180 CSV tables into this directory. |
+| `--overwrite` | bool flag | `False` | Overwrite existing output files. |
 
 ## Privacy Contract for `--json` Outputs
 

@@ -28,6 +28,12 @@ from numpy.typing import NDArray
 from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.hashing import sha256_file
 from pynumbra.artifacts.manifest import CaseManifest, write_json_atomic, write_manifest
+from pynumbra.artifacts.report import (
+    build_audit_report,
+    write_audit_report_csv_dir,
+    write_audit_report_json,
+    write_audit_report_markdown,
+)
 from pynumbra.artifacts.run_manifest import build_run_manifest
 from pynumbra.core.cohort_audit import CohortRow, audit_cohort_integrity
 from pynumbra.core.dvh import compute_dvh
@@ -513,6 +519,82 @@ def _build_parser() -> argparse.ArgumentParser:
         "--open-browser",
         action="store_true",
         help="Open the local Studio URL in the default browser after starting the server.",
+    )
+
+    report_p = subparsers.add_parser(
+        "report",
+        help="Compile a deterministic AuditReport and reporting checklists from JSON artifacts.",
+    )
+    report_p.add_argument(
+        "--report-id",
+        required=True,
+        help="Pseudonymous report identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.",
+    )
+    report_p.add_argument(
+        "--title",
+        required=True,
+        help="Human-readable audit report title.",
+    )
+    report_p.add_argument(
+        "--task-type",
+        choices=(
+            "unspecified",
+            "classification",
+            "survival",
+            "segmentation",
+            "dose",
+            "multimodal",
+            "extraction",
+        ),
+        default="unspecified",
+        help="Declared task type for not_applicable checklist gating (default: unspecified).",
+    )
+    report_p.add_argument(
+        "--manifest",
+        action="append",
+        default=[],
+        type=Path,
+        help="Path to a serialized RunManifest JSON file (repeatable).",
+    )
+    for flag, help_text in (
+        ("--cohort-audit", "Path to CohortAuditResult JSON file."),
+        ("--signal-audit", "Path to SignalAuditResult JSON file."),
+        ("--external-validation", "Path to ExternalValidationReport JSON file."),
+        ("--site-classification", "Path to SiteGeneralizationReport JSON file."),
+        ("--site-survival", "Path to SiteSurvivalResult JSON file."),
+        ("--calibration", "Path to CalibrationResult JSON file."),
+        ("--survival-calibration", "Path to SurvivalCalibrationResult JSON file."),
+        ("--recalibration", "Path to recalibrator JSON file."),
+        ("--decision-curve", "Path to DecisionCurveResult JSON file."),
+        ("--survival-decision-curve", "Path to SurvivalDecisionCurveResult JSON file."),
+        ("--perturbation-stability", "Path to PerturbationStabilityResult JSON file."),
+        ("--decision-flip-audit", "Path to DecisionFlipAuditResult JSON file."),
+        ("--attribution-sanity", "Path to AttributionSanityResult JSON file."),
+    ):
+        report_p.add_argument(flag, type=Path, default=None, help=help_text)
+    report_p.add_argument(
+        "--json",
+        dest="json_out",
+        type=Path,
+        default=None,
+        help="Write canonical JSON audit report to this path.",
+    )
+    report_p.add_argument(
+        "--markdown",
+        type=Path,
+        default=None,
+        help="Write Markdown audit report to this path.",
+    )
+    report_p.add_argument(
+        "--csv-dir",
+        type=Path,
+        default=None,
+        help="Write RFC-4180 CSV tables into this directory.",
+    )
+    report_p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing output files.",
     )
 
     return parser
@@ -2569,6 +2651,71 @@ def _handle_studio(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_json_object(path: Path, label: str) -> dict[str, Any]:
+    """Read a JSON object from ``path`` without leaking raw paths into reports."""
+    if not path.exists():
+        raise InputError(f"Input JSON file for {label} does not exist.")
+    if path.is_dir():
+        raise InputError(f"Input JSON path for {label} is a directory.")
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InputError(f"Could not read JSON file for {label}: {exc}") from exc
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise InputError(f"Invalid JSON in input for {label}: {exc.msg}") from exc
+    if not isinstance(payload, dict):
+        raise InputError(f"Input JSON for {label} must be a JSON object.")
+    return cast(dict[str, Any], payload)
+
+
+def _handle_report(args: argparse.Namespace) -> int:
+    manifests = [
+        _load_json_object(manifest_path, f"--manifest[{idx}]")
+        for idx, manifest_path in enumerate(cast(list[Path], args.manifest))
+    ]
+
+    def _opt(attr: str, flag: str) -> dict[str, Any] | None:
+        path = cast(Path | None, getattr(args, attr))
+        return _load_json_object(path, flag) if path is not None else None
+
+    report = build_audit_report(
+        report_id=str(args.report_id),
+        title=str(args.title),
+        task_type=str(args.task_type),
+        run_manifests=manifests,
+        cohort_audit=_opt("cohort_audit", "--cohort-audit"),
+        signal_audit=_opt("signal_audit", "--signal-audit"),
+        external_validation=_opt("external_validation", "--external-validation"),
+        site_classification=_opt("site_classification", "--site-classification"),
+        site_survival=_opt("site_survival", "--site-survival"),
+        calibration=_opt("calibration", "--calibration"),
+        survival_calibration=_opt("survival_calibration", "--survival-calibration"),
+        recalibration=_opt("recalibration", "--recalibration"),
+        decision_curve=_opt("decision_curve", "--decision-curve"),
+        survival_decision_curve=_opt("survival_decision_curve", "--survival-decision-curve"),
+        perturbation_stability=_opt("perturbation_stability", "--perturbation-stability"),
+        decision_flip_audit=_opt("decision_flip_audit", "--decision-flip-audit"),
+        attribution_sanity=_opt("attribution_sanity", "--attribution-sanity"),
+    )
+
+    wrote_any = False
+    if args.json_out is not None:
+        write_audit_report_json(report, args.json_out, overwrite=bool(args.overwrite))
+        wrote_any = True
+    if args.markdown is not None:
+        write_audit_report_markdown(report, args.markdown, overwrite=bool(args.overwrite))
+        wrote_any = True
+    if args.csv_dir is not None:
+        write_audit_report_csv_dir(report, args.csv_dir, overwrite=bool(args.overwrite))
+        wrote_any = True
+
+    if not wrote_any:
+        sys.stdout.write(report.to_json())
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the PyNumbra command-line interface and return an integer exit status."""
     parser = _build_parser()
@@ -2590,6 +2737,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_rt_command(args)
         if args.command == "studio":
             return _handle_studio(args)
+        if args.command == "report":
+            return _handle_report(args)
     except PyNumbraError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3

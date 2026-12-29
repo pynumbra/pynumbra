@@ -11,6 +11,17 @@ from pynumbra.artifacts.manifest import (
     CaseManifest,
     write_manifest,
 )
+from pynumbra.artifacts.report import (
+    AUDIT_REPORT_SCHEMA,
+    AUDIT_REPORT_SCHEMA_VERSION,
+    AuditReport,
+    ChecklistItem,
+    ChecklistStatus,
+    build_audit_report,
+    write_audit_report_csv_dir,
+    write_audit_report_json,
+    write_audit_report_markdown,
+)
 from pynumbra.artifacts.run_manifest import (
     RUN_MANIFEST_SCHEMA,
     RUN_MANIFEST_SCHEMA_VERSION,
@@ -21,19 +32,28 @@ from pynumbra.artifacts.run_manifest import (
 )
 
 __all__ = [
+    "AUDIT_REPORT_SCHEMA",
+    "AUDIT_REPORT_SCHEMA_VERSION",
     "MANIFEST_SCHEMA",
     "MANIFEST_SCHEMA_VERSION",
     "RUN_MANIFEST_SCHEMA",
     "RUN_MANIFEST_SCHEMA_VERSION",
+    "AuditReport",
     "CaseManifest",
+    "ChecklistItem",
+    "ChecklistStatus",
     "RunManifest",
     "RunStatus",
     "aggregate_sha256",
+    "build_audit_report",
     "build_run_manifest",
     "package_version",
     "sha256_array",
     "sha256_file",
     "software_environment",
+    "write_audit_report_csv_dir",
+    "write_audit_report_json",
+    "write_audit_report_markdown",
     "write_manifest",
     "write_run_manifest",
 ]
