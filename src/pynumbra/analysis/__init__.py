@@ -68,6 +68,7 @@ from pynumbra.analysis.representation import (
 from pynumbra.analysis.signal_audit import (
     FeatureSignalRecord,
     FitPredictFn,
+    GroupComparisonRecord,
     GroupSignalRecord,
     ShortcutTier,
     SignalAuditResult,
@@ -117,6 +118,7 @@ __all__ = [
     "FailureDiscoveryResult",
     "FeatureSignalRecord",
     "FitPredictFn",
+    "GroupComparisonRecord",
     "GroupSignalRecord",
     "IntegratedGradientsPlugin",
     "LayerChannelDiagnostics",

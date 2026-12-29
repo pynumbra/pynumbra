@@ -6,14 +6,18 @@ import json
 import numpy as np
 import pytest
 
+import pynumbra
 from pynumbra.analysis import (
     FeatureSignalRecord,
+    GroupComparisonRecord,
     GroupSignalRecord,
     SignalAuditResult,
     audit_feature_signals,
     default_balanced_ridge_scorer,
     find_exact_duplicate_features,
 )
+from pynumbra.artifacts.report import build_audit_report
+from pynumbra.core._metrics import benjamini_hochberg_fdr
 from pynumbra.core.findings import Finding
 from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import InputError
@@ -309,3 +313,251 @@ def test_audit_feature_signals_rejects_invalid_inputs_and_json_nan() -> None:
         min_stratum_samples=5,
     )
     assert json.loads(json.dumps(res_nan.to_dict(), allow_nan=False))["n_sites"] == 3
+
+
+def test_signal_audit_fdr_duplicate_non_inflation_eta2_and_findings() -> None:
+    assert pynumbra.GroupComparisonRecord is GroupComparisonRecord
+
+    rng = np.random.default_rng(2026)
+    n_per_site = 100
+    y_a = rng.binomial(1, 0.70, size=n_per_site)
+    y_b = rng.binomial(1, 0.30, size=n_per_site)
+    y = np.concatenate([y_a, y_b]).astype(np.int64)
+    sites = np.array(["SiteA"] * n_per_site + ["SiteB"] * n_per_site)
+
+    f_bio = rng.normal(0.0, 1.0, size=len(y)) + 2.0 * y
+    f_shortcut = np.where(sites == "SiteA", 6.0, -6.0) + 0.15 * y + rng.normal(0.0, 0.5, len(y))
+    f_noise = rng.normal(0.0, 1.0, size=len(y))
+
+    # Add 5 exact duplicates of f_noise; BH-FDR test count m MUST remain 3 (not 8).
+    mat = np.column_stack([f_bio, f_shortcut, f_noise] + [f_noise.copy() for _ in range(5)])
+    names = ("f_bio", "f_shortcut", "f_noise", *(f"f_noise_dup{i}" for i in range(5)))
+    table = FeatureTable(
+        modality="synth",
+        sample_ids=tuple(f"S{i:04d}" for i in range(len(y))),
+        patient_ids=tuple(f"SECRET_PAT_{i:04d}" for i in range(len(y))),
+        feature_names=names,
+        values=mat,
+    )
+
+    res = audit_feature_signals(table, y, sites)
+    by_name = {r.feature_name: r for r in res.feature_reports}
+
+    # Verify BH-FDR matches manual calculation over ONLY the 3 canonical features.
+    canon_names = ("f_bio", "f_shortcut", "f_noise")
+    canon_p = np.array([by_name[n].within_site_p_value for n in canon_names], dtype=np.float64)
+    expected_q = benjamini_hochberg_fdr(canon_p)
+    for cname, q_exp in zip(canon_names, expected_q, strict=True):
+        q_val = by_name[cname].fdr_q_value
+        p_val = by_name[cname].within_site_p_value
+        assert q_val is not None
+        assert p_val is not None
+        assert q_val == pytest.approx(float(q_exp), rel=1e-12)
+        assert q_val >= p_val - 1e-15
+
+    # Duplicates inherit exact canonical q-value.
+    for i in range(5):
+        assert by_name[f"f_noise_dup{i}"].duplicate_of == "f_noise"
+        assert by_name[f"f_noise_dup{i}"].fdr_q_value == by_name["f_noise"].fdr_q_value
+
+    # Rank eta2 decomposition cleanly separates biology from site shortcut.
+    bio_rec = by_name["f_bio"]
+    assert bio_rec.within_site_p_value is not None
+    assert bio_rec.label_rank_eta2 is not None
+    assert bio_rec.site_rank_eta2 is not None
+    assert bio_rec.raw_site_rank_eta2 is not None
+    assert bio_rec.within_site_p_value < 1e-6
+    assert bio_rec.label_rank_eta2 > 0.35
+    assert bio_rec.site_rank_eta2 < 0.05
+    assert bio_rec.raw_site_rank_eta2 > bio_rec.site_rank_eta2
+
+    sc_rec = by_name["f_shortcut"]
+    assert sc_rec.site_rank_eta2 is not None
+    assert sc_rec.label_rank_eta2 is not None
+    assert sc_rec.site_rank_eta2 > 0.50
+    assert sc_rec.site_rank_eta2 > sc_rec.label_rank_eta2
+    assert sc_rec.shortcut_tier == "scanner_shortcut_risk"
+    assert any(f.code == "site_rank_effect_dominates" for f in res.findings)
+
+    # Privacy check: zero raw patient IDs in JSON or Findings.
+    serialized = json.dumps(res.to_dict(), allow_nan=False)
+    assert "SECRET_PAT_" not in serialized
+    for finding in res.findings:
+        assert "SECRET_PAT_" not in finding.message
+
+
+def test_signal_audit_baseline_group_paired_bootstrap_and_pooled_vs_lso() -> None:
+    rng = np.random.default_rng(99)
+    n_patients = 80
+    # 2 rows per patient across 2 sites (no cross-site patient leakage).
+    pids = np.repeat(np.array([f"PRIVATE_ID_{i:03d}" for i in range(n_patients)]), 2)
+    y_pat = np.array([i % 2 for i in range(n_patients)], dtype=np.int64)
+    y = np.repeat(y_pat, 2)
+    sites = np.repeat(np.array(["SiteA"] * (n_patients // 2) + ["SiteB"] * (n_patients // 2)), 2)
+
+    f_strong = 2.0 * y + rng.normal(0.0, 0.8, size=len(y))
+    f_weak = 0.25 * y + rng.normal(0.0, 1.0, size=len(y))
+    f_weak2 = 0.20 * y + rng.normal(0.0, 1.0, size=len(y))
+
+    table = FeatureTable(
+        modality="synth",
+        sample_ids=tuple(f"CASE_{i:04d}" for i in range(len(y))),
+        patient_ids=tuple(pids.tolist()),
+        feature_names=("f_strong", "f_weak", "f_weak2"),
+        values=np.column_stack([f_strong, f_weak, f_weak2]),
+    )
+
+    res = audit_feature_signals(
+        table,
+        y,
+        sites,
+        feature_groups={
+            "WeakBase": ["f_weak"],
+            "WeakAlt": ["f_weak2"],
+            "StrongCand": ["f_strong"],
+        },
+        baseline_group="WeakBase",
+        compare_pooled_vs_lso=True,
+        n_inner_splits=4,
+        n_bootstrap=150,
+        ci_level=0.95,
+        seed=17,
+    )
+    assert res.baseline_group == "WeakBase"
+    groups = {g.group_name: g for g in res.group_reports}
+    for g in groups.values():
+        assert g.pooled_cv_auroc is not None
+        assert g.lso_vs_pooled_delta == pytest.approx(
+            g.pooled_lso_auroc - g.pooled_cv_auroc, abs=1e-12
+        )
+
+    # 3 lso_vs_pooled_cv + 2 candidate_vs_baseline comparisons.
+    cand_comps = {
+        (c.group_a, c.group_b): c
+        for c in res.group_comparisons
+        if c.comparison_kind == "candidate_vs_baseline"
+    }
+    lso_cv_comps = {
+        c.group_a: c for c in res.group_comparisons if c.comparison_kind == "lso_vs_pooled_cv"
+    }
+    assert set(cand_comps.keys()) == {("WeakAlt", "WeakBase"), ("StrongCand", "WeakBase")}
+    assert set(lso_cv_comps.keys()) == {"WeakBase", "WeakAlt", "StrongCand"}
+
+    strong_cmp = cand_comps[("StrongCand", "WeakBase")]
+    assert isinstance(strong_cmp, GroupComparisonRecord)
+    assert strong_cmp.clustered is True
+    assert strong_cmp.n_clusters == n_patients
+    assert strong_cmp.delta_auroc > 0.25
+    assert strong_cmp.ci_low > 0.0
+    assert strong_cmp.two_sided_p_value < 0.05
+
+    weak_cmp = cand_comps[("WeakAlt", "WeakBase")]
+    if weak_cmp.ci_low <= 0.0 <= weak_cmp.ci_high:
+        assert any(f.code == "group_comparison_not_significant" for f in res.findings)
+
+    # Strict JSON serialization + zero raw patient_id leakage + AuditReport compatibility.
+    payload = res.to_dict()
+    encoded = json.dumps(payload, allow_nan=False)
+    assert "PRIVATE_ID_" not in encoded
+    for finding in res.findings:
+        assert "PRIVATE_ID_" not in finding.message
+
+    report = build_audit_report(
+        report_id="signal_audit_test",
+        title="Signal Audit Statistical Inference Test",
+        signal_audit=res,
+        task_type="classification",
+    )
+    report_json = json.dumps(report.to_dict(), allow_nan=False)
+    assert "PRIVATE_ID_" not in report_json
+    assert report.sections["signal_audit"]["baseline_group"] == "WeakBase"
+    assert len(report.sections["signal_audit"]["group_comparisons"]) == 5
+
+
+def test_signal_audit_new_validations_and_cv_fallback_warning() -> None:
+    rng = np.random.default_rng(5)
+    mat = rng.normal(size=(16, 2))
+    # Only 2 positive patients while n_inner_splits=4 -> triggers explicit stratification fallback.
+    pids = tuple(f"P{i // 2:02d}" for i in range(16))
+    y = np.array([1, 1, 1, 1] + [0] * 12, dtype=np.int64)
+    sites = np.array(["A"] * 8 + ["B"] * 8)
+    table = FeatureTable(
+        modality="synth",
+        sample_ids=tuple(f"S{i:02d}" for i in range(16)),
+        patient_ids=pids,
+        feature_names=("f0", "f1"),
+        values=mat,
+    )
+
+    res = audit_feature_signals(
+        table,
+        y,
+        sites,
+        feature_groups={"G0": ["f0"], "G1": ["f1"]},
+        baseline_group="G0",
+        compare_pooled_vs_lso=True,
+        n_inner_splits=4,
+        n_bootstrap=30,
+        min_site_samples=4,
+        min_stratum_samples=2,
+        seed=0,
+    )
+    assert any(f.code == "pooled_cv_stratification_fallback" for f in res.findings)
+
+    # Validation rejections on new keyword-only arguments.
+    with pytest.raises(InputError, match="baseline_group"):
+        audit_feature_signals(table, y, sites, baseline_group="Missing")
+    with pytest.raises(InputError, match="baseline_group"):
+        audit_feature_signals(
+            table, y, sites, feature_groups={"G0": ["f0"]}, baseline_group="Missing"
+        )
+    with pytest.raises(InputError, match="baseline_group"):
+        audit_feature_signals(table, y, sites, feature_groups={"G0": ["f0"]}, baseline_group=" ")
+    with pytest.raises(InputError, match="compare_pooled_vs_lso"):
+        audit_feature_signals(table, y, sites, compare_pooled_vs_lso=1)  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="n_inner_splits"):
+        audit_feature_signals(table, y, sites, n_inner_splits=1)
+    with pytest.raises(InputError, match="n_bootstrap"):
+        audit_feature_signals(table, y, sites, n_bootstrap=5)
+    with pytest.raises(InputError, match="ci_level"):
+        audit_feature_signals(table, y, sites, ci_level=0.0)
+    with pytest.raises(InputError, match="seed"):
+        audit_feature_signals(table, y, sites, seed=True)  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="patient_ids"):
+        audit_feature_signals(table, y, sites, patient_ids=pids[:-1])
+    with pytest.raises(InputError, match="patient_ids"):
+        audit_feature_signals(table, y, sites, patient_ids=(" ",) * 16)
+
+    # Non-evaluable baseline group emits group_comparison_skipped warning.
+    res_skip = audit_feature_signals(
+        table,
+        y,
+        sites,
+        feature_groups={"Empty": ["does_not_exist"], "G0": ["f0"]},
+        baseline_group="Empty",
+        min_site_samples=4,
+        min_stratum_samples=2,
+    )
+    assert any(f.code == "group_comparison_skipped" for f in res_skip.findings)
+
+    # Shared valid OOF mask yielding single class skips comparison cleanly with warning.
+    call_count = {"n": 0}
+
+    def disjoint_site_nan_scorer(_xt: np.ndarray, _yt: np.ndarray, xv: np.ndarray) -> np.ndarray:
+        call_count["n"] += 1
+        # Make G0 NaN on SiteA and G1 NaN on SiteB -> empty intersection!
+        if call_count["n"] in (1, 4):
+            return np.full(xv.shape[0], np.nan, dtype=np.float64)
+        return np.linspace(0.0, 1.0, xv.shape[0], dtype=np.float64)
+
+    res_disjoint = audit_feature_signals(
+        table,
+        np.array([0, 1] * 8, dtype=np.int64),
+        sites,
+        feature_groups={"G0": ["f0"], "G1": ["f1"]},
+        baseline_group="G0",
+        fit_predict_fn=disjoint_site_nan_scorer,
+        min_site_samples=4,
+        min_stratum_samples=2,
+    )
+    assert any(f.code == "group_comparison_skipped" for f in res_disjoint.findings)

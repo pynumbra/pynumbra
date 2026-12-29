@@ -20,14 +20,19 @@ __all__ = [
     "CaseRecord",
     "CrossValidationFold",
     "CrossValidationPlan",
+    "NestedSplitFold",
+    "NestedSplitPlan",
     "SplitAssignment",
     "group_kfold_cases",
     "group_split_cases",
     "leave_site_out_splits",
+    "nested_splits",
 ]
 
 SplitName = Literal["train", "val", "test"]
+OuterSplitStrategy = Literal["leave_site_out", "group_kfold"]
 _SPLIT_NAMES: tuple[SplitName, ...] = ("train", "val", "test")
+_OUTER_STRATEGIES: frozenset[str] = frozenset({"leave_site_out", "group_kfold"})
 
 
 def _validate_label(label: str | int | None) -> str | int | None:
@@ -698,4 +703,352 @@ def leave_site_out_splits(
         folds=tuple(folds),
         seed=None,
         stratified=False,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class NestedSplitFold:
+    """Single outer CV fold paired with a leak-free inner CV plan over ``outer_train``.
+
+    Enforces canonical sorting by ``(patient_id, case_id)``, unique case IDs,
+    zero patient overlap across ``outer_train``/``outer_test``, exact case-ID
+    containment of every inner fold inside ``outer_train``, and zero patient
+    overlap between any inner fold and ``outer_test``.
+
+    Parameters
+    ----------
+    fold_id : str
+        Non-empty outer fold identifier (e.g., ``"site_SiteA"`` or ``"fold_0"``).
+    outer_train : tuple[CaseRecord, ...]
+        Outer training records sorted canonically by ``(patient_id, case_id)``.
+    outer_test : tuple[CaseRecord, ...]
+        Outer held-out test records sorted canonically by ``(patient_id, case_id)``.
+    inner_plan : CrossValidationPlan
+        Validated inner cross-validation plan constructed strictly from ``outer_train``.
+    held_out_site : str | None, optional
+        Held-out site identifier when the outer strategy is ``"leave_site_out"``.
+    """
+
+    fold_id: str
+    outer_train: tuple[CaseRecord, ...]
+    outer_test: tuple[CaseRecord, ...]
+    inner_plan: CrossValidationPlan
+    held_out_site: str | None = None
+
+    def __post_init__(self) -> None:
+        """Normalize outer tuples and enforce strict outer/inner leakage isolation."""
+        if type(self.fold_id) is not str or not self.fold_id.strip():
+            raise ContractViolationError("NestedSplitFold.fold_id must be a non-empty string.")
+        if self.held_out_site is not None:
+            validate_identifier("held_out_site", self.held_out_site)
+        if not isinstance(cast(Any, self.inner_plan), CrossValidationPlan):
+            raise ContractViolationError(
+                "NestedSplitFold.inner_plan must be a CrossValidationPlan instance."
+            )
+
+        train_sorted = tuple(sorted(self.outer_train, key=lambda r: (r.patient_id, r.case_id)))
+        test_sorted = tuple(sorted(self.outer_test, key=lambda r: (r.patient_id, r.case_id)))
+        if not train_sorted or not test_sorted:
+            raise ContractViolationError(
+                "NestedSplitFold requires non-empty outer_train and outer_test record tuples."
+            )
+        object.__setattr__(self, "outer_train", train_sorted)
+        object.__setattr__(self, "outer_test", test_sorted)
+
+        seen_cases: set[str] = set()
+        for rec in (*train_sorted, *test_sorted):
+            if rec.case_id in seen_cases:
+                raise ContractViolationError(
+                    f"Duplicate case_id {rec.case_id!r} in NestedSplitFold {self.fold_id!r}."
+                )
+            seen_cases.add(rec.case_id)
+
+        outer_train_patients = {r.patient_id for r in train_sorted}
+        outer_test_patients = {r.patient_id for r in test_sorted}
+        overlap = outer_train_patients & outer_test_patients
+        if overlap:
+            sample = ", ".join(sorted(overlap)[:5])
+            raise ContractViolationError(
+                f"Outer patient leakage detected in NestedSplitFold {self.fold_id!r}: {sample}."
+            )
+
+        outer_train_cases = {r.case_id for r in train_sorted}
+        for inner_fold in self.inner_plan.folds:
+            inner_cases = {r.case_id for r in (*inner_fold.train, *inner_fold.test)}
+            if inner_cases != outer_train_cases:
+                missing = len(outer_train_cases - inner_cases)
+                extra = len(inner_cases - outer_train_cases)
+                raise ContractViolationError(
+                    f"Inner fold {inner_fold.fold_id!r} in NestedSplitFold {self.fold_id!r} "
+                    f"does not exactly match outer_train cases (missing={missing}, extra={extra})."
+                )
+            inner_patients = inner_fold.train_patient_ids() | inner_fold.test_patient_ids()
+            inner_leak = inner_patients & outer_test_patients
+            if inner_leak:
+                sample = ", ".join(sorted(inner_leak)[:5])
+                raise ContractViolationError(
+                    f"Inner fold {inner_fold.fold_id!r} leaks outer_test patient(s) in "
+                    f"NestedSplitFold {self.fold_id!r}: {sample}."
+                )
+
+    def outer_train_patient_ids(self) -> frozenset[str]:
+        """Return unique pseudonymous patient IDs in the outer training split."""
+        return frozenset(rec.patient_id for rec in self.outer_train)
+
+    def outer_test_patient_ids(self) -> frozenset[str]:
+        """Return unique pseudonymous patient IDs in the outer held-out test split."""
+        return frozenset(rec.patient_id for rec in self.outer_test)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize fold structure and counts strictly to JSON without raw patient IDs."""
+        return {
+            "fold_id": self.fold_id,
+            "held_out_site": self.held_out_site,
+            "n_outer_train": len(self.outer_train),
+            "n_outer_test": len(self.outer_test),
+            "n_outer_train_patients": len(self.outer_train_patient_ids()),
+            "n_outer_test_patients": len(self.outer_test_patient_ids()),
+            "outer_train_case_ids": [rec.case_id for rec in self.outer_train],
+            "outer_test_case_ids": [rec.case_id for rec in self.outer_test],
+            "inner_plan": self.inner_plan.to_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class NestedSplitPlan:
+    """Deterministic collection of leakage-free nested cross-validation folds.
+
+    Parameters
+    ----------
+    outer_strategy : Literal["leave_site_out", "group_kfold"]
+        Outer splitting strategy.
+    folds : tuple[NestedSplitFold, ...]
+        Non-empty ordered tuple of validated outer folds with inner CV plans.
+    n_inner_splits : int
+        Number of inner patient-grouped CV folds (``>= 2``).
+    seed : int, optional
+        Base integer random seed used to derive deterministic outer and inner seeds.
+        Defaults to ``0``.
+    inner_strategy : str, optional
+        Inner CV strategy name. Defaults to ``"group_kfold"``.
+    n_outer_splits : int | None, optional
+        Number of outer folds (``>= 2``) when ``outer_strategy == "group_kfold"``,
+        or ``None`` when ``outer_strategy == "leave_site_out"``.
+    stratified : bool, optional
+        Whether patient-level label stratification was applied. Defaults to ``False``.
+    """
+
+    outer_strategy: OuterSplitStrategy
+    folds: tuple[NestedSplitFold, ...]
+    n_inner_splits: int
+    seed: int = 0
+    inner_strategy: str = "group_kfold"
+    n_outer_splits: int | None = None
+    stratified: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate strategy names, split counts, seed, and fold tuple."""
+        if type(self.outer_strategy) is not str or self.outer_strategy not in _OUTER_STRATEGIES:
+            raise ContractViolationError(
+                "NestedSplitPlan.outer_strategy must be 'leave_site_out' or 'group_kfold', "
+                f"got {self.outer_strategy!r}."
+            )
+        if type(self.inner_strategy) is not str or not self.inner_strategy.strip():
+            raise ContractViolationError(
+                "NestedSplitPlan.inner_strategy must be a non-empty string."
+            )
+        if (
+            isinstance(self.n_inner_splits, bool)
+            or not isinstance(cast(Any, self.n_inner_splits), int)
+            or self.n_inner_splits < 2
+        ):
+            raise ContractViolationError(
+                "NestedSplitPlan.n_inner_splits must be an integer >= 2, "
+                f"got {self.n_inner_splits!r}."
+            )
+        if self.outer_strategy == "group_kfold":
+            if (
+                self.n_outer_splits is None
+                or isinstance(self.n_outer_splits, bool)
+                or not isinstance(cast(Any, self.n_outer_splits), int)
+                or self.n_outer_splits < 2
+            ):
+                raise ContractViolationError(
+                    "NestedSplitPlan.n_outer_splits must be an integer >= 2 when "
+                    f"outer_strategy='group_kfold', got {self.n_outer_splits!r}."
+                )
+        elif self.n_outer_splits is not None:
+            raise ContractViolationError(
+                "NestedSplitPlan.n_outer_splits must be None when "
+                f"outer_strategy='leave_site_out', got {self.n_outer_splits!r}."
+            )
+        if isinstance(self.seed, bool) or not isinstance(cast(Any, self.seed), int):
+            raise ContractViolationError(
+                f"NestedSplitPlan.seed must be an integer, got {self.seed!r}."
+            )
+        if type(self.stratified) is not bool:
+            raise ContractViolationError("NestedSplitPlan.stratified must be a boolean.")
+
+        folds_tuple = tuple(self.folds)
+        if not folds_tuple:
+            raise ContractViolationError("NestedSplitPlan must contain at least one fold.")
+        for fold in folds_tuple:
+            if not isinstance(cast(Any, fold), NestedSplitFold):
+                raise ContractViolationError(
+                    "NestedSplitPlan.folds entries must be NestedSplitFold instances."
+                )
+        object.__setattr__(self, "folds", folds_tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the nested CV plan strictly to JSON without raw patient IDs."""
+        return {
+            "outer_strategy": self.outer_strategy,
+            "inner_strategy": self.inner_strategy,
+            "n_outer_splits": self.n_outer_splits,
+            "n_inner_splits": self.n_inner_splits,
+            "seed": self.seed,
+            "stratified": self.stratified,
+            "folds": [fold.to_dict() for fold in self.folds],
+        }
+
+    def digest(self) -> str:
+        """Compute deterministic SHA-256 hex digest of the canonical nested plan JSON."""
+        canonical = json.dumps(
+            self.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _derive_inner_seed(base_seed: int, outer_fold_id: str) -> int:
+    """Derive a deterministic, order-independent 31-bit inner CV seed."""
+    raw = hashlib.sha256(f"{base_seed}:{outer_fold_id}".encode()).digest()
+    return int.from_bytes(raw[:4], byteorder="big", signed=False) & 0x7FFFFFFF
+
+
+def nested_splits(
+    records: Sequence[CaseRecord],
+    *,
+    outer_strategy: OuterSplitStrategy = "leave_site_out",
+    n_outer_splits: int = 5,
+    n_inner_splits: int = 5,
+    stratify: bool = False,
+    patient_stratify_labels: Mapping[str, str | int] | None = None,
+    seed: int = 0,
+) -> NestedSplitPlan:
+    """Build deterministic, permutation-invariant, leakage-free nested CV splits.
+
+    Constructs either strict leave-site-out (``"leave_site_out"``) or
+    patient-grouped K-fold (``"group_kfold"``) outer splits, then builds an inner
+    patient-grouped K-fold plan strictly within each outer training split using a
+    deterministic seed derived from ``sha256(f"{seed}:{outer_fold.fold_id}")``.
+
+    Parameters
+    ----------
+    records : Sequence[CaseRecord]
+        Non-empty collection of pseudonymous case records with unique ``case_id`` values.
+    outer_strategy : Literal["leave_site_out", "group_kfold"], optional
+        Outer validation strategy. Defaults to ``"leave_site_out"``.
+    n_outer_splits : int, optional
+        Number of outer folds (``>= 2``), validated and used when
+        ``outer_strategy == "group_kfold"``. Stored as ``None`` under
+        ``"leave_site_out"``. Defaults to ``5``.
+    n_inner_splits : int, optional
+        Number of inner patient-grouped CV folds (``>= 2``). Defaults to ``5``.
+    stratify : bool, optional
+        Whether to stratify patients by label in inner folds (and outer folds under
+        ``"group_kfold"``). Defaults to ``False``.
+    patient_stratify_labels : Mapping[str, str | int] | None, optional
+        Optional patient-level stratification labels keyed by ``patient_id``.
+        Only valid when ``stratify=True``.
+    seed : int, optional
+        Base integer random seed for deterministic outer and inner splitting.
+        Defaults to ``0``.
+
+    Returns
+    -------
+    NestedSplitPlan
+        Validated nested cross-validation plan with zero outer/inner patient leakage.
+    """
+    if type(outer_strategy) is not str or outer_strategy not in _OUTER_STRATEGIES:
+        raise ContractViolationError(
+            f"outer_strategy must be 'leave_site_out' or 'group_kfold', got {outer_strategy!r}."
+        )
+    if (
+        isinstance(n_inner_splits, bool)
+        or not isinstance(cast(Any, n_inner_splits), int)
+        or n_inner_splits < 2
+    ):
+        raise ContractViolationError(
+            f"n_inner_splits must be an integer >= 2, got {n_inner_splits!r}."
+        )
+    if isinstance(seed, bool) or not isinstance(cast(Any, seed), int):
+        raise ContractViolationError(f"seed must be an integer, got {seed!r}.")
+    if type(stratify) is not bool:
+        raise ContractViolationError("stratify must be a boolean.")
+    if patient_stratify_labels is not None and not stratify:
+        raise ContractViolationError(
+            "patient_stratify_labels may only be provided when stratify=True."
+        )
+    if not records:
+        raise InputError("Cannot construct nested splits from an empty sequence of records.")
+
+    if outer_strategy == "group_kfold":
+        if (
+            isinstance(n_outer_splits, bool)
+            or not isinstance(cast(Any, n_outer_splits), int)
+            or n_outer_splits < 2
+        ):
+            raise ContractViolationError(
+                f"n_outer_splits must be an integer >= 2, got {n_outer_splits!r}."
+            )
+        outer_plan = group_kfold_cases(
+            records,
+            n_splits=n_outer_splits,
+            seed=seed,
+            stratify=stratify,
+            patient_stratify_labels=patient_stratify_labels,
+        )
+        plan_n_outer_splits: int | None = n_outer_splits
+    else:
+        outer_plan = leave_site_out_splits(records)
+        plan_n_outer_splits = None
+
+    nested_folds: list[NestedSplitFold] = []
+    for outer_fold in outer_plan.folds:
+        inner_seed = _derive_inner_seed(seed, outer_fold.fold_id)
+        inner_pat_labels: dict[str, str | int] | None = None
+        if patient_stratify_labels is not None:
+            train_pats = outer_fold.train_patient_ids()
+            missing = sorted(train_pats - set(patient_stratify_labels.keys()))
+            if missing:
+                raise ContractViolationError(
+                    f"patient_stratify_labels missing label for patient {missing[0]!r}."
+                )
+            inner_pat_labels = {pid: patient_stratify_labels[pid] for pid in sorted(train_pats)}
+
+        inner_plan = group_kfold_cases(
+            outer_fold.train,
+            n_splits=n_inner_splits,
+            seed=inner_seed,
+            stratify=stratify,
+            patient_stratify_labels=inner_pat_labels,
+        )
+        nested_folds.append(
+            NestedSplitFold(
+                fold_id=outer_fold.fold_id,
+                outer_train=outer_fold.train,
+                outer_test=outer_fold.test,
+                inner_plan=inner_plan,
+                held_out_site=outer_fold.held_out_site,
+            )
+        )
+
+    return NestedSplitPlan(
+        outer_strategy=outer_strategy,
+        folds=tuple(nested_folds),
+        n_inner_splits=n_inner_splits,
+        seed=seed,
+        inner_strategy="group_kfold",
+        n_outer_splits=plan_n_outer_splits,
+        stratified=stratify,
     )

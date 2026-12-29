@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,8 @@ from numpy.typing import NDArray
 from pynumbra.errors import InputError
 
 __all__ = [
+    "PairedAurocDiffResult",
+    "benjamini_hochberg_fdr",
     "binary_predictive_entropy",
     "clip_probabilities",
     "compute_binned_calibration",
@@ -21,11 +24,16 @@ __all__ = [
     "fit_logistic_recalibration_2d",
     "fit_temperature_scaling",
     "icc_absolute_agreement",
+    "kruskal_wallis_eta_squared",
+    "label_stratified_site_rank_eta_squared",
     "logit",
+    "mann_whitney_u_two_sided_pvalue",
     "min_point_set_distance",
+    "paired_bootstrap_auroc_diff",
     "point_set_nearest_distances",
     "sigmoid",
     "spearman_rank_correlation",
+    "stratified_mann_whitney_pvalue",
     "tie_aware_auroc",
 ]
 
@@ -712,3 +720,628 @@ def icc_absolute_agreement(
     if denom <= 1e-15:
         return 1.0 if ss_tot <= 1e-15 else float("nan")
     return float((ms_r - ms_e) / denom)
+
+
+def _json_float_or_none(value: float) -> float | None:
+    """Convert non-finite floats to ``None`` for strict RFC-8259 JSON serialization."""
+    return float(value) if math.isfinite(value) else None
+
+
+def _has_bool_elements(raw: NDArray[Any]) -> bool:
+    """Return True if an array has bool dtype or contains Python/NumPy bool objects."""
+    if np.issubdtype(raw.dtype, np.bool_):
+        return True
+    if raw.dtype == object:
+        return any(isinstance(item, bool | np.bool_) for item in raw.tolist())
+    return False
+
+
+def _validate_numeric_1d(
+    values: Any,
+    name: str,
+    *,
+    allow_nan: bool = False,
+    allow_empty: bool = False,
+) -> NDArray[np.float64]:
+    """Validate a 1D numeric array, rejecting booleans, non-numeric entries, and inf."""
+    raw = np.asarray(values)
+    if _has_bool_elements(raw):
+        raise InputError(f"{name} must contain numeric values, not booleans.")
+    try:
+        arr = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise InputError(f"{name} must be numeric: {exc}") from exc
+    if arr.ndim != 1:
+        raise InputError(f"{name} must be a 1D array, got shape {arr.shape}.")
+    if not allow_empty and arr.size == 0:
+        raise InputError(f"{name} must not be empty.")
+    if np.any(np.isinf(arr)):
+        raise InputError(f"{name} must not contain infinite values (+/-inf).")
+    if not allow_nan and not np.all(np.isfinite(arr)):
+        raise InputError(f"{name} must contain only finite numeric values.")
+    return arr
+
+
+def _validate_binary_labels_1d(
+    y_true: Any,
+    *,
+    name: str = "y_true",
+    require_both_classes: bool = True,
+) -> NDArray[np.int64]:
+    """Validate a 1D binary label array with values strictly in ``{0, 1}``."""
+    raw = np.asarray(y_true)
+    if raw.ndim != 1 or raw.size == 0:
+        raise InputError(f"{name} must be a non-empty 1D array, got shape {raw.shape}.")
+    if np.issubdtype(raw.dtype, np.bool_):
+        y = raw.astype(np.int64)
+    else:
+        try:
+            y_float = np.asarray(raw, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise InputError(f"{name} must contain binary labels in {{0, 1}}: {exc}") from exc
+        if not np.all(np.isfinite(y_float)) or not np.all((y_float == 0.0) | (y_float == 1.0)):
+            raise InputError(f"{name} must contain only binary values in {{0, 1}}.")
+        y = y_float.astype(np.int64)
+    if require_both_classes and np.unique(y).size < 2:
+        raise InputError(f"{name} must contain both classes (0 and 1).")
+    return y
+
+
+def _validate_nonempty_str_1d(values: Any, expected_len: int, name: str) -> NDArray[np.str_]:
+    """Validate a 1D array of non-empty strings matching ``expected_len``."""
+    raw = np.asarray(values, dtype=object)
+    if raw.ndim != 1 or raw.size != expected_len:
+        raise InputError(
+            f"{name} must be a 1D array with length {expected_len}, got shape {raw.shape}."
+        )
+    cleaned: list[str] = []
+    for entry in raw.tolist():
+        if type(entry) is not str or not entry.strip():
+            raise InputError(f"All entries in {name} must be non-empty strings.")
+        cleaned.append(entry.strip())
+    return np.asarray(cleaned, dtype=np.str_)
+
+
+def _validate_int_scalar(name: str, value: Any, *, minimum: int | None = None) -> int:
+    """Validate an integer scalar, rejecting booleans and optional lower bound violations."""
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | np.integer):
+        raise InputError(f"{name} must be an integer, got {value!r}.")
+    ival = int(value.item() if isinstance(value, np.generic) else value)
+    if minimum is not None and ival < minimum:
+        raise InputError(f"{name} must be an integer >= {minimum}, got {ival}.")
+    return ival
+
+
+def _tie_sum_and_ranks(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], float]:
+    """Return 1-based average ranks aligned with ``values`` and ``sum(t^3 - t)``."""
+    order = np.argsort(values, kind="mergesort")
+    sorted_vals = values[order]
+    n = int(sorted_vals.size)
+    ranks = np.empty(n, dtype=np.float64)
+    tie_sum = 0.0
+    idx = 0
+    while idx < n:
+        end = idx + 1
+        while end < n and sorted_vals[end] == sorted_vals[idx]:
+            end += 1
+        t = end - idx
+        if t > 1:
+            tie_sum += float(t * t * t - t)
+        ranks[order[idx:end]] = 0.5 * ((idx + 1) + end)
+        idx = end
+    return ranks, tie_sum
+
+
+def benjamini_hochberg_fdr(
+    p_values: NDArray[Any] | Sequence[float],
+) -> NDArray[np.float64]:
+    """Compute exact Benjamini-Hochberg step-up FDR q-values.
+
+    ``NaN`` entries are excluded from the hypothesis test count ``m`` and
+    preserved as ``NaN`` at their original indices. Infinities, booleans,
+    non-1D inputs, and finite values outside ``[0.0, 1.0]`` raise
+    :class:`~pynumbra.errors.InputError`.
+
+    Parameters
+    ----------
+    p_values : array_like
+        1D numeric array of p-values in ``[0.0, 1.0]`` (unitless; ``NaN`` allowed).
+
+    Returns
+    -------
+    numpy.ndarray
+        1D ``float64`` array of adjusted q-values aligned with ``p_values``,
+        satisfying ``p <= q <= 1.0``, monotonicity with respect to ``p``, and
+        identical q-values across tied p-values. Returns all-``NaN`` for empty or
+        all-``NaN`` inputs.
+    """
+    arr = _validate_numeric_1d(p_values, "p_values", allow_nan=True, allow_empty=True)
+    finite_mask = np.isfinite(arr)
+    finite_vals = arr[finite_mask]
+    if np.any((finite_vals < 0.0) | (finite_vals > 1.0)):
+        raise InputError("Finite entries in p_values must lie strictly in [0.0, 1.0].")
+
+    out = np.full(arr.shape, np.nan, dtype=np.float64)
+    valid_idx = np.flatnonzero(finite_mask)
+    m = int(valid_idx.size)
+    if m == 0:
+        return out
+
+    p_valid = arr[valid_idx]
+    order = np.argsort(p_valid, kind="mergesort")
+    sorted_p = p_valid[order]
+    ranks = np.arange(1, m + 1, dtype=np.float64)
+    raw_q = (float(m) * sorted_p) / ranks
+    monotone_q = np.minimum(1.0, np.minimum.accumulate(raw_q[::-1])[::-1])
+    out[valid_idx[order]] = monotone_q
+    return out
+
+
+def mann_whitney_u_two_sided_pvalue(
+    y_true: NDArray[Any] | Sequence[int] | Sequence[bool],
+    scores: NDArray[Any] | Sequence[float],
+    *,
+    use_continuity: bool = True,
+) -> float:
+    """Compute tie-corrected two-sided asymptotic Mann-Whitney U p-value.
+
+    Evaluates ``U = R_1 - n_1 (n_1 + 1) / 2`` with exact tie-corrected variance
+    ``var = (n_1 n_0 / 12) * ((N + 1) - sum(t^3 - t) / (N (N - 1)))``, optional
+    ``0.5`` continuity correction, and normal tail ``math.erfc(|z| / sqrt(2))``.
+
+    Parameters
+    ----------
+    y_true : array_like
+        1D binary labels in ``{0, 1}`` with both classes present.
+    scores : array_like
+        1D finite numeric scores aligned with ``y_true`` (unitless; booleans rejected).
+    use_continuity : bool, optional
+        Whether to apply the ``0.5`` continuity correction to ``|U - mu|``.
+        Defaults to ``True``.
+
+    Returns
+    -------
+    float
+        Two-sided asymptotic p-value in ``[0.0, 1.0]`` (returns ``1.0`` cleanly
+        when all pooled scores are tied).
+    """
+    if type(use_continuity) is not bool:
+        raise InputError(f"use_continuity must be a boolean, got {use_continuity!r}.")
+    y = _validate_binary_labels_1d(y_true, name="y_true", require_both_classes=True)
+    s = _validate_numeric_1d(scores, "scores", allow_nan=False, allow_empty=False)
+    if s.shape != y.shape:
+        raise InputError(f"scores length ({s.size}) must match y_true length ({y.size}).")
+
+    n1 = int(np.count_nonzero(y == 1))
+    n0 = int(np.count_nonzero(y == 0))
+    n = n1 + n0
+    if float(np.ptp(s)) == 0.0:
+        return 1.0
+
+    ranks, tie_sum = _tie_sum_and_ranks(s)
+    r1 = float(np.sum(ranks[y == 1]))
+    u_stat = r1 - (n1 * (n1 + 1)) / 2.0
+    mu = (n1 * n0) / 2.0
+    tie_term = tie_sum / float(n * (n - 1))
+    var = (n1 * n0 / 12.0) * ((n + 1.0) - tie_term)
+    if var <= 0.0:
+        return 1.0
+
+    diff = abs(u_stat - mu)
+    if use_continuity:
+        diff = max(0.0, diff - 0.5)
+    z_score = diff / math.sqrt(var)
+    return float(math.erfc(z_score / math.sqrt(2.0)))
+
+
+def stratified_mann_whitney_pvalue(
+    y_true: NDArray[Any] | Sequence[int] | Sequence[bool],
+    scores: NDArray[Any] | Sequence[float],
+    site_ids: NDArray[Any] | Sequence[str],
+    *,
+    min_site_samples: int = 2,
+) -> float:
+    """Compute van Elteren (1960) site-stratified two-sided Mann-Whitney U p-value.
+
+    Each qualifying site stratum (finite ``N_s >= min_site_samples`` with both
+    classes present) is weighted by ``1 / (N_s + 1)`` so consistent multi-site
+    effects combine while opposite-sign site effects cancel without pooled
+    Simpson's paradox.
+
+    Parameters
+    ----------
+    y_true : array_like
+        1D binary labels in ``{0, 1}``.
+    scores : array_like
+        1D numeric scores aligned with ``y_true`` (``NaN`` entries are excluded
+        per site; ``±inf`` and booleans are rejected).
+    site_ids : array_like
+        1D non-empty site identifiers aligned with ``y_true``.
+    min_site_samples : int, optional
+        Minimum number of finite samples required for a site to contribute
+        (``>= 2``). Defaults to ``2``.
+
+    Returns
+    -------
+    float
+        Two-sided stratified p-value in ``[0.0, 1.0]``, ``NaN`` if no site
+        qualifies, or ``1.0`` if total stratified variance is zero.
+    """
+    min_n = _validate_int_scalar("min_site_samples", min_site_samples, minimum=2)
+    y = _validate_binary_labels_1d(y_true, name="y_true", require_both_classes=False)
+    s = _validate_numeric_1d(scores, "scores", allow_nan=True, allow_empty=False)
+    if s.shape != y.shape:
+        raise InputError(f"scores length ({s.size}) must match y_true length ({y.size}).")
+    sites = _validate_nonempty_str_1d(site_ids, int(y.size), "site_ids")
+
+    total_diff = 0.0
+    total_var = 0.0
+    qualifying = 0
+    for site in sorted(set(sites.tolist())):
+        mask = (sites == site) & np.isfinite(s)
+        n_s = int(np.count_nonzero(mask))
+        if n_s < min_n:
+            continue
+        ys = y[mask]
+        n1 = int(np.count_nonzero(ys == 1))
+        n0 = int(np.count_nonzero(ys == 0))
+        if n1 == 0 or n0 == 0:
+            continue
+
+        qualifying += 1
+        ss = s[mask]
+        w_s = 1.0 / float(n_s + 1)
+        if float(np.ptp(ss)) == 0.0:
+            continue
+        ranks, tie_sum = _tie_sum_and_ranks(ss)
+        r1 = float(np.sum(ranks[ys == 1]))
+        u_s = r1 - (n1 * (n1 + 1)) / 2.0
+        mu_s = (n1 * n0) / 2.0
+        tie_term = tie_sum / float(n_s * (n_s - 1))
+        var_s = (n1 * n0 / 12.0) * ((n_s + 1.0) - tie_term)
+        if var_s <= 0.0:
+            continue
+        total_diff += w_s * (u_s - mu_s)
+        total_var += (w_s * w_s) * var_s
+
+    if qualifying == 0:
+        return float("nan")
+    if total_var <= 0.0:
+        return 1.0
+    z_score = abs(total_diff) / math.sqrt(total_var)
+    return float(math.erfc(z_score / math.sqrt(2.0)))
+
+
+def kruskal_wallis_eta_squared(
+    values: NDArray[Any] | Sequence[float],
+    groups: NDArray[Any] | Sequence[Any],
+) -> tuple[float, float]:
+    """Compute tie-corrected Kruskal-Wallis ``H`` statistic and rank effect size ``eta2_H``.
+
+    Uses Tomczak & Tomczak (2014):
+    ``eta2_H = min(1.0, max(0.0, (H - k + 1) / (n - k)))`` for ``n > k``,
+    and ``NaN`` when ``n <= k``. Non-finite (``NaN``) entries are excluded before
+    ranking; ``±inf`` and booleans are rejected.
+
+    Parameters
+    ----------
+    values : array_like
+        1D numeric observations (``NaN`` allowed and excluded; ``±inf`` and
+        booleans rejected).
+    groups : array_like
+        1D group labels aligned with ``values``. Must contain at least two
+        non-empty groups among finite entries.
+
+    Returns
+    -------
+    tuple[float, float]
+        Pair ``(h_stat, eta2_h)`` where ``h_stat >= 0.0`` and ``eta2_h`` is in
+        ``[0.0, 1.0]`` (or ``NaN`` when ``n <= k``). Returns ``(0.0, 0.0)`` when
+        all finite observations are tied.
+    """
+    vals = _validate_numeric_1d(values, "values", allow_nan=True, allow_empty=False)
+    grp_raw = np.asarray(groups, dtype=object)
+    if grp_raw.ndim != 1 or grp_raw.size != vals.size:
+        raise InputError(
+            f"groups must be 1D with length matching values ({vals.size}), "
+            f"got shape {grp_raw.shape}."
+        )
+
+    fin = np.isfinite(vals)
+    v_fin = vals[fin]
+    g_fin = grp_raw[fin]
+    unique_groups: list[Any] = []
+    seen_groups: set[Any] = set()
+    for entry in g_fin.tolist():
+        if entry is None:
+            raise InputError("groups must not contain None values for finite observations.")
+        if isinstance(entry, str) and not entry.strip():
+            raise InputError("groups must not contain empty string labels.")
+        if entry not in seen_groups:
+            seen_groups.add(entry)
+            unique_groups.append(entry)
+
+    k = len(unique_groups)
+    if k < 2:
+        raise InputError(
+            "kruskal_wallis_eta_squared requires at least 2 non-empty groups with finite values."
+        )
+
+    n = int(v_fin.size)
+    if float(np.ptp(v_fin)) == 0.0:
+        return 0.0, 0.0
+
+    ranks, tie_sum = _tie_sum_and_ranks(v_fin)
+    sum_r2_over_n = 0.0
+    for grp in unique_groups:
+        mask = np.array([item == grp for item in g_fin.tolist()], dtype=np.bool_)
+        n_g = int(np.count_nonzero(mask))
+        r_sum = float(np.sum(ranks[mask]))
+        sum_r2_over_n += (r_sum * r_sum) / float(n_g)
+
+    h_raw = (12.0 / float(n * (n + 1))) * sum_r2_over_n - 3.0 * float(n + 1)
+    tie_denom = 1.0 - tie_sum / float(n * n * n - n)
+    if tie_denom <= 0.0:
+        return 0.0, 0.0
+    h_stat = max(0.0, float(h_raw / tie_denom))
+    if n <= k:
+        return h_stat, float("nan")
+    eta2_h = float(min(1.0, max(0.0, (h_stat - k + 1.0) / float(n - k))))
+    return h_stat, eta2_h
+
+
+def label_stratified_site_rank_eta_squared(
+    values: NDArray[Any] | Sequence[float],
+    y_true: NDArray[Any] | Sequence[int] | Sequence[bool],
+    site_ids: NDArray[Any] | Sequence[str],
+    *,
+    min_stratum_samples: int = 2,
+) -> float:
+    """Compute sample-weighted label-conditioned Kruskal-Wallis ``eta2_H`` across sites.
+
+    Evaluates :func:`kruskal_wallis_eta_squared` across ``site_ids`` separately
+    within ``y_true == 0`` and ``y_true == 1``, retaining only sites with at least
+    ``min_stratum_samples`` finite observations inside each class stratum and
+    requiring at least two qualifying sites per stratum.
+
+    Parameters
+    ----------
+    values : array_like
+        1D numeric feature values (``NaN`` excluded; ``±inf`` and booleans rejected).
+    y_true : array_like
+        1D binary labels in ``{0, 1}`` aligned with ``values``.
+    site_ids : array_like
+        1D non-empty site identifiers aligned with ``values``.
+    min_stratum_samples : int, optional
+        Minimum finite observations required per site within a class stratum
+        (``>= 2``). Defaults to ``2``.
+
+    Returns
+    -------
+    float
+        Sample-size-weighted mean ``eta2_H`` in ``[0.0, 1.0]``, or ``NaN`` if
+        neither class stratum qualifies.
+    """
+    min_n = _validate_int_scalar("min_stratum_samples", min_stratum_samples, minimum=2)
+    vals = _validate_numeric_1d(values, "values", allow_nan=True, allow_empty=False)
+    y = _validate_binary_labels_1d(y_true, name="y_true", require_both_classes=False)
+    if y.shape != vals.shape:
+        raise InputError(f"y_true length ({y.size}) must match values length ({vals.size}).")
+    sites = _validate_nonempty_str_1d(site_ids, int(vals.size), "site_ids")
+
+    eta2_list: list[float] = []
+    weights: list[int] = []
+    unique_sites = sorted(set(sites.tolist()))
+    for cls in (0, 1):
+        cls_mask = (y == cls) & np.isfinite(vals)
+        keep_sites = [
+            site
+            for site in unique_sites
+            if int(np.count_nonzero(cls_mask & (sites == site))) >= min_n
+        ]
+        if len(keep_sites) < 2:
+            continue
+        sub_mask = cls_mask & np.isin(sites, keep_sites)
+        _, eta2_h = kruskal_wallis_eta_squared(vals[sub_mask], sites[sub_mask])
+        if math.isfinite(eta2_h):
+            eta2_list.append(eta2_h)
+            weights.append(int(np.count_nonzero(sub_mask)))
+
+    if not eta2_list:
+        return float("nan")
+    return float(np.average(eta2_list, weights=weights))
+
+
+@dataclass(frozen=True, slots=True)
+class PairedAurocDiffResult:
+    """Paired (optionally patient-clustered) bootstrap AUROC difference summary.
+
+    Contains no raw ``patient_id`` strings. Non-finite floating-point fields
+    serialize as ``None`` under strict RFC-8259 JSON.
+
+    Parameters
+    ----------
+    auroc_a : float
+        Observed tie-aware AUROC of model/scorer A in ``[0.0, 1.0]``.
+    auroc_b : float
+        Observed tie-aware AUROC of model/scorer B in ``[0.0, 1.0]``.
+    delta_auroc : float
+        Observed difference ``auroc_a - auroc_b``.
+    ci_low : float
+        Lower percentile bootstrap confidence bound (``NaN`` if zero valid draws).
+    ci_high : float
+        Upper percentile bootstrap confidence bound (``NaN`` if zero valid draws).
+    two_sided_p_value : float
+        Phipson-Smyth smoothed two-sided bootstrap p-value in ``(0.0, 1.0]``
+        (``NaN`` if zero valid draws).
+    n_bootstrap : int
+        Total number of bootstrap replicates attempted.
+    n_valid_draws : int
+        Number of non-degenerate replicates containing both binary classes.
+    n_samples : int
+        Total number of evaluated observations.
+    n_clusters : int
+        Number of resampled clusters (unique patients if clustered, else ``n_samples``).
+    clustered : bool
+        Whether patient-level cluster resampling was performed.
+    ci_level : float
+        Nominal confidence level strictly in ``(0.0, 1.0)``.
+    seed : int
+        Deterministic NumPy random seed used for resampling.
+    """
+
+    auroc_a: float
+    auroc_b: float
+    delta_auroc: float
+    ci_low: float
+    ci_high: float
+    two_sided_p_value: float
+    n_bootstrap: int
+    n_valid_draws: int
+    n_samples: int
+    n_clusters: int
+    clustered: bool
+    ci_level: float
+    seed: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the paired bootstrap result strictly to JSON without patient IDs."""
+        return {
+            "auroc_a": _json_float_or_none(self.auroc_a),
+            "auroc_b": _json_float_or_none(self.auroc_b),
+            "delta_auroc": _json_float_or_none(self.delta_auroc),
+            "ci_low": _json_float_or_none(self.ci_low),
+            "ci_high": _json_float_or_none(self.ci_high),
+            "two_sided_p_value": _json_float_or_none(self.two_sided_p_value),
+            "n_bootstrap": self.n_bootstrap,
+            "n_valid_draws": self.n_valid_draws,
+            "n_samples": self.n_samples,
+            "n_clusters": self.n_clusters,
+            "clustered": self.clustered,
+            "ci_level": self.ci_level,
+            "seed": self.seed,
+        }
+
+
+def paired_bootstrap_auroc_diff(
+    y_true: NDArray[Any] | Sequence[int] | Sequence[bool],
+    scores_a: NDArray[Any] | Sequence[float],
+    scores_b: NDArray[Any] | Sequence[float],
+    *,
+    patient_ids: NDArray[Any] | Sequence[str] | None = None,
+    n_bootstrap: int = 1000,
+    ci_level: float = 0.95,
+    seed: int = 0,
+) -> PairedAurocDiffResult:
+    """Compare two binary scorers via paired (optionally patient-clustered) bootstrap.
+
+    Canonicalized cluster indices are drawn once per replicate so both scorers
+    are evaluated on identical resampled rows. Degenerate single-class draws are
+    skipped and tracked in ``n_valid_draws``. The two-sided p-value uses
+    Phipson-Smyth smoothing:
+    ``min(1.0, 2.0 * min((n_le + 1) / (n_valid + 1), (n_ge + 1) / (n_valid + 1)))``
+    where ``n_le = count(d <= 0)`` and ``n_ge = count(d >= 0)``.
+
+    Parameters
+    ----------
+    y_true : array_like
+        1D binary labels in ``{0, 1}`` with both classes present.
+    scores_a : array_like
+        1D finite numeric scores for scorer A aligned with ``y_true``.
+    scores_b : array_like
+        1D finite numeric scores for scorer B aligned with ``y_true``.
+    patient_ids : Sequence[str] | numpy.ndarray | None, optional
+        Optional 1D non-empty patient identifiers aligned with ``y_true`` for
+        cluster bootstrap resampling. When ``None``, individual rows are resampled.
+    n_bootstrap : int, optional
+        Number of bootstrap replicates (``>= 10``). Defaults to ``1000``.
+    ci_level : float, optional
+        Confidence interval level strictly in ``(0.0, 1.0)``. Defaults to ``0.95``.
+    seed : int, optional
+        Deterministic NumPy random seed. Defaults to ``0``.
+
+    Returns
+    -------
+    PairedAurocDiffResult
+        Observed AUROCs, difference ``auroc_a - auroc_b``, percentile CI,
+        Phipson-Smyth two-sided p-value, and replicate counts (zero raw patient IDs).
+    """
+    y = _validate_binary_labels_1d(y_true, name="y_true", require_both_classes=True)
+    sa = _validate_numeric_1d(scores_a, "scores_a", allow_nan=False, allow_empty=False)
+    sb = _validate_numeric_1d(scores_b, "scores_b", allow_nan=False, allow_empty=False)
+    if sa.shape != y.shape or sb.shape != y.shape:
+        raise InputError(
+            "scores_a and scores_b must match y_true length "
+            f"({y.size}); got {sa.size} and {sb.size}."
+        )
+    n_boot = _validate_int_scalar("n_bootstrap", n_bootstrap, minimum=10)
+    seed_int = _validate_int_scalar("seed", seed)
+    raw_ci: Any = ci_level
+    if isinstance(raw_ci, bool | np.bool_) or not isinstance(
+        raw_ci, int | float | np.integer | np.floating
+    ):
+        raise InputError(f"ci_level must be a finite scalar in (0.0, 1.0), got {ci_level!r}.")
+    ci_val = float(raw_ci.item() if isinstance(raw_ci, np.generic) else raw_ci)
+    if not math.isfinite(ci_val) or not (0.0 < ci_val < 1.0):
+        raise InputError(f"ci_level must be strictly in (0.0, 1.0), got {ci_level!r}.")
+
+    n_samples = int(y.size)
+    if patient_ids is not None:
+        pids = _validate_nonempty_str_1d(patient_ids, n_samples, "patient_ids")
+        unique_pids = sorted(set(pids.tolist()))
+        cluster_indices = [
+            np.flatnonzero(pids == pid).astype(np.int64, copy=False) for pid in unique_pids
+        ]
+        n_clusters = len(cluster_indices)
+        clustered = True
+    else:
+        cluster_indices = []
+        n_clusters = n_samples
+        clustered = False
+
+    auroc_a = tie_aware_auroc(y, sa)
+    auroc_b = tie_aware_auroc(y, sb)
+    delta_obs = float(auroc_a - auroc_b)
+
+    rng = np.random.default_rng(seed_int)
+    deltas: list[float] = []
+    for _ in range(n_boot):
+        picked = rng.integers(0, n_clusters, size=n_clusters)
+        idx = np.concatenate([cluster_indices[int(c)] for c in picked]) if clustered else picked
+        yb = y[idx]
+        n_pos = int(np.count_nonzero(yb == 1))
+        if n_pos == 0 or n_pos == yb.size:
+            continue
+        diff = tie_aware_auroc(yb, sa[idx]) - tie_aware_auroc(yb, sb[idx])
+        deltas.append(float(diff))
+
+    n_valid = len(deltas)
+    if n_valid == 0:
+        ci_low = float("nan")
+        ci_high = float("nan")
+        p_val = float("nan")
+    else:
+        arr = np.asarray(deltas, dtype=np.float64)
+        tail = 0.5 * (1.0 - ci_val)
+        ci_low = float(np.quantile(arr, tail))
+        ci_high = float(np.quantile(arr, 1.0 - tail))
+        n_le = int(np.count_nonzero(arr <= 0.0))
+        n_ge = int(np.count_nonzero(arr >= 0.0))
+        denom = float(n_valid + 1)
+        p_val = float(min(1.0, 2.0 * min((n_le + 1.0) / denom, (n_ge + 1.0) / denom)))
+
+    return PairedAurocDiffResult(
+        auroc_a=auroc_a,
+        auroc_b=auroc_b,
+        delta_auroc=delta_obs,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        two_sided_p_value=p_val,
+        n_bootstrap=n_boot,
+        n_valid_draws=n_valid,
+        n_samples=n_samples,
+        n_clusters=n_clusters,
+        clustered=clustered,
+        ci_level=ci_val,
+        seed=seed_int,
+    )

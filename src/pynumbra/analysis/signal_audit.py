@@ -5,20 +5,31 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
-from pynumbra.core._metrics import find_exact_duplicate_columns, tie_aware_auroc
+from pynumbra.core._metrics import (
+    PairedAurocDiffResult,
+    benjamini_hochberg_fdr,
+    find_exact_duplicate_columns,
+    kruskal_wallis_eta_squared,
+    label_stratified_site_rank_eta_squared,
+    paired_bootstrap_auroc_diff,
+    stratified_mann_whitney_pvalue,
+    tie_aware_auroc,
+)
 from pynumbra.core.findings import Finding
+from pynumbra.core.splits import CaseRecord, group_kfold_cases
 from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import InputError
 
 __all__ = [
     "FeatureSignalRecord",
     "FitPredictFn",
+    "GroupComparisonRecord",
     "GroupSignalRecord",
     "ShortcutTier",
     "SignalAuditResult",
@@ -90,6 +101,21 @@ class FeatureSignalRecord:
         Optional caller-supplied feature stability score (unitless).
     duplicate_of : str | None, optional
         Canonical column name when this feature is an exact duplicate of an earlier column.
+    within_site_p_value : float | None, optional
+        van Elteren (1960) site-stratified two-sided Mann-Whitney U p-value across
+        evaluated sites (``None`` when undefined).
+    fdr_q_value : float | None, optional
+        Benjamini-Hochberg FDR q-value adjusted strictly across unique canonical
+        non-duplicate evaluated features; exact duplicates inherit their canonical
+        feature's q-value.
+    label_rank_eta2 : float | None, optional
+        Sample-weighted within-site Kruskal-Wallis rank effect size ``eta2_H``
+        across binary target classes ``y in {0, 1}``.
+    raw_site_rank_eta2 : float | None, optional
+        Unconditioned Kruskal-Wallis rank effect size ``eta2_H`` across qualifying sites.
+    site_rank_eta2 : float | None, optional
+        Label-stratified Kruskal-Wallis rank effect size ``eta2_H`` across sites
+        weighted across ``y == 0`` and ``y == 1``.
     """
 
     feature_name: str
@@ -102,6 +128,11 @@ class FeatureSignalRecord:
     shortcut_tier: ShortcutTier
     perturbation_stability: float | None = None
     duplicate_of: str | None = None
+    within_site_p_value: float | None = None
+    fdr_q_value: float | None = None
+    label_rank_eta2: float | None = None
+    raw_site_rank_eta2: float | None = None
+    site_rank_eta2: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the feature signal record to a strict JSON-safe dictionary."""
@@ -122,7 +153,136 @@ class FeatureSignalRecord:
                 else None
             ),
             "duplicate_of": self.duplicate_of,
+            "within_site_p_value": (
+                _json_float(self.within_site_p_value)
+                if self.within_site_p_value is not None
+                else None
+            ),
+            "fdr_q_value": (
+                _json_float(self.fdr_q_value) if self.fdr_q_value is not None else None
+            ),
+            "label_rank_eta2": (
+                _json_float(self.label_rank_eta2) if self.label_rank_eta2 is not None else None
+            ),
+            "raw_site_rank_eta2": (
+                _json_float(self.raw_site_rank_eta2)
+                if self.raw_site_rank_eta2 is not None
+                else None
+            ),
+            "site_rank_eta2": (
+                _json_float(self.site_rank_eta2) if self.site_rank_eta2 is not None else None
+            ),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class GroupComparisonRecord:
+    """Paired (patient-clustered) bootstrap AUROC difference between two evaluations.
+
+    Contains no raw ``patient_id`` strings. Non-finite floating-point fields
+    serialize as ``None`` under strict RFC-8259 JSON.
+
+    Parameters
+    ----------
+    group_a : str
+        Candidate group identifier (or group identifier for ``lso_vs_pooled_cv``).
+    group_b : str
+        Baseline/comparator group identifier.
+    comparison_kind : str
+        Comparison type identifier (e.g., ``"candidate_vs_baseline"`` or
+        ``"lso_vs_pooled_cv"``).
+    auroc_a : float
+        Observed tie-aware AUROC for ``group_a`` on the shared finite OOF mask.
+    auroc_b : float
+        Observed tie-aware AUROC for ``group_b`` on the shared finite OOF mask.
+    delta_auroc : float
+        Observed difference ``auroc_a - auroc_b``.
+    ci_low : float
+        Lower percentile bootstrap confidence bound.
+    ci_high : float
+        Upper percentile bootstrap confidence bound.
+    two_sided_p_value : float
+        Phipson-Smyth smoothed two-sided bootstrap p-value.
+    n_bootstrap : int
+        Number of bootstrap replicates attempted.
+    n_valid_draws : int
+        Number of non-degenerate draws containing both binary classes.
+    n_samples : int
+        Number of shared valid observations evaluated.
+    n_clusters : int
+        Number of unique patient clusters resampled.
+    clustered : bool
+        Whether patient-clustered bootstrap resampling was used.
+    ci_level : float
+        Nominal confidence interval level in ``(0.0, 1.0)``.
+    seed : int
+        Deterministic NumPy random seed used for resampling.
+    """
+
+    group_a: str
+    group_b: str
+    comparison_kind: str
+    auroc_a: float
+    auroc_b: float
+    delta_auroc: float
+    ci_low: float
+    ci_high: float
+    two_sided_p_value: float
+    n_bootstrap: int
+    n_valid_draws: int
+    n_samples: int
+    n_clusters: int
+    clustered: bool
+    ci_level: float
+    seed: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the paired group comparison strictly to JSON without patient IDs."""
+        return {
+            "group_a": self.group_a,
+            "group_b": self.group_b,
+            "comparison_kind": self.comparison_kind,
+            "auroc_a": _json_float(self.auroc_a),
+            "auroc_b": _json_float(self.auroc_b),
+            "delta_auroc": _json_float(self.delta_auroc),
+            "ci_low": _json_float(self.ci_low),
+            "ci_high": _json_float(self.ci_high),
+            "two_sided_p_value": _json_float(self.two_sided_p_value),
+            "n_bootstrap": self.n_bootstrap,
+            "n_valid_draws": self.n_valid_draws,
+            "n_samples": self.n_samples,
+            "n_clusters": self.n_clusters,
+            "clustered": self.clustered,
+            "ci_level": self.ci_level,
+            "seed": self.seed,
+        }
+
+
+def _comparison_from_diff(
+    group_a: str,
+    group_b: str,
+    comparison_kind: str,
+    diff: PairedAurocDiffResult,
+) -> GroupComparisonRecord:
+    """Wrap a :class:`PairedAurocDiffResult` into a :class:`GroupComparisonRecord`."""
+    return GroupComparisonRecord(
+        group_a=group_a,
+        group_b=group_b,
+        comparison_kind=comparison_kind,
+        auroc_a=diff.auroc_a,
+        auroc_b=diff.auroc_b,
+        delta_auroc=diff.delta_auroc,
+        ci_low=diff.ci_low,
+        ci_high=diff.ci_high,
+        two_sided_p_value=diff.two_sided_p_value,
+        n_bootstrap=diff.n_bootstrap,
+        n_valid_draws=diff.n_valid_draws,
+        n_samples=diff.n_samples,
+        n_clusters=diff.n_clusters,
+        clustered=diff.clustered,
+        ci_level=diff.ci_level,
+        seed=diff.seed,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +305,12 @@ class GroupSignalRecord:
     simpson_gap : float
         Difference ``weighted_within_site_auroc - pooled_lso_auroc`` (``0.0`` when
         within-site mean is undefined).
+    pooled_cv_auroc : float | None, optional
+        Binary AUROC across pooled patient-grouped K-fold OOF predictions when
+        ``compare_pooled_vs_lso=True``.
+    lso_vs_pooled_delta : float | None, optional
+        Difference ``pooled_lso_auroc - pooled_cv_auroc`` when
+        ``compare_pooled_vs_lso=True``.
     """
 
     group_name: str
@@ -153,6 +319,8 @@ class GroupSignalRecord:
     pooled_lso_auroc: float
     weighted_within_site_auroc: float
     simpson_gap: float
+    pooled_cv_auroc: float | None = None
+    lso_vs_pooled_delta: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the group signal record to a strict JSON-safe dictionary."""
@@ -163,6 +331,14 @@ class GroupSignalRecord:
             "pooled_lso_auroc": _json_float(self.pooled_lso_auroc),
             "weighted_within_site_auroc": _json_float(self.weighted_within_site_auroc),
             "simpson_gap": _json_float(self.simpson_gap),
+            "pooled_cv_auroc": (
+                _json_float(self.pooled_cv_auroc) if self.pooled_cv_auroc is not None else None
+            ),
+            "lso_vs_pooled_delta": (
+                _json_float(self.lso_vs_pooled_delta)
+                if self.lso_vs_pooled_delta is not None
+                else None
+            ),
         }
 
 
@@ -185,6 +361,11 @@ class SignalAuditResult:
         Groups of exact duplicate columns detected in the input table.
     findings : tuple[Finding, ...]
         Structured non-fatal diagnostic findings.
+    baseline_group : str | None, optional
+        Optional reference feature group used for paired bootstrap comparisons.
+    group_comparisons : tuple[GroupComparisonRecord, ...], optional
+        Paired patient-clustered bootstrap AUROC difference comparisons
+        (``candidate_vs_baseline`` and/or ``lso_vs_pooled_cv``).
     """
 
     n_samples: int
@@ -193,6 +374,8 @@ class SignalAuditResult:
     group_reports: tuple[GroupSignalRecord, ...]
     duplicate_groups: tuple[tuple[str, ...], ...]
     findings: tuple[Finding, ...]
+    baseline_group: str | None = None
+    group_comparisons: tuple[GroupComparisonRecord, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the full audit report to a strict JSON-safe dictionary."""
@@ -203,6 +386,8 @@ class SignalAuditResult:
             "group_reports": [record.to_dict() for record in self.group_reports],
             "duplicate_groups": [list(group) for group in self.duplicate_groups],
             "findings": [finding.to_dict() for finding in self.findings],
+            "baseline_group": self.baseline_group,
+            "group_comparisons": [comp.to_dict() for comp in self.group_comparisons],
         }
 
 
@@ -369,6 +554,81 @@ def default_balanced_ridge_scorer(
     return np.asarray(xv_aug @ coef, dtype=np.float64)
 
 
+def _build_pooled_cv_folds(
+    patient_ids: Sequence[str],
+    y: NDArray[np.int64],
+    site_strings: Sequence[str],
+    *,
+    n_splits: int,
+    seed: int,
+) -> tuple[list[tuple[NDArray[np.int64], NDArray[np.int64]]], list[Finding]]:
+    """Construct patient-grouped K-fold row-index splits using pseudonymous IDs."""
+    # Map caller IDs to safe synthetic identifiers so CaseRecord regex validation
+    # never fails on valid FeatureTable IDs and raw patient IDs never enter errors.
+    pid_to_alias = {pid: f"p{idx}" for idx, pid in enumerate(sorted(set(patient_ids)))}
+    site_to_alias = {site: f"site{idx}" for idx, site in enumerate(sorted(set(site_strings)))}
+    case_to_idx: dict[str, int] = {}
+    records: list[CaseRecord] = []
+    by_pat_labels: dict[str, set[int]] = {}
+    for idx, (pid, lbl, site) in enumerate(zip(patient_ids, y.tolist(), site_strings, strict=True)):
+        cid = f"s{idx}"
+        case_to_idx[cid] = idx
+        palias = pid_to_alias[pid]
+        lbl_int = int(lbl)
+        by_pat_labels.setdefault(palias, set()).add(lbl_int)
+        records.append(
+            CaseRecord(
+                case_id=cid,
+                patient_id=palias,
+                label=lbl_int,
+                site_id=site_to_alias[site],
+            )
+        )
+
+    findings: list[Finding] = []
+    consistent_labels = all(len(lbls) == 1 for lbls in by_pat_labels.values())
+    if consistent_labels:
+        stratum_counts: dict[int, int] = {}
+        for lbls in by_pat_labels.values():
+            lbl = next(iter(lbls))
+            stratum_counts[lbl] = stratum_counts.get(lbl, 0) + 1
+        can_stratify = len(stratum_counts) >= 2 and all(
+            cnt >= n_splits for cnt in stratum_counts.values()
+        )
+    else:
+        can_stratify = False
+
+    if not can_stratify and len(by_pat_labels) >= n_splits:
+        reason = (
+            "inconsistent labels within one or more patients"
+            if not consistent_labels
+            else f"fewer than {n_splits} unique patients in at least one class stratum"
+        )
+        findings.append(
+            Finding(
+                code="pooled_cv_stratification_fallback",
+                severity="warning",
+                message=(
+                    f"Pooled patient-grouped {n_splits}-fold CV fell back to unstratified "
+                    f"splitting ({reason})."
+                ),
+            )
+        )
+
+    plan = group_kfold_cases(
+        records,
+        n_splits=n_splits,
+        seed=seed,
+        stratify=can_stratify,
+    )
+    folds: list[tuple[NDArray[np.int64], NDArray[np.int64]]] = []
+    for fold in plan.folds:
+        tr_idx = np.array([case_to_idx[rec.case_id] for rec in fold.train], dtype=np.int64)
+        va_idx = np.array([case_to_idx[rec.case_id] for rec in fold.test], dtype=np.int64)
+        folds.append((tr_idx, va_idx))
+    return folds, findings
+
+
 def audit_feature_signals(
     table: FeatureTable,
     y_true: Sequence[int] | Sequence[bool] | NDArray[Any],
@@ -383,12 +643,22 @@ def audit_feature_signals(
     shortcut_risk_threshold: float = 0.75,
     simpson_gap_threshold: float = 0.05,
     deduplicate_group_features: bool = True,
+    baseline_group: str | None = None,
+    compare_pooled_vs_lso: bool = False,
+    n_inner_splits: int = 5,
+    patient_ids: Sequence[str] | NDArray[Any] | None = None,
+    n_bootstrap: int = 1000,
+    ci_level: float = 0.95,
+    seed: int = 0,
 ) -> SignalAuditResult:
     """Audit within-site biological signal versus label-conditioned site-shortcut risk.
 
     Uses the repository's canonical tie-aware Mann-Whitney U AUROC implementation
     (:func:`pynumbra.core._metrics.tie_aware_auroc`, shared with
-    :func:`pynumbra.evaluation.classification.evaluate_classification`).
+    :func:`pynumbra.evaluation.classification.evaluate_classification`), van Elteren
+    (1960) site-stratified p-values, Benjamini-Hochberg FDR adjustment across
+    unique canonical features, Kruskal-Wallis ``eta2_H`` rank effect decomposition,
+    and optional patient-clustered paired bootstrap AUROC difference comparisons.
 
     Parameters
     ----------
@@ -427,12 +697,35 @@ def audit_feature_signals(
     deduplicate_group_features : bool, optional
         Whether to collapse exact duplicate columns inside each evaluated feature group
         to their canonical representative before fitting. Defaults to ``True``.
+    baseline_group : str | None, optional
+        Optional group name present in ``feature_groups`` against which all other
+        evaluated groups are compared via paired patient-clustered bootstrap delta
+        AUROC (``candidate - baseline``) on their shared finite OOF mask.
+    compare_pooled_vs_lso : bool, optional
+        When ``True``, also evaluate each group via deterministic patient-grouped
+        K-fold CV (``n_inner_splits`` folds) and compare ``lso_oof - pooled_cv_oof``
+        via paired patient-clustered bootstrap. Defaults to ``False``.
+    n_inner_splits : int, optional
+        Number of folds (``>= 2``) used when ``compare_pooled_vs_lso=True``.
+        Defaults to ``5``.
+    patient_ids : Sequence[str] | numpy.ndarray | None, optional
+        Optional 1D non-empty patient identifiers aligned with ``table`` rows for
+        cluster bootstrap resampling and pooled CV grouping. Defaults to
+        ``table.patient_ids``.
+    n_bootstrap : int, optional
+        Number of paired bootstrap replicates (``>= 10``). Defaults to ``1000``.
+    ci_level : float, optional
+        Confidence interval level strictly in ``(0.0, 1.0)``. Defaults to ``0.95``.
+    seed : int, optional
+        Deterministic integer random seed for pooled CV and bootstrap resampling.
+        Defaults to ``0``.
 
     Returns
     -------
     SignalAuditResult
-        Structured per-feature records, leave-site-out group summaries, duplicate
-        groups, and diagnostic :class:`~pynumbra.core.findings.Finding` entries.
+        Structured per-feature records, leave-site-out group summaries, optional
+        paired group comparisons, duplicate groups, and diagnostic
+        :class:`~pynumbra.core.findings.Finding` entries.
     """
     if not isinstance(cast(Any, table), FeatureTable):
         raise InputError("audit_feature_signals requires a FeatureTable instance.")
@@ -449,6 +742,41 @@ def audit_feature_signals(
         )
     if simp_thr < 0.0:
         raise InputError(f"simpson_gap_threshold must be >= 0.0, got {simp_thr!r}.")
+
+    if type(compare_pooled_vs_lso) is not bool:
+        raise InputError("compare_pooled_vs_lso must be a boolean.")
+    n_cv_splits = _validate_positive_int("n_inner_splits", n_inner_splits, minimum=2)
+    n_boot = _validate_positive_int("n_bootstrap", n_bootstrap, minimum=10)
+    ci_lvl = _validate_finite_real("ci_level", ci_level)
+    if not (0.0 < ci_lvl < 1.0):
+        raise InputError(f"ci_level must be strictly in (0.0, 1.0), got {ci_level!r}.")
+    raw_seed: Any = seed
+    if isinstance(raw_seed, bool | np.bool_) or not isinstance(raw_seed, int | np.integer):
+        raise InputError(f"seed must be an integer, got {seed!r}.")
+    seed_int = int(raw_seed.item() if isinstance(raw_seed, np.generic) else raw_seed)
+
+    if baseline_group is not None:
+        if type(baseline_group) is not str or not baseline_group.strip():
+            raise InputError("baseline_group must be a non-empty string when provided.")
+        if feature_groups is None or baseline_group not in feature_groups:
+            raise InputError(
+                f"baseline_group {baseline_group!r} must be present in feature_groups."
+            )
+
+    if patient_ids is None:
+        resolved_patient_ids: list[str] = list(table.patient_ids)
+    else:
+        pid_raw = np.asarray(patient_ids, dtype=object)
+        if pid_raw.ndim != 1 or pid_raw.size != table.n_samples:
+            raise InputError(
+                f"patient_ids must be 1D with length matching table.n_samples "
+                f"({table.n_samples}), got shape {pid_raw.shape}."
+            )
+        resolved_patient_ids = []
+        for entry in pid_raw.tolist():
+            if type(entry) is not str or not entry.strip():
+                raise InputError("All entries in patient_ids must be non-empty strings.")
+            resolved_patient_ids.append(entry.strip())
 
     y_raw = np.asarray(y_true)
     if y_raw.ndim != 1 or y_raw.size != table.n_samples:
@@ -513,6 +841,8 @@ def audit_feature_signals(
         site_aucs: list[float] = []
         site_weights: list[int] = []
         site_dirs: list[int] = []
+        label_eta_vals: list[float] = []
+        label_eta_weights: list[int] = []
 
         for site in unique_sites:
             mask = (sites == site) & np.isfinite(col)
@@ -522,10 +852,15 @@ def audit_feature_signals(
             ys = y[mask]
             if np.unique(ys).size < 2:
                 continue
-            auc = tie_aware_auroc(ys, col[mask])
+            col_s = col[mask]
+            auc = tie_aware_auroc(ys, col_s)
             site_aucs.append(auc)
             site_weights.append(n_site)
             site_dirs.append(1 if auc >= 0.5 else -1)
+            _, kw_eta = kruskal_wallis_eta_squared(col_s, ys)
+            if math.isfinite(kw_eta):
+                label_eta_vals.append(kw_eta)
+                label_eta_weights.append(n_site)
 
         if not site_aucs:
             continue
@@ -538,6 +873,31 @@ def audit_feature_signals(
         cond_sep = _conditional_site_separability(col, y, sites, min_strat)
         raw_sep_opt = _ovr_site_separability(col, sites, min_site)
         raw_sep = float(raw_sep_opt) if raw_sep_opt is not None else 0.5
+
+        ws_p_raw = stratified_mann_whitney_pvalue(y, col, sites, min_site_samples=min_site)
+        ws_p: float | None = float(ws_p_raw) if math.isfinite(ws_p_raw) else None
+
+        label_eta2: float | None = (
+            float(np.average(label_eta_vals, weights=label_eta_weights)) if label_eta_vals else None
+        )
+
+        fin_col = np.isfinite(col)
+        qual_sites_raw = [
+            site
+            for site in unique_sites
+            if int(np.count_nonzero(fin_col & (sites == site))) >= min_site
+        ]
+        if len(qual_sites_raw) >= 2:
+            raw_mask = fin_col & np.isin(sites, qual_sites_raw)
+            _, raw_kw_eta = kruskal_wallis_eta_squared(col[raw_mask], sites[raw_mask])
+            raw_site_eta2: float | None = float(raw_kw_eta) if math.isfinite(raw_kw_eta) else None
+        else:
+            raw_site_eta2 = None
+
+        cond_kw_eta = label_stratified_site_rank_eta_squared(
+            col, y, sites, min_stratum_samples=min_strat
+        )
+        cond_site_eta2: float | None = float(cond_kw_eta) if math.isfinite(cond_kw_eta) else None
 
         if cond_sep >= risk_thr:
             tier: ShortcutTier = "scanner_shortcut_risk"
@@ -563,8 +923,33 @@ def audit_feature_signals(
                 shortcut_tier=tier,
                 perturbation_stability=stab,
                 duplicate_of=dup_map.get(fname),
+                within_site_p_value=ws_p,
+                label_rank_eta2=label_eta2,
+                raw_site_rank_eta2=raw_site_eta2,
+                site_rank_eta2=cond_site_eta2,
             )
         )
+
+    # Compute BH-FDR strictly over unique canonical non-duplicate evaluated features
+    # so exact duplicate columns never inflate the test count m.
+    canon_recs = [rec for rec in feat_records if rec.duplicate_of is None]
+    if canon_recs:
+        canon_p = np.array(
+            [
+                rec.within_site_p_value if rec.within_site_p_value is not None else float("nan")
+                for rec in canon_recs
+            ],
+            dtype=np.float64,
+        )
+        canon_q = benjamini_hochberg_fdr(canon_p)
+        canon_q_by_name: dict[str, float | None] = {
+            rec.feature_name: (float(qv) if math.isfinite(qv) else None)
+            for rec, qv in zip(canon_recs, canon_q, strict=True)
+        }
+        feat_records = [
+            replace(rec, fdr_q_value=canon_q_by_name.get(rec.duplicate_of or rec.feature_name))
+            for rec in feat_records
+        ]
 
     feat_records.sort(key=lambda rec: (-rec.within_site_auroc, rec.feature_name))
 
@@ -585,6 +970,27 @@ def audit_feature_signals(
             )
         )
 
+    site_dom = [
+        rec.feature_name
+        for rec in unique_top
+        if rec.shortcut_tier == "scanner_shortcut_risk"
+        and rec.site_rank_eta2 is not None
+        and rec.label_rank_eta2 is not None
+        and rec.site_rank_eta2 > rec.label_rank_eta2
+    ]
+    if site_dom:
+        findings.append(
+            Finding(
+                code="site_rank_effect_dominates",
+                severity="warning",
+                message=(
+                    f"{len(site_dom)} of top-{len(unique_top)} unique features show site rank "
+                    "effect exceeding within-site label rank effect "
+                    f"(eta2_site > eta2_label): {', '.join(site_dom[:3])}."
+                ),
+            )
+        )
+
     flipped_top = [rec.feature_name for rec in unique_top if not rec.all_sites_agree]
     if flipped_top:
         findings.append(
@@ -601,6 +1007,20 @@ def audit_feature_signals(
     scorer = fit_predict_fn or default_balanced_ridge_scorer
     name_to_idx = {name: idx for idx, name in enumerate(names)}
     group_records: list[GroupSignalRecord] = []
+    group_oofs: dict[str, NDArray[np.float64]] = {}
+    group_comparisons: list[GroupComparisonRecord] = []
+    pid_arr = np.asarray(resolved_patient_ids, dtype=np.str_)
+
+    cv_folds: list[tuple[NDArray[np.int64], NDArray[np.int64]]] | None = None
+    if compare_pooled_vs_lso and feature_groups:
+        cv_folds, cv_findings = _build_pooled_cv_folds(
+            resolved_patient_ids,
+            y,
+            site_strings,
+            n_splits=n_cv_splits,
+            seed=seed_int,
+        )
+        findings.extend(cv_findings)
 
     if feature_groups:
         for group_name, group_cols in feature_groups.items():
@@ -664,6 +1084,61 @@ def audit_feature_signals(
                     )
                 )
 
+            pooled_cv_auc: float | None = None
+            lso_vs_pooled_delta: float | None = None
+            if cv_folds is not None:
+                oof_cv = np.full(table.n_samples, np.nan, dtype=np.float64)
+                for tr_idx, va_idx in cv_folds:
+                    if np.unique(y[tr_idx]).size < 2 or np.unique(y[va_idx]).size < 2:
+                        continue
+                    cv_preds = np.asarray(
+                        scorer(x_group[tr_idx], y[tr_idx], x_group[va_idx]),
+                        dtype=np.float64,
+                    )
+                    if cv_preds.ndim != 1 or cv_preds.shape[0] != va_idx.size:
+                        raise InputError(
+                            f"fit_predict_fn for group {group_name!r} returned shape "
+                            f"{cv_preds.shape} in pooled CV; expected ({va_idx.size},)."
+                        )
+                    oof_cv[va_idx] = cv_preds
+
+                ok_cv = np.isfinite(oof_cv)
+                if int(np.count_nonzero(ok_cv)) >= 2 and np.unique(y[ok_cv]).size == 2:
+                    pooled_cv_auc = tie_aware_auroc(y[ok_cv], oof_cv[ok_cv])
+                    lso_vs_pooled_delta = float(pooled_auc - pooled_cv_auc)
+                    ok_shared = ok & ok_cv
+                    if int(np.count_nonzero(ok_shared)) >= 2 and np.unique(y[ok_shared]).size == 2:
+                        cv_diff = paired_bootstrap_auroc_diff(
+                            y[ok_shared],
+                            oof[ok_shared],
+                            oof_cv[ok_shared],
+                            patient_ids=pid_arr[ok_shared],
+                            n_bootstrap=n_boot,
+                            ci_level=ci_lvl,
+                            seed=seed_int,
+                        )
+                        group_comparisons.append(
+                            _comparison_from_diff(
+                                group_name,
+                                group_name,
+                                "lso_vs_pooled_cv",
+                                cv_diff,
+                            )
+                        )
+                    else:
+                        findings.append(
+                            Finding(
+                                code="group_comparison_skipped",
+                                severity="warning",
+                                message=(
+                                    f"Skipped LSO-vs-pooled-CV comparison for group "
+                                    f"'{group_name}': fewer than 2 classes on shared finite "
+                                    "OOF mask."
+                                ),
+                            )
+                        )
+
+            group_oofs[group_name] = oof
             group_records.append(
                 GroupSignalRecord(
                     group_name=group_name,
@@ -672,6 +1147,76 @@ def audit_feature_signals(
                     pooled_lso_auroc=pooled_auc,
                     weighted_within_site_auroc=w_within,
                     simpson_gap=gap,
+                    pooled_cv_auroc=pooled_cv_auc,
+                    lso_vs_pooled_delta=lso_vs_pooled_delta,
+                )
+            )
+
+    if baseline_group is not None:
+        if baseline_group in group_oofs:
+            oof_base = group_oofs[baseline_group]
+            ok_base = np.isfinite(oof_base)
+            ci_pct = round(ci_lvl * 100.0)
+            for g_rec in group_records:
+                if g_rec.group_name == baseline_group:
+                    continue
+                oof_cand = group_oofs[g_rec.group_name]
+                ok_shared = np.isfinite(oof_cand) & ok_base
+                if int(np.count_nonzero(ok_shared)) < 2 or np.unique(y[ok_shared]).size < 2:
+                    findings.append(
+                        Finding(
+                            code="group_comparison_skipped",
+                            severity="warning",
+                            message=(
+                                f"Skipped comparison '{g_rec.group_name}' vs '{baseline_group}': "
+                                "fewer than 2 classes on shared finite OOF mask."
+                            ),
+                        )
+                    )
+                    continue
+                diff = paired_bootstrap_auroc_diff(
+                    y[ok_shared],
+                    oof_cand[ok_shared],
+                    oof_base[ok_shared],
+                    patient_ids=pid_arr[ok_shared],
+                    n_bootstrap=n_boot,
+                    ci_level=ci_lvl,
+                    seed=seed_int,
+                )
+                group_comparisons.append(
+                    _comparison_from_diff(
+                        g_rec.group_name,
+                        baseline_group,
+                        "candidate_vs_baseline",
+                        diff,
+                    )
+                )
+                if (
+                    math.isfinite(diff.ci_low)
+                    and math.isfinite(diff.ci_high)
+                    and diff.ci_low <= 0.0 <= diff.ci_high
+                ):
+                    findings.append(
+                        Finding(
+                            code="group_comparison_not_significant",
+                            severity="info",
+                            message=(
+                                f"Group '{g_rec.group_name}' vs baseline '{baseline_group}' "
+                                f"delta AUROC {diff.delta_auroc:+.3f} "
+                                f"({ci_pct}% CI [{diff.ci_low:+.3f}, {diff.ci_high:+.3f}]) "
+                                "spans 0.0."
+                            ),
+                        )
+                    )
+        else:
+            findings.append(
+                Finding(
+                    code="group_comparison_skipped",
+                    severity="warning",
+                    message=(
+                        f"Skipped baseline comparisons: baseline group '{baseline_group}' "
+                        "produced no evaluable LSO predictions."
+                    ),
                 )
             )
 
@@ -682,4 +1227,6 @@ def audit_feature_signals(
         group_reports=tuple(group_records),
         duplicate_groups=dup_groups,
         findings=tuple(findings),
+        baseline_group=baseline_group,
+        group_comparisons=tuple(group_comparisons),
     )
