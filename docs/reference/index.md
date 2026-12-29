@@ -2,20 +2,24 @@
 
 Authoritative lookup documentation for PyNumbra's public Python contracts, CLI, structured findings, and local Studio interface.
 
-## Live Reference Pages Today
+```{toctree}
+:maxdepth: 1
 
-- [API Reference](../api.md) — autodoc listing of exported modules (`pynumbra.core`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.artifacts`, `pynumbra.viz`, `pynumbra.studio`, and `pynumbra.errors`).
-- [Scientific Method Cards](../methods/README.md) — equations, tolerances, explicit rejections, limitations, and validation test links for every implemented method.
-- [Architecture Overview](../architecture/overview.md) — strict package layering, dependency policy, and module boundaries.
-- [Coordinate Conventions](../architecture/coordinate-conventions.md) — canonical `("slice", "row", "column")` arrays, DICOM LPS affines, and NIfTI/Slicer RAS conversions.
-- [Case Manifest Specification](../architecture/case-manifest.md) — deterministic JSON manifest schema and privacy guarantees.
-- [Architecture Decision Records (ADRs 0001–0027)](../adr/README.md) — design rationale and status of every major architectural and scientific commitment.
+cli
+findings-catalog
+studio-api
+```
 
-## Planned Dedicated Reference Pages
+## Reference Pages
 
-| Planned Page | Scope | Status |
+| Page | Scope | Status |
 | --- | --- | --- |
-| `api/` | Module-level API contract breakdown organized by subpackage | *Planned* |
-| `cli.md` | Complete `pynumbra` CLI subcommands, flags, exit codes, and JSON schemas | *Planned* |
-| `findings-catalog.md` | Machine-readable catalog of structured `Finding` codes, severities, and remediations | *Planned* |
-| `studio-api.md` | Localhost HTTP routes, session schema v2.0, and zero-frontend-math contract | *Planned* |
+| [API Reference](../api.md) | Autodoc listing of exported modules (`pynumbra.core`, `pynumbra.imaging`, `pynumbra.models`, `pynumbra.evaluation`, `pynumbra.analysis`, `pynumbra.artifacts`, `pynumbra.viz`, `pynumbra.studio`, and `pynumbra.errors`). | **Live** |
+| {doc}`cli` | Complete `pynumbra` CLI subcommands, flags, defaults, exit codes, and `--json` privacy contracts. | **Live** |
+| {doc}`findings-catalog` | AST-verified catalog of structured `Finding` codes, severities, emitting functions, and remediations across all subsystems. | **Live** |
+| {doc}`studio-api` | Localhost HTTP `GET`/`POST` routes, built-in presets, `StudioSession` schema `2.0`, security boundaries, and zero-frontend-math contract. | **Live** |
+| [Scientific Method Cards](../methods/README.md) | Equations, tolerances, explicit rejections, limitations, and validation test links for every implemented method. | **Live** |
+| [Architecture Overview](../architecture/overview.md) | Strict package layering, dependency policy, and module boundaries. | **Live** |
+| [Coordinate Conventions](../architecture/coordinate-conventions.md) | Canonical `("slice", "row", "column")` arrays, DICOM LPS affines, and NIfTI/Slicer RAS conversions. | **Live** |
+| [Case Manifest Specification](../architecture/case-manifest.md) | Deterministic JSON manifest schema and privacy guarantees. | **Live** |
+| [Architecture Decision Records (ADRs 0001–0027)](../adr/README.md) | Design rationale and status of every major architectural and scientific commitment. | **Live** |

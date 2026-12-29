@@ -1,0 +1,285 @@
+# CLI Reference (`pynumbra`)
+
+Authoritative reference for the `pynumbra` command-line interface defined in
+`pynumbra.cli.main`. Every subcommand, flag, default, and exit code below is
+verified against `pynumbra --help` and each subcommand's `--help`.
+
+## Invocation & Top-Level Flags
+
+```text
+pynumbra [-h] [--version] {discover,ct,tcia,rt,studio} ...
+```
+
+| Flag | Description |
+| --- | --- |
+| `-h`, `--help` | Show top-level help and exit. |
+| `--version` | Show the installed PyNumbra version string and exit. |
+
+## Exit Codes
+
+| Exit Code | Meaning |
+| --- | --- |
+| `0` | Command succeeded. |
+| `2` | Argument/usage error from `argparse` or unhandled command dispatch. |
+| `3` | Caught `PyNumbraError` (validation, geometry, metadata, capability, or contract failure); formatted as `error: <message>` on `stderr`. |
+
+## Command Tree
+
+| Command | Summary | `--json` Support |
+| --- | --- | --- |
+| `pynumbra discover` | Scan a directory or TCIA manifest for DICOM series. | Yes |
+| `pynumbra ct inspect` | Validate and summarize a DICOM CT series and optionally export a `CaseManifest`. | Yes |
+| `pynumbra ct phantom` | Write a deterministic synthetic DICOM CT phantom series into a directory. | No |
+| `pynumbra ct export-nifti` | Load a DICOM CT series and export NIfTI-1 (`.nii` / `.nii.gz`). | No |
+| `pynumbra tcia download` | Download DICOM series listed in a local TCIA manifest. | Yes |
+| `pynumbra rt inspect-dose` | Validate and summarize a DICOM `RTDOSE` file. | Yes |
+| `pynumbra rt inspect-struct` | List structures and contour counts in a DICOM `RTSTRUCT` file. | Yes |
+| `pynumbra rt inspect-plan` | Summarize metadata from a DICOM `RTPLAN` file. | Yes |
+| `pynumbra rt dvh` | Rasterize an `RTSTRUCT` ROI onto an `RTDOSE` grid and compute a cumulative DVH. | Yes |
+| `pynumbra rt export-slicer` | Align a DICOM directory (`CT`/`MR`/`PT` + optional `RTSTRUCT`/`RTDOSE`/`SEG`) and export a NIfTI-1 bundle + `case.manifest.json`. | Yes |
+| `pynumbra studio` | Launch or export a localhost PyNumbra Studio session. | Export via `--export-demo` |
+
+## Shared TCIA Input Options
+
+The following flags are accepted by `discover`, `ct inspect`, and
+`ct export-nifti`:
+
+| Option | Type / Choices | Default | Description |
+| --- | --- | --- | --- |
+| `--accept-data-policy` / `--no-accept-data-policy` | bool flag | `True` | Accept the TCIA Data Usage Policy when downloading a manifest; pass `--no-accept-data-policy` to block. |
+| `--download-dir DOWNLOAD_DIR` | path | `<manifest>_dicom` | Output directory when downloading a manifest. |
+| `--credential-file CREDENTIAL_FILE` | path | `None` | Optional TCIA JSON credential file for restricted collections. |
+| `--processes PROCESSES` | int | `8` | Parallel download workers when downloading a manifest. |
+
+## `pynumbra discover`
+
+Scan a directory or TCIA manifest (`.tcia`, `.csv`, `.tsv`, `.xlsx`, `.s5cmd`,
+`.json`) for DICOM series.
+
+```text
+pynumbra discover [-h] [--recursive] [--json] [TCIA input options] directory
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `directory` | path (positional) | required | Directory containing DICOM files, or a TCIA manifest file. |
+| `--recursive` | bool flag | `False` | Recursively scan subdirectories. |
+| `--json` | bool flag | `False` | Emit sanitized JSON instead of a text table. |
+
+## `pynumbra ct`
+
+### `pynumbra ct inspect`
+
+Validate and summarize a DICOM CT series (or TCIA manifest) and optionally
+write a reproducible `CaseManifest`.
+
+```text
+pynumbra ct inspect [-h] [--series SERIES] [--recursive] [--case-id CASE_ID]
+                    [--timepoint TIMEPOINT] [--manifest MANIFEST] [--overwrite]
+                    [--json] [--position-tolerance-mm POSITION_TOLERANCE_MM]
+                    [--orientation-tolerance ORIENTATION_TOLERANCE]
+                    [TCIA input options] directory
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `directory` | path (positional) | required | Directory containing DICOM CT files, or a TCIA manifest file. |
+| `--series SERIES` | str | `None` | `SeriesInstanceUID` or `series_key` prefix (`>= 6` hex chars). |
+| `--recursive` | bool flag | `False` | Recursively scan subdirectories. |
+| `--case-id CASE_ID` | str | `None` | Pseudonymous case identifier for manifest export. |
+| `--timepoint TIMEPOINT` | str | `None` | Optional pseudonymous timepoint label (requires `--case-id`). |
+| `--manifest MANIFEST` | path | `None` | Output path for the reproducible JSON case manifest. |
+| `--overwrite` | bool flag | `False` | Overwrite an existing manifest file. |
+| `--json` | bool flag | `False` | Emit sanitized `summary()` payload as JSON. |
+| `--position-tolerance-mm` | float | `0.01` | Slice position tolerance in mm. |
+| `--orientation-tolerance` | float | `1e-4` | Direction cosine orthonormality/consistency tolerance. |
+
+### `pynumbra ct phantom`
+
+Write a deterministic synthetic DICOM CT phantom series into an empty directory.
+
+```text
+pynumbra ct phantom [-h] [--oblique] outdir
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `outdir` | path (positional) | required | Target directory (created if missing). |
+| `--oblique` | bool flag | `False` | Use a double-oblique slice orientation instead of axial identity. |
+
+### `pynumbra ct export-nifti`
+
+Load a DICOM CT series and export it as NIfTI-1 (`.nii` or `.nii.gz`) using the
+optional `nifti` extra.
+
+```text
+pynumbra ct export-nifti [-h] --out OUT [--series SERIES] [--recursive]
+                         [--overwrite] [TCIA input options] directory
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `directory` | path (positional) | required | Directory or TCIA manifest. |
+| `--out OUT` | path | required | Output NIfTI path ending in `.nii` or `.nii.gz`. |
+| `--series SERIES` | str | `None` | Series UID or `series_key` prefix. |
+| `--recursive` | bool flag | `False` | Scan recursively. |
+| `--overwrite` | bool flag | `False` | Overwrite existing output file. |
+
+## `pynumbra tcia`
+
+### `pynumbra tcia download`
+
+Download DICOM series listed in a local TCIA manifest (requires optional `tcia`
+extra).
+
+```text
+pynumbra tcia download [-h] [--out OUT]
+                       [--accept-data-policy | --no-accept-data-policy]
+                       [--credential-file CREDENTIAL_FILE]
+                       [--processes PROCESSES] [--max-retries MAX_RETRIES]
+                       [--no-skip-existing]
+                       [--directory-mode {descriptive,classic}]
+                       [--progress {auto,plain,terminal}] [--json] manifest
+```
+
+| Argument / Option | Type / Choices | Default | Description |
+| --- | --- | --- | --- |
+| `manifest` | path (positional) | required | Local TCIA manifest file (`.tcia`, `.csv`, `.tsv`, `.xlsx`, `.s5cmd`, `.json`, `.jsonld`). |
+| `--out OUT` | path | `<manifest>_dicom` | Output directory for downloaded DICOM files. |
+| `--accept-data-policy` / `--no-accept-data-policy` | bool flag | `True` | Accept the TCIA Data Usage Policy. |
+| `--credential-file` | path | `None` | Optional TCIA JSON credential file for restricted collections. |
+| `--processes` | int | `8` | Parallel download workers. |
+| `--max-retries` | int | `3` | Maximum retry attempts per item. |
+| `--no-skip-existing` | bool flag | `False` | Re-download files even if already present in `--out`. |
+| `--directory-mode` | `{descriptive,classic}` | `descriptive` | Output directory layout. |
+| `--progress` | `{auto,plain,terminal}` | `auto` | Progress display mode. |
+| `--json` | bool flag | `False` | Emit sanitized JSON download summary. |
+
+## `pynumbra rt`
+
+### `pynumbra rt inspect-dose`
+
+```text
+pynumbra rt inspect-dose [-h] [--json] path
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `path` | path (positional) | required | Path to DICOM `RTDOSE` file. |
+| `--json` | bool flag | `False` | Emit sanitized JSON summary. |
+
+### `pynumbra rt inspect-struct`
+
+```text
+pynumbra rt inspect-struct [-h] [--json] path
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `path` | path (positional) | required | Path to DICOM `RTSTRUCT` file. |
+| `--json` | bool flag | `False` | Emit sanitized JSON summary. |
+
+### `pynumbra rt inspect-plan`
+
+```text
+pynumbra rt inspect-plan [-h] [--json] path
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `path` | path (positional) | required | Path to DICOM `RTPLAN` file. |
+| `--json` | bool flag | `False` | Emit sanitized JSON summary. |
+
+### `pynumbra rt dvh`
+
+Rasterize an `RTSTRUCT` ROI onto an `RTDOSE` grid and compute a cumulative DVH.
+
+```text
+pynumbra rt dvh [-h] --dose DOSE --struct STRUCT --roi ROI
+                [--bin-width-gy BIN_WIDTH_GY] [--json]
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--dose DOSE` | path | required | Path to DICOM `RTDOSE` file. |
+| `--struct STRUCT` | path | required | Path to DICOM `RTSTRUCT` file. |
+| `--roi ROI` | str | required | Exact ROI name to evaluate. |
+| `--bin-width-gy` | float | `0.1` | Dose bin width in Gy. |
+| `--json` | bool flag | `False` | Emit sanitized JSON DVH summary. |
+
+### `pynumbra rt export-slicer`
+
+Align a DICOM directory (`CT`/`MR`/`PT` + optional `RTSTRUCT`/`RTDOSE`/`SEG`)
+and export a 3D Slicer NIfTI-1 bundle with an identifier-free
+`case.manifest.json`.
+
+```text
+pynumbra rt export-slicer [-h] --out OUT [--series SERIES]
+                          [--rtstruct-series RTSTRUCT_SERIES]
+                          [--rtdose-series RTDOSE_SERIES]
+                          [--seg-series SEG_SERIES] [--recursive]
+                          [--case-id CASE_ID] [--overwrite] [--json] directory
+```
+
+| Argument / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `directory` | path (positional) | required | Directory containing DICOM files. |
+| `--out OUT` | path | required | Output directory for `.nii.gz` files and `case.manifest.json`. |
+| `--series SERIES` | str | `None` | Optional `CT`/`MR`/`PT` series key or UID when multiple exist. |
+| `--rtstruct-series` | str | `None` | Optional `RTSTRUCT` series key or UID (or `'none'` to skip). |
+| `--rtdose-series` | str | `None` | Optional `RTDOSE` series key or UID (or `'none'` to skip). |
+| `--seg-series` | str | `None` | Optional binary DICOM `SEG` series key or UID (or `'none'` to skip auto-loading). |
+| `--recursive` | bool flag | `False` | Recursively scan subdirectories. |
+| `--case-id` | str | `DICOM_CASE_01` | Pseudonymous `CaseRef` identifier recorded in `case.manifest.json`. |
+| `--overwrite` | bool flag | `False` | Overwrite existing exported files in `--out`. |
+| `--json` | bool flag | `False` | Emit sanitized JSON export summary (`case_id`, `dose_was_resampled`, `files`, `finding_codes`, `has_dose`, `has_seg`, `modality`, `n_dvhs`, `n_masks`, `shape`, `source_files_sha256`). |
+
+## `pynumbra studio`
+
+Launch or export a local PyNumbra Studio research workbench session. Source
+options are mutually exclusive (`--demo` is the default).
+
+```text
+pynumbra studio [-h]
+                [--demo | --session SESSION | --dicom-dir DICOM_DIR | --cbioportal CBIOPORTAL | --cohort-csv COHORT_CSV]
+                [--time-col TIME_COL] [--event-col EVENT_COL]
+                [--label-col LABEL_COL] [--score-col SCORE_COL]
+                [--subgroup-col SUBGROUP_COL] [--site-col SITE_COL]
+                [--patient-col PATIENT_COL] [--time-unit TIME_UNIT]
+                [--survival-horizon SURVIVAL_HORIZON] [--series SERIES]
+                [--seg-series SEG_SERIES] [--recursive] [--case-id CASE_ID]
+                [--export-demo EXPORT_DEMO] [--host HOST] [--port PORT]
+                [--open-browser]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--demo` | bool flag | default source | Build and use the synthetic Studio demo session. |
+| `--session SESSION` | path | `None` | Load an exported Studio session directory (`session.json`). |
+| `--dicom-dir DICOM_DIR` | path | `None` | Inspect a DICOM directory (`CT`/`MR`/`PT` + optional `RTSTRUCT`/`RTDOSE`/`SEG`). |
+| `--cbioportal CBIOPORTAL` | path | `None` | Load a cBioPortal multi-omic JSON bundle (tabular session). |
+| `--cohort-csv COHORT_CSV` | path | `None` | Load a pseudonymized CSV tabular cohort. |
+| `--time-col` | str | `None` | Survival follow-up/event time column name (`--cohort-csv`). |
+| `--event-col` | str | `None` | Binary `{0, 1}` survival event indicator column name (`--cohort-csv`). |
+| `--label-col` | str | `None` | Optional binary `{0, 1}` classification label column (`--cohort-csv`). |
+| `--score-col` | str | `None` | Optional finite numeric risk/probability score column (`--cohort-csv`). |
+| `--subgroup-col` | str | `None` | Optional subgroup column name (`--cohort-csv`). |
+| `--site-col` | str | `None` | Optional source-site column name, kept separate from `subgroup_col` (`--cohort-csv`). |
+| `--patient-col` | str | `None` | Optional raw patient grouping column, pseudonymized to `PAT_0000` (`--cohort-csv`). |
+| `--time-unit` | str | `months` | Time unit label for survival curves (`--cohort-csv`). |
+| `--survival-horizon` | float | `None` | Positive finite survival horizon in `--time-unit` for multi-site survival, survival DCA, and LSO recalibration (default: median observed follow-up). |
+| `--series` | str | `None` | Optional `CT`/`MR`/`PT` series key (`--dicom-dir`). |
+| `--seg-series` | str | `None` | Optional binary DICOM `SEG` series key or UID, or `'none'` (`--dicom-dir`). |
+| `--recursive` | bool flag | `False` | Recursively scan subdirectories (`--dicom-dir`). |
+| `--case-id` | str | `DICOM_CASE_01` | Pseudonymous `CaseRef` identifier (`--dicom-dir`). |
+| `--export-demo` | path | `None` | Export the session bundle to a directory and exit without serving. |
+| `--host` | str | `127.0.0.1` | Host interface to bind when serving Studio. |
+| `--port` | int | `8765` | Port to bind when serving Studio. |
+| `--open-browser` | bool flag | `False` | Open the local Studio URL in the default browser after startup. |
+
+## Privacy Contract for `--json` Outputs
+
+All `--json` outputs emit sanitized summaries and manifests only: raw
+`PatientName`, `PatientID`, dates, `InstitutionName`, `ReferringPhysicianName`,
+`AccessionNumber`, study/series descriptions, raw file paths, and raw DICOM
+UIDs are excluded.
