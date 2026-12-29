@@ -101,7 +101,7 @@ studio-and-reproducibility/reproducible-manifests
 | Guide | Core Verified Contracts | Status |
 | --- | --- | --- |
 | {doc}`studio-and-reproducibility/studio-cli-and-sessions` | `pynumbra studio`, `StudioSession`, `build_demo_session`, `create_studio_server`, localhost security & PHI boundaries | **Live** |
-| {doc}`studio-and-reproducibility/reproducible-manifests` | `sha256_file`, `sha256_array`, `aggregate_sha256`, `software_environment`, `RunManifest`, `build_run_manifest`, `write_run_manifest` | **Live** |
+| {doc}`studio-and-reproducibility/reproducible-manifests` | `sha256_file`, `sha256_array`, `aggregate_sha256`, `software_environment`, `RunManifest`, `build_run_manifest`, `write_run_manifest`, `AuditReport`, `build_audit_report`, `write_audit_report_json`, `write_audit_report_markdown`, `write_audit_report_csv_dir`, `pynumbra report` | **Live** |
 
 **Related references:**
 - [Case Manifest Specification](../architecture/case-manifest.md)

@@ -29,7 +29,7 @@ Every axis shares leakage-free patient-grouped, K-fold, and leave-site-out datas
 | **Clinicians & Translational Researchers** *(imaging-optional)* | Begin with [Getting Started](getting-started/index.md), run `pynumbra studio --demo` for a no-code tour, read Layers 1–2 of [Concepts](concepts/index.md), and explore {doc}`/_generated/notebooks/09_multiomics_classification_and_survival` and {doc}`/_generated/notebooks/14_multi_instance_cohort_and_survival_audit`. |
 | **Imaging & Radiation Oncology Researchers** | Read [Concept Chapter 1: Medical Image Geometry](concepts/01-medical-image-geometry.md), review [Imaging & RT Guides](guides/index.md), check [Coordinate Conventions](architecture/coordinate-conventions.md), and step through Notebooks 01–04 and 11. |
 | **ML & Evaluation Scientists** | Explore [How-To Guides](guides/index.md) for patient-grouped / leave-site-out splits, out-of-sample ComBat, `audit_feature_signals`, `run_modality_ablation`, calibration/abstention, attribution sanity gates, and executed-graph tracing (Notebooks 05–10, 12–13). |
-| **Contributors & Maintainers** | Review [Architecture Overview](architecture/overview.md), [ADRs 0001–0027](adr/README.md), and [Development Guide](development.md) for layering rules and reference-parity verification gates. |
+| **Contributors & Maintainers** | Review [Architecture Overview](architecture/overview.md), [ADRs 0001–0028](adr/README.md), and [Development Guide](development.md) for layering rules and reference-parity verification gates. |
 
 ## Documentation Map (Diátaxis)
 
