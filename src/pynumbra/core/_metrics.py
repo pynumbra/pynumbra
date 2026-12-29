@@ -818,24 +818,32 @@ def _json_float_or_none(value: float) -> float | None:
 
 
 def _check_no_bool_or_str_input(values: Any, name: str) -> None:
-    """Reject booleans, strings, and bytes before NumPy float64 coercion."""
+    """Reject booleans, strings, bytes, and complex values before float64 coercion."""
     if isinstance(values, np.ndarray):
         arr = cast(NDArray[Any], values)
         if np.issubdtype(arr.dtype, np.bool_):
             raise InputError(f"{name} must contain numeric values, not booleans.")
         if arr.dtype.kind in {"U", "S"}:
             raise InputError(f"{name} must contain numeric values, not strings or bytes.")
+        if np.issubdtype(arr.dtype, np.complexfloating) or np.iscomplexobj(arr):
+            raise InputError(f"{name} must contain real numeric values, not complex numbers.")
         if arr.dtype == object:
             for item in arr.flat:
                 if isinstance(item, bool | np.bool_):
                     raise InputError(f"{name} must contain numeric values, not booleans.")
                 if isinstance(item, str | bytes | bytearray | np.str_ | np.bytes_):
                     raise InputError(f"{name} must contain numeric values, not strings or bytes.")
+                if isinstance(item, complex | np.complexfloating):
+                    raise InputError(
+                        f"{name} must contain real numeric values, not complex numbers."
+                    )
         return
     if isinstance(values, str | bytes | bytearray):
         raise InputError(f"{name} must contain numeric values, not strings or bytes.")
     if isinstance(values, bool | np.bool_):
         raise InputError(f"{name} must contain numeric values, not booleans.")
+    if isinstance(values, complex | np.complexfloating):
+        raise InputError(f"{name} must contain real numeric values, not complex numbers.")
     if isinstance(values, Sequence):
         for item in cast(Sequence[Any], values):
             _check_no_bool_or_str_input(item, name)
@@ -876,6 +884,18 @@ def _validate_binary_labels_1d(
     raw = np.asarray(y_true)
     if raw.ndim != 1 or raw.size == 0:
         raise InputError(f"{name} must be a non-empty 1D array, got shape {raw.shape}.")
+    if raw.dtype.kind in {"U", "S"}:
+        raise InputError(f"{name} must contain binary numeric or bool labels, not strings.")
+    if np.issubdtype(raw.dtype, np.complexfloating) or np.iscomplexobj(raw):
+        raise InputError(f"{name} must contain binary numeric or bool labels, not complex numbers.")
+    if raw.dtype == object:
+        for item in raw.flat:
+            if isinstance(item, str | bytes | bytearray | np.str_ | np.bytes_):
+                raise InputError(f"{name} must contain binary numeric or bool labels, not strings.")
+            if isinstance(item, complex | np.complexfloating):
+                raise InputError(
+                    f"{name} must contain binary numeric or bool labels, not complex numbers."
+                )
     if np.issubdtype(raw.dtype, np.bool_):
         y = raw.astype(np.int64)
     else:
@@ -1336,7 +1356,7 @@ def _validate_bootstrap_options(
 ) -> tuple[int, float, int]:
     """Validate bootstrap replicate count, confidence level, and deterministic seed."""
     n_boot = _validate_int_scalar("n_bootstrap", n_bootstrap, minimum=10)
-    seed_int = _validate_int_scalar("seed", seed)
+    seed_int = _validate_int_scalar("seed", seed, minimum=0)
     raw_ci: Any = ci_level
     if isinstance(raw_ci, bool | np.bool_) or not isinstance(
         raw_ci, int | float | np.integer | np.floating

@@ -16,6 +16,7 @@ from pynumbra.analysis.signal_audit import FitPredictFn, default_balanced_ridge_
 from pynumbra.core._metrics import (
     PairedAurocDiffResult,
     PairedBrierDiffResult,
+    _validate_binary_labels_1d,  # pyright: ignore[reportPrivateUsage]  # shared label validator
     brier_score,
     clip_probabilities,
     fit_calibration_intercept,
@@ -68,26 +69,6 @@ def _validate_int_scalar(name: str, value: Any, *, minimum: int | None = None) -
     if minimum is not None and ival < minimum:
         raise InputError(f"{name} must be an integer >= {minimum}, got {ival}.")
     return ival
-
-
-def _validate_binary_labels(y_true: Any) -> NDArray[np.int64]:
-    """Validate a 1D binary label array in ``{0, 1}`` (or ``bool``) with both classes."""
-    raw = np.asarray(y_true)
-    if raw.ndim != 1 or raw.size == 0:
-        raise InputError(f"y_true must be a non-empty 1D array, got shape {raw.shape}.")
-    if np.issubdtype(raw.dtype, np.bool_):
-        y = raw.astype(np.int64)
-    else:
-        try:
-            y_float = np.asarray(raw, dtype=np.float64)
-        except (TypeError, ValueError) as exc:
-            raise InputError(f"y_true must contain binary labels in {{0, 1}}: {exc}") from exc
-        if not np.all(np.isfinite(y_float)) or not np.all((y_float == 0.0) | (y_float == 1.0)):
-            raise InputError("y_true must contain only binary values in {0, 1}.")
-        y = y_float.astype(np.int64)
-    if np.unique(y).size < 2:
-        raise InputError("y_true must contain both classes (0 and 1).")
-    return y
 
 
 def _validate_positive_real(name: str, value: Any) -> float:
@@ -609,6 +590,11 @@ def _validate_feature_blocks(
         if table.n_samples < 1 or table.n_features < 1:
             raise InputError(f"feature_blocks[{name!r}] must be non-empty in samples and features.")
         s_ids = [s.strip() for s in table.sample_ids]
+        if len(set(s_ids)) != len(s_ids):
+            raise ContractViolationError(
+                f"feature_blocks[{name!r}] sample_ids contain collisions after "
+                "stripping whitespace."
+            )
         p_ids = [p.strip() for p in table.patient_ids]
         if ref_sample_ids is None or ref_patient_ids is None:
             ref_sample_ids = s_ids
@@ -977,7 +963,7 @@ def evaluate_stacked_late_fusion(
         feature_blocks, baseline_block
     )
     n_total = len(sample_ids)
-    y = _validate_binary_labels(y_true)
+    y = _validate_binary_labels_1d(y_true, name="y_true", require_both_classes=True)
     if y.size != n_total:
         raise InputError(f"y_true length ({y.size}) must match table row count ({n_total}).")
 
@@ -985,7 +971,7 @@ def evaluate_stacked_late_fusion(
         raise InputError(f"meta_learner must be 'logistic' or 'ridge', got {meta_learner!r}.")
     alpha_val = _validate_positive_real("meta_alpha", meta_alpha)
     n_boot = _validate_int_scalar("n_bootstrap", n_bootstrap, minimum=10)
-    seed_int = _validate_int_scalar("seed", seed)
+    seed_int = _validate_int_scalar("seed", seed, minimum=0)
     if isinstance(ci_level, bool | np.bool_) or not isinstance(
         cast(Any, ci_level), int | float | np.integer | np.floating
     ):

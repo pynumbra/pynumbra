@@ -894,3 +894,84 @@ def test_additional_validation_and_edge_branches() -> None:
             n_bootstrap=20,
             seed=0,
         )
+
+
+def test_ca001_ca003_ca004_regressions() -> None:
+    blocks, y, sites = _make_complementary_cohort(n_per_site=12, n_sites=2, seed=4)
+    b_a = blocks["clinical"]
+    b_b = blocks["omics"]
+
+    # CA-001: reject string/bytes and complex y_true before float64 coercion.
+    with pytest.raises(InputError, match="strings"):
+        evaluate_stacked_late_fusion(
+            {"a": b_a, "b": b_b},
+            ["0" if int(v) == 0 else "1" for v in y],  # type: ignore[arg-type]
+            baseline_block="a",
+            site_ids=sites,
+            n_bootstrap=10,
+        )
+    with pytest.raises(InputError, match="strings"):
+        evaluate_stacked_late_fusion(
+            {"a": b_a, "b": b_b},
+            np.array([0, "1", *y[2:].tolist()], dtype=object),
+            baseline_block="a",
+            site_ids=sites,
+            n_bootstrap=10,
+        )
+    with pytest.raises(InputError, match="complex"):
+        evaluate_stacked_late_fusion(
+            {"a": b_a, "b": b_b},
+            y.astype(np.complex128),  # type: ignore[arg-type]
+            baseline_block="a",
+            site_ids=sites,
+            n_bootstrap=10,
+        )
+
+    # CA-003: reject negative seed with explicit InputError (not raw ValueError).
+    with pytest.raises(InputError, match="seed"):
+        evaluate_stacked_late_fusion(
+            {"a": b_a, "b": b_b},
+            y,
+            baseline_block="a",
+            site_ids=sites,
+            n_bootstrap=10,
+            seed=-1,
+        )
+
+    # CA-004: reject sample_ids that collide after stripping whitespace.
+    s_ws = ("s1", " s1 ", "s2", "s3")
+    p_ws = ("p1", "p2", "p3", "p4")
+    tbl_ws = FeatureTable("m", s_ws, p_ws, ("f0",), np.arange(4, dtype=np.float64)[:, None])
+    recs_ws = [
+        CaseRecord(case_id="s1", patient_id="p1", label=0),
+        CaseRecord(case_id="s2", patient_id="p3", label=1),
+        CaseRecord(case_id="s3", patient_id="p4", label=0),
+    ]
+    plan_ws = NestedSplitPlan(
+        outer_strategy="leave_site_out",
+        folds=(
+            NestedSplitFold(
+                "f0",
+                (recs_ws[0], recs_ws[1]),
+                (recs_ws[2],),
+                CrossValidationPlan(
+                    "group_kfold",
+                    (
+                        CrossValidationFold("i0", (recs_ws[0],), (recs_ws[1],)),
+                        CrossValidationFold("i1", (recs_ws[1],), (recs_ws[0],)),
+                    ),
+                    seed=0,
+                ),
+            ),
+        ),
+        n_inner_splits=2,
+        seed=0,
+    )
+    with pytest.raises(ContractViolationError, match="stripping whitespace"):
+        evaluate_stacked_late_fusion(
+            {"a": tbl_ws, "b": tbl_ws},
+            np.array([0, 1, 1, 0], dtype=np.int64),
+            baseline_block="a",
+            split_plan=plan_ws,
+            n_bootstrap=10,
+        )

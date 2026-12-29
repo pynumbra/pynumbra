@@ -271,12 +271,12 @@ print("findings:", [(f.severity, f.code) for f in fusion_report.findings])
 Output:
 
 ```text
-baseline_only: auroc=0.954, auprc=0.964, brier=0.087, oe=1.011
-candidate_only:assay_batch: auroc=0.483, auprc=0.522, brier=0.253, oe=1.047
-stacked_fusion: auroc=0.953, auprc=0.964, brier=0.087, oe=1.040
-delta_auroc=-0.002, 95%CI=[-0.016, +0.007], p=0.726
-delta_brier=+0.0001, 95%CI=[-0.0051, +0.0075], p=0.886
-findings: [('info', 'fusion_no_significant_auroc_gain'), ('warning', 'fusion_brier_degradation'), ('warning', 'fusion_calibration_drift')]
+baseline_only: auroc=0.954, auprc=0.964, brier=0.087, oe=1.008
+candidate_only:assay_batch: auroc=0.477, auprc=0.518, brier=0.253, oe=1.047
+stacked_fusion: auroc=0.954, auprc=0.965, brier=0.087, oe=1.035
+delta_auroc=-0.000, 95%CI=[-0.010, +0.008], p=0.965
+delta_brier=-0.0001, 95%CI=[-0.0039, +0.0043], p=0.955
+findings: [('info', 'fusion_no_significant_auroc_gain'), ('warning', 'fusion_calibration_drift')]
 ```
 
 ## Common Pitfalls

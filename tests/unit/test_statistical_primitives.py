@@ -403,6 +403,23 @@ def test_brier_score_analytical_and_rejections() -> None:
         brier_score([0, 1], [0.2, 1.01])
     with pytest.raises(InputError, match="length"):
         brier_score([0, 1], [0.5])
+    # CA-001 regressions: reject complex numbers and string/bytes binary labels.
+    with pytest.raises(InputError, match="complex"):
+        brier_score([0, 1], [0.2 + 0.5j, 0.8])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="complex"):
+        brier_score([0, 1], np.array([0.2 + 0.0j, 0.8]))  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="complex"):
+        brier_score([0, 1], np.array([0.2 + 0.5j, 0.8], dtype=object))
+    with pytest.raises(InputError, match="complex"):
+        brier_score([0 + 0j, 1 + 1j], [0.2, 0.8])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="complex"):
+        brier_score(np.array([0 + 0j, 1], dtype=object), [0.2, 0.8])
+    with pytest.raises(InputError, match="strings"):
+        brier_score(["0", "1"], [0.2, 0.8])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="strings"):
+        brier_score([b"0", b"1"], [0.2, 0.8])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="strings"):
+        brier_score(np.array([0, "1"], dtype=object), [0.2, 0.8])
 
 
 def test_paired_bootstrap_brier_diff_invariants_clustering_and_json() -> None:
@@ -475,6 +492,32 @@ def test_paired_bootstrap_brier_diff_invariants_clustering_and_json() -> None:
         paired_bootstrap_brier_diff(y, probs_good, probs_bad, ci_level=1.0)
     with pytest.raises(InputError, match="patient_ids"):
         paired_bootstrap_brier_diff(y, probs_good, probs_bad, patient_ids=pids[:-1])
+    # CA-001 & CA-003 regressions: complex/string inputs and negative seed rejected.
+    with pytest.raises(InputError, match="complex"):
+        paired_bootstrap_brier_diff(
+            [0, 1],
+            [0.2 + 0.5j, 0.8],  # type: ignore[arg-type]
+            [0.3, 0.7],
+            n_bootstrap=10,
+        )
+    with pytest.raises(InputError, match="complex"):
+        paired_bootstrap_brier_diff(
+            [0 + 0j, 1 + 1j],  # type: ignore[arg-type]
+            [0.2, 0.8],
+            [0.3, 0.7],
+            n_bootstrap=10,
+        )
+    with pytest.raises(InputError, match="strings"):
+        paired_bootstrap_brier_diff(
+            ["0", "1"],  # type: ignore[arg-type]
+            [0.2, 0.8],
+            [0.3, 0.7],
+            n_bootstrap=10,
+        )
+    with pytest.raises(InputError, match="seed"):
+        paired_bootstrap_brier_diff(y, probs_good, probs_bad, n_bootstrap=10, seed=-1)
+    with pytest.raises(InputError, match="seed"):
+        paired_bootstrap_auroc_diff(y, probs_good, probs_bad, n_bootstrap=10, seed=-1)
 
 
 def test_pure_numpy_blocked_extras_subprocess_smoke() -> None:
