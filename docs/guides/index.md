@@ -48,26 +48,42 @@ imaging-and-rt/segmentation-instances-and-contour-qa
 
 ## 3. Models & Adapters
 
-| Planned Guide | Core Verified Contracts | Status |
-| --- | --- | --- |
-| `models-and-adapters/wrap-pytorch-and-sklearn.md` | `CallableModelAdapter`, `PyTorchModelAdapter`, `ScikitLearnModelAdapter`, `TargetSpec`, `CapabilityError` | *Planned* |
-| `models-and-adapters/wrap-nnunet-and-monai.md` | `MonaiSlidingWindowAdapter`, thin external segmentation adapters, SHA-256 provenance | *Planned* |
-| `models-and-adapters/audit-neural-internals.md` | `diagnose_layer_channels`, `run_channel_ablation`, `integrated_gradients`, `compare_attribution_randomization` | *Planned* |
+```{toctree}
+:maxdepth: 1
 
-**Live references today:**
+models-and-adapters/wrap-pytorch-and-sklearn
+models-and-adapters/wrap-nnunet-and-monai
+models-and-adapters/audit-neural-internals
+```
+
+| Guide | Core Verified Contracts | Status |
+| --- | --- | --- |
+| {doc}`models-and-adapters/wrap-pytorch-and-sklearn` | `CallableModelAdapter`, `PyTorchModelAdapter`, `ScikitLearnModelAdapter`, `ModelCapability`, `TargetSpec`, `CapabilityError` | **Live** |
+| {doc}`models-and-adapters/wrap-nnunet-and-monai` | `NNUNetV2Adapter`, `MonaiSlidingWindowAdapter`, `load_monai_bundle_adapter`, SHA-256 provenance, fail-closed security gates | **Live** |
+| {doc}`models-and-adapters/audit-neural-internals` | `trace_executed_graph`, `diagnose_layer_channels`, `run_channel_ablation`, `integrated_gradients`, `compare_attribution_randomization`, `linear_cka` | **Live** |
+
+**Related references:**
 - [Model Contracts, Splits & Introspection](../methods/model-contracts-and-introspection.md)
 - [Attribution, Interventions & Uncertainty](../methods/attribution-interventions-and-uncertainty.md)
 - [Executed Graph, Channel Ablation & Studio](../methods/executed-graph-channel-ablation-and-studio.md)
 
-## 4. Evaluation & Clinical QA
+## 4. Evaluation & Clinical QA (Imaging-Optional)
 
-| Planned Guide | Core Verified Contracts | Status |
+```{toctree}
+:maxdepth: 1
+
+evaluation-and-clinical-qa/calibration-and-abstention
+evaluation-and-clinical-qa/survival-and-dca
+evaluation-and-clinical-qa/decision-flip-auditing
+```
+
+| Guide | Core Verified Contracts | Status |
 | --- | --- | --- |
-| `evaluation-and-clinical-qa/calibration-and-abstention.md` | `calibration_metrics`, `fit_probability_recalibrator`, `risk_coverage_curve`, `selective_classification_curve` | *Planned* |
-| `evaluation-and-clinical-qa/survival-and-dca.md` | `evaluate_survival`, `evaluate_competing_risks`, `fit_survival_recalibrator`, `evaluate_site_survival`, `decision_curve_analysis`, `survival_decision_curve_analysis` | *Planned* |
-| `evaluation-and-clinical-qa/decision-flip-auditing.md` | `DecisionPolicy`, `audit_decision_flips` | *Planned* |
+| {doc}`evaluation-and-clinical-qa/calibration-and-abstention` | `calibration_metrics`, `fit_probability_recalibrator`, `evaluate_site_classification`, `selective_classification_curve` | **Live** |
+| {doc}`evaluation-and-clinical-qa/survival-and-dca` | `evaluate_site_survival`, `fit_survival_recalibrator`, `apply_survival_recalibrator`, `evaluate_horizon_survival_calibration`, `survival_decision_curve_analysis` | **Live** |
+| {doc}`evaluation-and-clinical-qa/decision-flip-auditing` | `DecisionPolicy`, `DecisionTierRule`, `ThresholdCondition`, `evaluate_decision_policy`, `audit_decision_flips` | **Live** |
 
-**Live references today:**
+**Related references:**
 - [Multi-Omic Contracts, Classification & Survival](../methods/multiomics-classification-and-survival.md)
 - [Dose Prediction & Longitudinal Registration QC](../methods/dose-prediction-and-longitudinal-qc.md)
 - [Clinical NLP, Representation & Failure Discovery](../methods/clinical-nlp-representation-and-failure-discovery.md)
@@ -75,12 +91,19 @@ imaging-and-rt/segmentation-instances-and-contour-qa
 
 ## 5. Studio & Provenance
 
-| Planned Guide | Core Verified Contracts | Status |
-| --- | --- | --- |
-| `studio-and-reproducibility/studio-cli-and-sessions.md` | `pynumbra studio`, `StudioSession`, `StudioWorkspace`, localhost security & PHI boundaries | *Planned* |
-| `studio-and-reproducibility/reproducible-manifests.md` | `CaseManifest`, `RunManifest`, SHA-256 provenance | *Planned* |
+```{toctree}
+:maxdepth: 1
 
-**Live references today:**
+studio-and-reproducibility/studio-cli-and-sessions
+studio-and-reproducibility/reproducible-manifests
+```
+
+| Guide | Core Verified Contracts | Status |
+| --- | --- | --- |
+| {doc}`studio-and-reproducibility/studio-cli-and-sessions` | `pynumbra studio`, `StudioSession`, `build_demo_session`, `create_studio_server`, localhost security & PHI boundaries | **Live** |
+| {doc}`studio-and-reproducibility/reproducible-manifests` | `sha256_file`, `sha256_array`, `aggregate_sha256`, `software_environment`, `RunManifest`, `build_run_manifest`, `write_run_manifest` | **Live** |
+
+**Related references:**
 - [Case Manifest Specification](../architecture/case-manifest.md)
 - [Provenance Conventions](../architecture/provenance-conventions.md)
 - [Executed Graph, Channel Ablation & Studio](../methods/executed-graph-channel-ablation-and-studio.md)
