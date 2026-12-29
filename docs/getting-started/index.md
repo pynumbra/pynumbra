@@ -4,21 +4,29 @@ Step-by-step, offline-runnable walkthroughs built on deterministic synthetic dat
 
 > **Research Use Only (`0.1.0.dev0`):** PyNumbra is research software, not a clinical device or treatment planning system.
 
-## Planned Tutorials
+## Tutorials
 
 | Tutorial | Focus | Status |
 | --- | --- | --- |
-| `install-and-quickstart.md` | Install core PyNumbra vs. optional extras (`[torch]`, `[monai]`, `[sklearn]`, `[nifti]`, `[tcia]`, `[viz]`) and run a first health check. | *Planned* |
-| `clinician-tour-studio.md` | No-code tour of **PyNumbra Studio** (`pynumbra studio --demo`) using synthetic presets—no imaging files required. | *Planned* |
-| `first-multiaxial-survival-audit.md` | Imaging-optional workflow: load a clinical/multi-omic tabular cohort (`load_cohort_csv`), run leave-site-out survival validation, recalibrate, and inspect Vickers survival decision curves. | *Planned* |
-| `first-imaging-audit.md` | Optional imaging/RT workflow: load a synthetic CT and DICOM-RT structure set, validate physical geometry, evaluate segmentation metrics, and run physical-mm contour perturbation QA. | *Planned* |
+| [Install and Quickstart](install-and-quickstart.md) | Install core PyNumbra vs. optional extras (`[torch]`, `[monai]`, `[sklearn]`, `[nifti]`, `[tcia]`, `[viz]`) and run a 2-minute verification check. | **Live** |
+| [Clinician Tour: PyNumbra Studio](clinician-tour-studio.md) | No-code, offline-first tour of **PyNumbra Studio** (`pynumbra studio --demo`) using built-in synthetic presets and optional tabular mode. | **Live** |
+| [First Multiaxial Survival Audit](first-multiaxial-survival-audit.md) | Imaging-optional workflow: build a clinical/genomics/proteomics table (`FeatureTable`), audit cohort integrity, run leave-site-out survival recalibration, and inspect Vickers survival decision curves. | **Live** |
+| [First Imaging & Segmentation Audit](first-imaging-audit.md) | Optional imaging/RT workflow: generate a synthetic anisotropic CT phantom, inspect `SpatialGeometry`, evaluate size-stratified mask instances, and test `±2.0 mm` contour sensitivity. | **Live** |
 
-## Available Today
+```{toctree}
+:maxdepth: 1
+:caption: Tutorials
 
-Until the standalone tutorials above are published, you can start immediately with:
+install-and-quickstart
+clinician-tour-studio
+first-multiaxial-survival-audit
+first-imaging-audit
+```
 
-- [Development & Local Setup](../development.md) — clone, sync optional extras with `uv`, and verify your local environment.
-- [Concept Chapter 1: Medical Image Geometry](../concepts/01-medical-image-geometry.md) — 4-layer primer on voxels vs. millimeters, LPS/RAS affines, and spacing-aware masks.
+## Companion Resources
+
+- [Development & Local Setup](../development.md) — clone, sync test/reference groups with `uv`, and run local checks.
+- [Concepts (Educational Hub)](../concepts/index.md) — 4-layer primers covering geometry, RT physics, segmentation metrics, multiaxial omics, calibration, survival analysis, interpretability, and clinical NLP.
 - **Interactive Curriculum Notebooks** (all run offline on CPU with deterministic synthetic data):
   - {doc}`/_generated/notebooks/01_dicom_ct_geometry` — validated DICOM CT geometry, HU calibration, and `CaseManifest` export.
   - {doc}`/_generated/notebooks/09_multiomics_classification_and_survival` — imaging-optional `FeatureTable`, `MultimodalCase`, classification, right-censored survival, and modality ablation.
