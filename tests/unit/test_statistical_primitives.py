@@ -56,7 +56,22 @@ def test_benjamini_hochberg_fdr_rejections() -> None:
         benjamini_hochberg_fdr([True, False])
     with pytest.raises(InputError, match="booleans"):
         benjamini_hochberg_fdr(np.array([0.1, True], dtype=object))
-    with pytest.raises(InputError, match="numeric"):
+    # CA-003 regressions: mixed numeric+bool lists and numeric strings/bytes must be rejected.
+    with pytest.raises(InputError, match="booleans"):
+        benjamini_hochberg_fdr([0.1, True])
+    with pytest.raises(InputError, match="booleans"):
+        benjamini_hochberg_fdr([0.1, np.bool_(False)])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="strings or bytes"):
+        benjamini_hochberg_fdr(["0.1", "0.5"])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="strings or bytes"):
+        benjamini_hochberg_fdr([b"0.1", b"0.5"])  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="strings or bytes"):
+        benjamini_hochberg_fdr(np.array(["0.1", "0.5"]))
+    with pytest.raises(InputError, match="strings or bytes"):
+        benjamini_hochberg_fdr(np.array([0.1, "0.5"], dtype=object))
+    with pytest.raises(InputError, match="strings or bytes"):
+        benjamini_hochberg_fdr("0.1")  # type: ignore[arg-type]
+    with pytest.raises(InputError, match="strings or bytes"):
         benjamini_hochberg_fdr(["a", "b"])  # type: ignore[arg-type]
     with pytest.raises(InputError, match="1D"):
         benjamini_hochberg_fdr([[0.1, 0.2]])  # type: ignore[arg-type]
@@ -199,6 +214,13 @@ def test_kruskal_wallis_eta_squared_and_label_stratified_variant() -> None:
         kruskal_wallis_eta_squared([1.0, 2.0], ["A", None])
     with pytest.raises(InputError, match="empty string"):
         kruskal_wallis_eta_squared([1.0, 2.0], ["A", " "])
+    # CA-002 regressions: non-finite numeric entries in groups must raise InputError.
+    with pytest.raises(InputError, match="non-finite"):
+        kruskal_wallis_eta_squared([1.0, 2.0, 3.0], [0.0, 1.0, np.nan])
+    with pytest.raises(InputError, match="non-finite"):
+        kruskal_wallis_eta_squared([1.0, 2.0, 3.0], [0.0, 1.0, float("inf")])
+    with pytest.raises(InputError, match="non-finite"):
+        kruskal_wallis_eta_squared([1.0, 2.0, 3.0], np.array([0.0, 1.0, -np.inf]))
 
     # Label-stratified site rank eta2: pure site shift has high eta2 even within each class;
     # pure label shift has eta2 = 0 within each class.
@@ -218,7 +240,9 @@ def test_kruskal_wallis_eta_squared_and_label_stratified_variant() -> None:
         label_stratified_site_rank_eta_squared(pure_site, y_bin[:-1], site_arr)
 
 
-def test_paired_bootstrap_auroc_diff_invariants_clustering_and_json() -> None:
+def test_paired_bootstrap_auroc_diff_invariants_clustering_and_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rng = np.random.default_rng(123)
     n_patients = 40
     # 3 repeated rows per patient.
@@ -279,6 +303,27 @@ def test_paired_bootstrap_auroc_diff_invariants_clustering_and_json() -> None:
     )
     assert 0 < degen.n_valid_draws < degen.n_bootstrap
     assert degen.delta_auroc == 1.0
+
+    # All-degenerate draw case: force every replicate to pick only class-0 rows.
+    class _SingleClassRng:
+        def integers(self, _low: int, _high: int, size: int) -> np.ndarray:
+            return np.zeros(size, dtype=np.int64)
+
+    monkeypatch.setattr(np.random, "default_rng", lambda _seed: _SingleClassRng())
+    zero_valid = paired_bootstrap_auroc_diff(
+        np.array([0, 0, 1, 1], dtype=np.int64),
+        np.array([0.1, 0.2, 0.8, 0.9], dtype=np.float64),
+        np.array([0.9, 0.8, 0.2, 0.1], dtype=np.float64),
+        n_bootstrap=10,
+        seed=0,
+    )
+    assert zero_valid.n_valid_draws == 0
+    assert math.isnan(zero_valid.ci_low)
+    assert math.isnan(zero_valid.ci_high)
+    assert math.isnan(zero_valid.two_sided_p_value)
+    assert zero_valid.to_dict()["ci_low"] is None
+    assert zero_valid.to_dict()["ci_high"] is None
+    assert zero_valid.to_dict()["two_sided_p_value"] is None
 
     # Validation rejections.
     with pytest.raises(InputError, match="empty"):

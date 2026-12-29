@@ -565,12 +565,15 @@ def _build_pooled_cv_folds(
     """Construct patient-grouped K-fold row-index splits using pseudonymous IDs."""
     # Map caller IDs to safe synthetic identifiers so CaseRecord regex validation
     # never fails on valid FeatureTable IDs and raw patient IDs never enter errors.
-    pid_to_alias = {pid: f"p{idx}" for idx, pid in enumerate(sorted(set(patient_ids)))}
+    normalized_pids = [pid.strip() for pid in patient_ids]
+    pid_to_alias = {pid: f"p{idx}" for idx, pid in enumerate(sorted(set(normalized_pids)))}
     site_to_alias = {site: f"site{idx}" for idx, site in enumerate(sorted(set(site_strings)))}
     case_to_idx: dict[str, int] = {}
     records: list[CaseRecord] = []
     by_pat_labels: dict[str, set[int]] = {}
-    for idx, (pid, lbl, site) in enumerate(zip(patient_ids, y.tolist(), site_strings, strict=True)):
+    for idx, (pid, lbl, site) in enumerate(
+        zip(normalized_pids, y.tolist(), site_strings, strict=True)
+    ):
         cid = f"s{idx}"
         case_to_idx[cid] = idx
         palias = pid_to_alias[pid]
@@ -764,7 +767,7 @@ def audit_feature_signals(
             )
 
     if patient_ids is None:
-        resolved_patient_ids: list[str] = list(table.patient_ids)
+        resolved_patient_ids: list[str] = [pid.strip() for pid in table.patient_ids]
     else:
         pid_raw = np.asarray(patient_ids, dtype=object)
         if pid_raw.ndim != 1 or pid_raw.size != table.n_samples:

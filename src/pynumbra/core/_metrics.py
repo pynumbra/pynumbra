@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -727,13 +727,28 @@ def _json_float_or_none(value: float) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-def _has_bool_elements(raw: NDArray[Any]) -> bool:
-    """Return True if an array has bool dtype or contains Python/NumPy bool objects."""
-    if np.issubdtype(raw.dtype, np.bool_):
-        return True
-    if raw.dtype == object:
-        return any(isinstance(item, bool | np.bool_) for item in raw.tolist())
-    return False
+def _check_no_bool_or_str_input(values: Any, name: str) -> None:
+    """Reject booleans, strings, and bytes before NumPy float64 coercion."""
+    if isinstance(values, np.ndarray):
+        arr = cast(NDArray[Any], values)
+        if np.issubdtype(arr.dtype, np.bool_):
+            raise InputError(f"{name} must contain numeric values, not booleans.")
+        if arr.dtype.kind in {"U", "S"}:
+            raise InputError(f"{name} must contain numeric values, not strings or bytes.")
+        if arr.dtype == object:
+            for item in arr.flat:
+                if isinstance(item, bool | np.bool_):
+                    raise InputError(f"{name} must contain numeric values, not booleans.")
+                if isinstance(item, str | bytes | bytearray | np.str_ | np.bytes_):
+                    raise InputError(f"{name} must contain numeric values, not strings or bytes.")
+        return
+    if isinstance(values, str | bytes | bytearray):
+        raise InputError(f"{name} must contain numeric values, not strings or bytes.")
+    if isinstance(values, bool | np.bool_):
+        raise InputError(f"{name} must contain numeric values, not booleans.")
+    if isinstance(values, Sequence):
+        for item in cast(Sequence[Any], values):
+            _check_no_bool_or_str_input(item, name)
 
 
 def _validate_numeric_1d(
@@ -744,9 +759,8 @@ def _validate_numeric_1d(
     allow_empty: bool = False,
 ) -> NDArray[np.float64]:
     """Validate a 1D numeric array, rejecting booleans, non-numeric entries, and inf."""
+    _check_no_bool_or_str_input(values, name)
     raw = np.asarray(values)
-    if _has_bool_elements(raw):
-        raise InputError(f"{name} must contain numeric values, not booleans.")
     try:
         arr = np.asarray(raw, dtype=np.float64)
     except (TypeError, ValueError) as exc:
@@ -1057,6 +1071,8 @@ def kruskal_wallis_eta_squared(
             raise InputError("groups must not contain None values for finite observations.")
         if isinstance(entry, str) and not entry.strip():
             raise InputError("groups must not contain empty string labels.")
+        if isinstance(entry, float | np.floating) and not math.isfinite(float(cast(Any, entry))):
+            raise InputError("groups must not contain non-finite numeric values.")
         if entry not in seen_groups:
             seen_groups.add(entry)
             unique_groups.append(entry)

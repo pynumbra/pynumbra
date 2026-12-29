@@ -561,3 +561,96 @@ def test_signal_audit_new_validations_and_cv_fallback_warning() -> None:
         min_stratum_samples=2,
     )
     assert any(f.code == "group_comparison_skipped" for f in res_disjoint.findings)
+
+
+def test_signal_audit_strips_table_patient_ids_and_prevents_pooled_cv_leakage() -> None:
+    # CA-001 regression: FeatureTable preserves unstripped "P0" and " P0 ";
+    # pooled CV grouping and paired bootstrap clustering must both normalize whitespace.
+    pids = (*(["P0"] * 5), *([" P0 "] * 5), *(f"P{i}" for i in range(1, 11)))
+    y = np.array([i % 2 for i in range(len(pids))], dtype=np.int64)
+    sites = np.array(["SiteA"] * 10 + ["SiteB"] * 10)
+    rng = np.random.default_rng(7)
+    # Encode row index in feature column so instrumented scorer can inspect exact rows.
+    f0 = np.arange(len(pids), dtype=np.float64) + 0.01 * rng.normal(size=len(pids))
+    table = FeatureTable(
+        modality="synth",
+        sample_ids=tuple(f"S{i:03d}" for i in range(len(pids))),
+        patient_ids=pids,
+        feature_names=("f0",),
+        values=f0[:, None],
+    )
+
+    p0_rows = set(range(10))
+    call_idx = {"n": 0}
+
+    def check_no_split_scorer(x_tr: np.ndarray, _y_tr: np.ndarray, x_va: np.ndarray) -> np.ndarray:
+        call_idx["n"] += 1
+        tr_rows = {round(v) for v in x_tr[:, 0].tolist()}
+        va_rows = {round(v) for v in x_va[:, 0].tolist()}
+        # First 2 calls are LSO (SiteA/SiteB); next 2 calls are 2-fold pooled CV.
+        if call_idx["n"] > 2:
+            p0_in_tr = len(tr_rows & p0_rows)
+            p0_in_va = len(va_rows & p0_rows)
+            assert (p0_in_tr == 0 and p0_in_va == 10) or (p0_in_tr == 10 and p0_in_va == 0)
+        return np.linspace(0.0, 1.0, x_va.shape[0], dtype=np.float64)
+
+    res = audit_feature_signals(
+        table,
+        y,
+        sites,
+        feature_groups={"G": ["f0"]},
+        compare_pooled_vs_lso=True,
+        n_inner_splits=2,
+        n_bootstrap=20,
+        min_site_samples=4,
+        min_stratum_samples=2,
+        fit_predict_fn=check_no_split_scorer,
+        seed=0,
+    )
+    assert call_idx["n"] == 4
+    lso_cv_comp = [c for c in res.group_comparisons if c.comparison_kind == "lso_vs_pooled_cv"]
+    assert len(lso_cv_comp) == 1
+    assert lso_cv_comp[0].n_clusters == 11  # P0 + P1..P10
+
+
+def test_signal_audit_lso_vs_pooled_cv_skip_branch() -> None:
+    pids = tuple(f"P{i:02d}" for i in range(16))
+    y = np.array([0, 1] * 8, dtype=np.int64)
+    sites = np.array(["A"] * 8 + ["B"] * 8)
+    table = FeatureTable(
+        modality="synth",
+        sample_ids=tuple(f"S{i:02d}" for i in range(16)),
+        patient_ids=pids,
+        feature_names=("f0",),
+        values=np.arange(16, dtype=np.float64)[:, None],
+    )
+    call_idx = {"n": 0}
+
+    def nan_on_site_b_in_cv(_xt: np.ndarray, _yt: np.ndarray, xv: np.ndarray) -> np.ndarray:
+        call_idx["n"] += 1
+        # LSO calls 1 & 2: SiteA (rows 0..7) finite, SiteB (rows 8..15) NaN.
+        if call_idx["n"] == 2:
+            return np.full(xv.shape[0], np.nan, dtype=np.float64)
+        # CV calls 3 & 4: make only SiteB rows finite (rows >= 8) so shared mask is empty
+        # while both LSO and pooled CV individually remain two-class!
+        if call_idx["n"] > 2:
+            return np.where(xv[:, 0] >= 8.0, xv[:, 0], np.nan)
+        return np.linspace(0.0, 1.0, xv.shape[0], dtype=np.float64)
+
+    res = audit_feature_signals(
+        table,
+        y,
+        sites,
+        feature_groups={"G": ["f0"]},
+        compare_pooled_vs_lso=True,
+        n_inner_splits=2,
+        n_bootstrap=20,
+        min_site_samples=4,
+        min_stratum_samples=2,
+        fit_predict_fn=nan_on_site_b_in_cv,
+        seed=0,
+    )
+    assert any(
+        f.code == "group_comparison_skipped" and "LSO-vs-pooled-CV" in f.message
+        for f in res.findings
+    )

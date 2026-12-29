@@ -666,3 +666,17 @@ def test_nested_splits_and_dataclasses_reject_invalid_and_leaked_inputs() -> Non
             folds=("bad",),  # type: ignore[arg-type]
             n_inner_splits=2,
         )
+    # CA-004 regressions: fold counts must match n_inner_splits and n_outer_splits.
+    with pytest.raises(ContractViolationError, match="n_inner_splits=3"):
+        NestedSplitPlan(
+            outer_strategy="leave_site_out",
+            folds=(good_fold,),  # inner_plan has 2 folds, not 3
+            n_inner_splits=3,
+        )
+    with pytest.raises(ContractViolationError, match="n_outer_splits=2"):
+        NestedSplitPlan(
+            outer_strategy="group_kfold",
+            folds=(good_fold,),  # only 1 outer fold, not 2
+            n_inner_splits=2,
+            n_outer_splits=2,
+        )

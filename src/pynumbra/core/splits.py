@@ -897,6 +897,17 @@ class NestedSplitPlan:
                 raise ContractViolationError(
                     "NestedSplitPlan.folds entries must be NestedSplitFold instances."
                 )
+            if len(fold.inner_plan.folds) != self.n_inner_splits:
+                raise ContractViolationError(
+                    f"NestedSplitFold {fold.fold_id!r} inner_plan has "
+                    f"{len(fold.inner_plan.folds)} fold(s); expected "
+                    f"n_inner_splits={self.n_inner_splits}."
+                )
+        if self.outer_strategy == "group_kfold" and len(folds_tuple) != self.n_outer_splits:
+            raise ContractViolationError(
+                f"NestedSplitPlan has {len(folds_tuple)} outer fold(s); expected "
+                f"n_outer_splits={self.n_outer_splits} when outer_strategy='group_kfold'."
+            )
         object.__setattr__(self, "folds", folds_tuple)
 
     def to_dict(self) -> dict[str, Any]:
