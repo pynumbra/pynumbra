@@ -6,25 +6,40 @@ Task-focused recipes for practitioners who know what they want to accomplish wit
 
 Tabular and matrix workflows for clinical covariates, WES/mutation summaries, transcriptomics/cBioPortal cohorts, circulating biomarkers, and microarray/panel expression tables—with explicit `np.nan` missingness and no raw bioinformatics pipelines claimed.
 
-| Planned Guide | Core Verified Contracts | Status |
-| --- | --- | --- |
-| `multiaxial-and-omics/clinical-genomics-proteomics-tables.md` | `FeatureTable`, `MultimodalCase`, `load_cohort_csv`, `load_cbioportal_study_json`, `run_modality_ablation` | *Planned* |
-| `multiaxial-and-omics/harmonize-and-prevent-leakage.md` | `group_split_cases`, `group_kfold_cases`, `leave_site_out_splits`, `FeatureTable.combat_harmonize`, `CombatParameters.transform` | *Planned* |
-| `multiaxial-and-omics/run-cohort-integrity-audit.md` | `CohortRow`, `audit_cohort_integrity`, `audit_feature_signals` | *Planned* |
+```{toctree}
+:maxdepth: 1
 
-**Live references today:**
+multiaxial-and-omics/clinical-genomics-proteomics-tables
+multiaxial-and-omics/harmonize-and-prevent-leakage
+multiaxial-and-omics/run-cohort-integrity-audit
+```
+
+| Guide | Core Verified Contracts | Status |
+| --- | --- | --- |
+| {doc}`multiaxial-and-omics/clinical-genomics-proteomics-tables` | `FeatureTable`, `MultimodalCase`, `load_cohort_csv`, `load_cbioportal_study_json` | **Live** |
+| {doc}`multiaxial-and-omics/harmonize-and-prevent-leakage` | `group_kfold_cases`, `leave_site_out_splits`, `FeatureTable.deduplicate_features`, `FeatureTable.combat_harmonize`, `FeatureTable.apply_combat`, `CombatParameters.transform`, `audit_feature_signals` | **Live** |
+| {doc}`multiaxial-and-omics/run-cohort-integrity-audit` | `CohortRow`, `audit_cohort_integrity`, `Finding` | **Live** |
+
+**Related references:**
 - [Multi-Omic Contracts, Classification & Survival](../methods/multiomics-classification-and-survival.md)
 - [Signal Audit, Cohort Integrity & Decision Stability](../methods/signal-audit-cohort-integrity-and-decision-stability.md)
 - {doc}`/_generated/notebooks/09_multiomics_classification_and_survival`
 
 ## 2. Medical Imaging & Radiotherapy (Optional Axis)
 
-| Planned Guide | Core Verified Contracts | Status |
-| --- | --- | --- |
-| `imaging-and-rt/load-dicom-rt-and-nifti.md` | `load_ct_series`, `load_mr_series`, `load_pet_series`, `load_cbct_series`, `load_rtstruct`, `load_rtdose`, `load_dicom_seg`, `align_rt_case`, `export_for_slicer`, `save_nifti` / `load_nifti` | *Planned* |
-| `imaging-and-rt/segmentation-instances-and-contour-qa.md` | `analyze_mask_instances`, `evaluate_instance_segmentation`, `aggregate_cohort_instance_segmentation`, `perturb_mask_mm` | *Planned* |
+```{toctree}
+:maxdepth: 1
 
-**Live references today:**
+imaging-and-rt/load-dicom-rt-and-nifti
+imaging-and-rt/segmentation-instances-and-contour-qa
+```
+
+| Guide | Core Verified Contracts | Status |
+| --- | --- | --- |
+| {doc}`imaging-and-rt/load-dicom-rt-and-nifti` | `load_ct_series`, `load_rtstruct`, `load_rtdose`, `load_dicom_seg`, `align_rt_case`, `export_for_slicer`, `save_nifti` / `load_nifti`, `pynumbra rt export-slicer` | **Live** |
+| {doc}`imaging-and-rt/segmentation-instances-and-contour-qa` | `analyze_mask_instances`, `evaluate_instance_segmentation`, `aggregate_cohort_instance_segmentation`, `perturb_mask_mm`, `evaluate_perturbation_stability` | **Live** |
+
+**Related references:**
 - [DICOM CT Series Loading](../methods/dicom-ct-series-loading.md)
 - [DICOM-RT Loading & Analytical DVH](../methods/dicom-rt-and-dvh.md)
 - [Spatial Resampling & NIfTI Interchange](../methods/spatial-resampling-and-nifti.md)
