@@ -177,7 +177,9 @@ rtplan = load_rtplan("path/to/rtplan.dcm")
 
 # 2. Rasterize with FrameOfReferenceUID check & XOR hole semantics, align dose explicitly
 ptv_mask = rtstruct.rasterize("PTV_60", ct.image.geometry, require_frame_of_reference_match=True)
-cord_mask = rtstruct.rasterize("SpinalCord", ct.image.geometry, require_frame_of_reference_match=True)
+cord_mask = rtstruct.rasterize(
+    "SpinalCord", ct.image.geometry, require_frame_of_reference_match=True
+)
 dose_on_ct = resample_image(rtdose.image, ct.image.geometry, interpolation="linear")
 
 # 3. Audit AAPM TG-263 ROI names and explicitly map with lineage tracking

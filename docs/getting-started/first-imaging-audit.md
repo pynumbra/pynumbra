@@ -111,9 +111,9 @@ def as_mask(arr: np.ndarray) -> SpatialImage:
 
 # Four reference targets spanning all four default physical size bins
 ref_arr = (
-    box_mask(2, 4, 2, 4, 2, 3)       # [0, 3) mm
-    | box_mask(2, 5, 6, 8, 2, 4)     # [3, 5) mm
-    | box_mask(2, 7, 10, 14, 2, 6)   # [5, 10) mm
+    box_mask(2, 4, 2, 4, 2, 3)  # [0, 3) mm
+    | box_mask(2, 5, 6, 8, 2, 4)  # [3, 5) mm
+    | box_mask(2, 7, 10, 14, 2, 6)  # [5, 10) mm
     | box_mask(2, 9, 16, 24, 2, 10)  # [10, inf) mm
 )
 

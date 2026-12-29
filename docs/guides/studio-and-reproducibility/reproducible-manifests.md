@@ -44,8 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print("file_sha256[:12]:", file_digest[:12], "combined[:12]:", combined[:12])
 
     records = [
-        CaseRecord(case_id=f"C{i:02d}", patient_id=f"P{i:02d}", label=i % 2)
-        for i in range(10)
+        CaseRecord(case_id=f"C{i:02d}", patient_id=f"P{i:02d}", label=i % 2) for i in range(10)
     ]
     split_digest = group_split_cases(records, seed=42, stratify=True).digest()
     env = software_environment()

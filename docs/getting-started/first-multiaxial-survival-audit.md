@@ -124,15 +124,20 @@ cohort_rows = [
 
 audit = audit_cohort_integrity(cohort_rows)
 print(
-    "Rows:", audit.n_rows,
-    "Unique cases:", audit.n_unique_cases,
-    "Unique patients:", audit.n_unique_patients,
+    "Rows:",
+    audit.n_rows,
+    "Unique cases:",
+    audit.n_unique_cases,
+    "Unique patients:",
+    audit.n_unique_patients,
 )
 print("Cross-site patient IDs:", audit.cross_site_patient_ids)
 print("Placeholder IDs:", dict(audit.placeholder_patient_id_counts))
 print("Missingness gaps:", {k: round(v, 3) for k, v in audit.missingness_gap_by_field.items()})
 review = audit.label_discordance["central_review"]
-print(f"Label discordance: {review.discordant_count}/{review.n_compared} (kappa={review.cohen_kappa:.3f})")
+print(
+    f"Label discordance: {review.discordant_count}/{review.n_compared} (kappa={review.cohen_kappa:.3f})"
+)
 print("Findings:", [(f.code, f.severity) for f in audit.findings])
 ```
 

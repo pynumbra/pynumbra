@@ -216,9 +216,18 @@ roi_loc = summarize_attribution_by_roi(
 graph = trace_executed_graph(adp_trained, vol_img)
 ch_diag = diagnose_layer_channels(adp_trained, vol_img, layers=["relu"])
 ch_abl = run_channel_ablation(
-    adp_trained, vol_img, "relu", target, channels=[0, 1, 2, 3], mode="zero", matched_random_controls=3, seed=0
+    adp_trained,
+    vol_img,
+    "relu",
+    target,
+    channels=[0, 1, 2, 3],
+    mode="zero",
+    matched_random_controls=3,
+    seed=0,
 )
-ckpt_cmp = compare_model_adapters(adp_trained, adp_ckpt2, vol_img, output_name="risk", target=target, layers=["conv1", "pool"])
+ckpt_cmp = compare_model_adapters(
+    adp_trained, adp_ckpt2, vol_img, output_name="risk", target=target, layers=["conv1", "pool"]
+)
 cka = linear_cka(features_x, features_y, debiased=True)
 
 # 6. Prediction-only black-box adapter: occlusion works, gradients/hooks fail loudly
@@ -230,7 +239,9 @@ bb_adapter = CallableModelAdapter(
     output_kind="logits",
     input_axes=("slice", "row", "column"),
 )
-occ = run_occlusion_intervention(bb_adapter, vol_img, target, lesion_mask, fill_value=0.0, matched_random_controls=20, seed=0)
+occ = run_occlusion_intervention(
+    bb_adapter, vol_img, target, lesion_mask, fill_value=0.0, matched_random_controls=20, seed=0
+)
 try:
     integrated_gradients(bb_adapter, vol_img, target)
 except CapabilityError:

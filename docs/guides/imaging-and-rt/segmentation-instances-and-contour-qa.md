@@ -35,11 +35,11 @@ geom = SpatialGeometry(
 )
 
 ref_arr = np.zeros(geom.shape, dtype=np.bool_)
-ref_arr[4:9, 6:16, 6:16] = True    # Large component
+ref_arr[4:9, 6:16, 6:16] = True  # Large component
 ref_arr[12:14, 26:30, 26:30] = True  # Small component
 
 pred_arr = np.zeros(geom.shape, dtype=np.bool_)
-pred_arr[4:9, 7:17, 6:16] = True   # Slight boundary shift on large component
+pred_arr[4:9, 7:17, 6:16] = True  # Slight boundary shift on large component
 pred_arr[15:16, 33:35, 33:35] = True  # Tiny false positive; small ref missed
 
 ref_mask = SpatialImage(array=ref_arr, geometry=geom, intensity_unit="mask")

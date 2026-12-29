@@ -163,7 +163,9 @@ from pynumbra.core import (
 from pynumbra.imaging import load_ct_series, load_nifti, load_rtdose, load_rtstruct, save_nifti
 
 # 1. Load & validate DICOM CT geometry (LPS mm, ("slice", "row", "column"))
-ct = load_ct_series("path/to/ct_dir", tolerance=GeometryTolerance(position_mm=0.01, orientation=1e-4))
+ct = load_ct_series(
+    "path/to/ct_dir", tolerance=GeometryTolerance(position_mm=0.01, orientation=1e-4)
+)
 geom = ct.image.geometry
 print(geom.spacing, geom.origin, geom.orientation_codes, geom.max_obliquity_deg)
 
@@ -188,7 +190,9 @@ rtdose = load_rtdose("path/to/rtdose.dcm")
 dose_on_ct = resample_image(rtdose.image, geom, interpolation="linear")
 mask_rot = resample_image(mask, geom, interpolation="nearest", transform=rigid)
 save_nifti(ct.image, "ct_lps_to_nifti_ras.nii.gz", overwrite=True)
-ct_roundtrip = load_nifti("ct_lps_to_nifti_ras.nii.gz", intensity_unit="HU", coordinate_system="LPS")
+ct_roundtrip = load_nifti(
+    "ct_lps_to_nifti_ras.nii.gz", intensity_unit="HU", coordinate_system="LPS"
+)
 
 # 5. Deformable pull-mapping warp with Jacobian folding guard
 # warped = warp_image_dvf(ct.image, disp_field_mm, require_non_folding=True)

@@ -212,9 +212,7 @@ horizon_cal = evaluate_horizon_survival_calibration(
     times, events, cal_surv, horizon_time=1.0, n_bins=5
 )
 n_comparable, c_index = compute_harrell_c_index(times, events, risks)
-surv_metrics = evaluate_survival(
-    times, events, risks, survival_probs_by_horizon={1.0: cal_surv}
-)
+surv_metrics = evaluate_survival(times, events, risks, survival_probs_by_horizon={1.0: cal_surv})
 km = compute_kaplan_meier(times, events, time_unit="years", ci_level=0.95)
 
 # 3. Competing risks (Aalen-Johansen CIF vs. naive 1 - KM)
