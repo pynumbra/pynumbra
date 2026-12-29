@@ -24,8 +24,8 @@ Every chapter in this hub follows a consistent **4-Layer Concept Template**:
 | --- | --- | --- | --- |
 | **01** | [Medical Image Geometry](01-medical-image-geometry.md) — voxels vs. mm, LPS/RAS affines, oblique/anisotropic EDT | **Live** | [DICOM CT Loading](../methods/dicom-ct-series-loading.md), [Resampling & NIfTI](../methods/spatial-resampling-and-nifti.md) |
 | **02** | RT Physics and Dosimetry — `RTSTRUCT` rasterization, `RTDOSE` grids, DVH, BED/EQD2, TG-263 *(Planned)* | *Planned* | [DICOM-RT & DVH](../methods/dicom-rt-and-dvh.md), [Radiobiology & Clinical QA](../methods/radiobiology-multimodality-and-clinical-qa.md) |
-| **03** | Segmentation Metrics — Dice volume bias, Surface Dice, HD95, 1-to-1 instance matching *(Planned)* | *Planned* | [Segmentation Metrics](../methods/segmentation-metrics-and-cohort-evaluation.md) |
-| **04** | Multiaxial Omics, Radiomics, and Shortcuts — clinical covariates, WES/mutations, proteomics/circulating biomarkers/microarrays, radiomics, missing modalities, out-of-sample ComBat, shortcut & Simpson-shift auditing *(Planned)* | *Planned* | [Multi-Omic Contracts](../methods/multiomics-classification-and-survival.md), [Signal Audit & Cohort Integrity](../methods/signal-audit-cohort-integrity-and-decision-stability.md) |
+| **03** | [Segmentation Metrics](03-segmentation-metrics.md) — Dice volume bias, Surface Dice, HD95, 1-to-1 instance matching | **Live** | [Segmentation Metrics](../methods/segmentation-metrics-and-cohort-evaluation.md), [Signal Audit & Decision Stability](../methods/signal-audit-cohort-integrity-and-decision-stability.md) |
+| **04** | [Multiaxial Omics, Radiomics, and Shortcuts](04-multiaxial-omics-radiomics-and-shortcuts.md) — clinical covariates, WES/mutations, proteomics/circulating biomarkers/microarrays, radiomics, missing modalities, out-of-sample ComBat, shortcut & Simpson-shift auditing | **Live** | [Multi-Omic Contracts](../methods/multiomics-classification-and-survival.md), [Signal Audit & Cohort Integrity](../methods/signal-audit-cohort-integrity-and-decision-stability.md) |
 | **05** | Calibration and Clinical Utility — discrimination vs. calibration, O/E/CITL/slope, selective abstention, DCA *(Planned)* | *Planned* | [Attribution, Interventions & Uncertainty](../methods/attribution-interventions-and-uncertainty.md) |
 | **06** | Survival Analysis for AI — right-censoring, competing risks, Harrell's C, IPCW Brier, cloglog recalibration *(Planned)* | *Planned* | [Multi-Omic Contracts & Survival](../methods/multiomics-classification-and-survival.md) |
 | **07** | Interpretability Faithfulness — gradients, IG baselines, signed vs. `|IG|` Adebayo checks, CKA *(Planned)* | *Planned* | [Attribution & Uncertainty](../methods/attribution-interventions-and-uncertainty.md), [Executed Graph & Channel Ablation](../methods/executed-graph-channel-ablation-and-studio.md) |
@@ -36,4 +36,6 @@ Every chapter in this hub follows a consistent **4-Layer Concept Template**:
 :caption: Live Chapters
 
 01-medical-image-geometry
+03-segmentation-metrics
+04-multiaxial-omics-radiomics-and-shortcuts
 ```
