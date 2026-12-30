@@ -9,6 +9,7 @@ import importlib
 import json
 import tracemalloc
 import weakref
+from collections import namedtuple
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -120,11 +121,11 @@ def test_aud03_4d_channel_axis_resolution_and_rejection() -> None:
         class_index=1,
         reduction="mean",
     )
-    occ_mask = np.zeros(spatial, dtype=bool)
-    occ_mask[0, 0, 0] = True
+    occ_mask = np.ones(spatial, dtype=bool)
     occ = run_occlusion_intervention(fg_adapter, img, target, occ_mask, fill_value=0.0)
     assert occ.metrics["baseline_target"] == pytest.approx(0.75, abs=1e-6)
-    assert occ.metrics["occluded_target"] == pytest.approx(0.75, abs=1e-6)
+    assert occ.metrics["occluded_target"] == pytest.approx(0.375, abs=1e-6)
+    assert occ.metrics["target_delta"] == pytest.approx(-0.375, abs=1e-6)
 
     cmp = compare_model_adapters(fg_adapter, bg_adapter, img, target=target)
     assert cmp.prediction_dice == pytest.approx(0.0)
@@ -281,6 +282,31 @@ def test_aud04_nnunet_multiclass_label_preservation() -> None:
     assert set(colliding.masks) == {"mask", "class_1", "oar"}
     np.testing.assert_array_equal(colliding.masks["mask"], labels != 0)
 
+    # CA-001: output_name="class_1" must never be overwritten by fallback f"class_{cls_idx}".
+    out_collide = NNUNetV2Adapter(_LabelStub(labels), name="out_collide", output_name="class_1")
+    ob = out_collide.predict(img)
+    assert len(ob.masks) == 3
+    np.testing.assert_array_equal(ob.masks["class_1"], labels != 0)
+    cls1_keys = [k for k in ob.masks if k not in {"class_1", "class_2"}]
+    assert len(cls1_keys) == 1
+    np.testing.assert_array_equal(ob.masks[cls1_keys[0]], labels == 1)
+    np.testing.assert_array_equal(ob.masks["class_2"], labels == 2)
+    assert not np.any(ob.masks[cls1_keys[0]] & ob.masks["class_2"])
+
+    # CA-001: class_names entry colliding with another class's fallback f"class_{m}"
+    # must preserve both class masks and the union mask without silent overwrite.
+    cross_collide = NNUNetV2Adapter(
+        _LabelStub(labels), name="cross_collide", class_names=("bg", "class_2")
+    )
+    cb = cross_collide.predict(img)
+    assert len(cb.masks) == 3
+    np.testing.assert_array_equal(cb.masks["mask"], labels != 0)
+    np.testing.assert_array_equal(cb.masks["class_2"], labels == 1)
+    cls2_keys = [k for k in cb.masks if k not in {"mask", "class_2"}]
+    assert len(cls2_keys) == 1
+    np.testing.assert_array_equal(cb.masks[cls2_keys[0]], labels == 2)
+    assert not np.any(cb.masks["class_2"] & cb.masks[cls2_keys[0]])
+
     # Negative labels are rejected loudly.
     neg_labels = labels.copy()
     neg_labels[0, 0, 0] = -1
@@ -294,6 +320,8 @@ def test_aud05_channel_ablation_tuple_list_non_tensor_and_bool_indices() -> None
     nn = importlib.import_module("torch.nn")
     nn_base: type[Any] = nn.Module
 
+    _BlockPair = namedtuple("_BlockPair", ["primary", "meta"])
+
     class _TupleLayer(nn_base):
         def __init__(self, out_kind: str) -> None:
             super().__init__()
@@ -304,6 +332,8 @@ def test_aud05_channel_ablation_tuple_list_non_tensor_and_bool_indices() -> None
                 return (x, "aux_meta")
             if self.out_kind == "list":
                 return [x, 42]
+            if self.out_kind == "namedtuple":
+                return _BlockPair(primary=x, meta="aux_nt")
             if self.out_kind == "no_primary_tensor":
                 return ("not_a_tensor", x)
             return {"raw": x}
@@ -323,6 +353,10 @@ def test_aud05_channel_ablation_tuple_list_non_tensor_and_bool_indices() -> None
             if self.out_kind in ("tuple", "list"):
                 assert type(res) is (tuple if self.out_kind == "tuple" else list)
                 return res[0].sum(dim=1, keepdim=True)
+            if self.out_kind == "namedtuple":
+                assert type(res) is _BlockPair
+                assert res.meta == "aux_nt"
+                return res.primary.sum(dim=1, keepdim=True)
             if self.out_kind == "no_primary_tensor":
                 return res[1].sum(dim=1, keepdim=True)
             return res["raw"].sum(dim=1, keepdim=True)
@@ -330,7 +364,7 @@ def test_aud05_channel_ablation_tuple_list_non_tensor_and_bool_indices() -> None
     img = _spatial_image(np.ones((2, 2, 2), dtype=np.float32))
     target = TargetSpec(output_name="out", source="continuous_maps", reduction="mean")
 
-    for kind in ("tuple", "list"):
+    for kind in ("tuple", "list", "namedtuple"):
         adp = PyTorchModelAdapter(
             _WrapperNet(kind),
             name=f"net_{kind}",
@@ -638,7 +672,20 @@ def test_aud08_nnunet_fold_tokens_and_config_containment(
 ) -> None:
     """AUD-08: Reject traversal fold tokens, symlink config escapes, and hash configs."""
     stub = SimpleNamespace(predict_single_npy_array=lambda *a, **kw: None)
-    for bad_fold in ("0/1", "0\\1", "..", "fold/..", ".", "0 1", " 0", "0\t", "0\x00"):
+    for bad_fold in (
+        "0/1",
+        "0\\1",
+        "..",
+        "fold/..",
+        ".",
+        "0 1",
+        " 0",
+        "0\t",
+        "0\x00",
+        "0\x07",
+        "0\x1b",
+        "0\x7f",
+    ):
         with pytest.raises(ContractViolationError):
             NNUNetV2Adapter(stub, name="m", folds=(bad_fold,))
 
@@ -708,6 +755,7 @@ def test_aud12_trace_executed_graph_does_not_pin_intermediates() -> None:
     nn_base: type[Any] = nn.Module
 
     refs: list[weakref.ReferenceType[Any]] = []
+    mid_alive: list[bool] = []
 
     class _ChainNet(nn_base):
         def __init__(self, *, fail: bool = False) -> None:
@@ -722,6 +770,8 @@ def test_aud12_trace_executed_graph_does_not_pin_intermediates() -> None:
             refs.append(weakref.ref(h1))
             h2 = self.b(h1)
             del h1
+            gc.collect()
+            mid_alive.append(refs[-1]() is not None)
             if self.fail:
                 raise RuntimeError("boom")
             return self.c(h2)
@@ -731,10 +781,13 @@ def test_aud12_trace_executed_graph_does_not_pin_intermediates() -> None:
     graph = trace_executed_graph(ok_adp, img, attempt_fx=True)
     gc.collect()
     assert refs
+    assert mid_alive
+    assert all(alive is False for alive in mid_alive)
     assert refs[-1]() is None
     assert any(e.target == "output" for e in graph.edges)
 
     refs.clear()
+    mid_alive.clear()
     fail_adp = PyTorchModelAdapter(
         _ChainNet(fail=True), name="fail_chain", task=ModelTask.REGRESSION
     )
@@ -742,6 +795,8 @@ def test_aud12_trace_executed_graph_does_not_pin_intermediates() -> None:
         trace_executed_graph(fail_adp, img, attempt_fx=False)
     gc.collect()
     assert refs
+    assert mid_alive
+    assert all(alive is False for alive in mid_alive)
     assert refs[-1]() is None
 
 
@@ -816,6 +871,27 @@ def test_aud29_30_31_32_33_34_pytorch_monai_sklearn_contracts() -> None:
     bf16_insp = bf16_adp.inspect(img, ["act"])
     assert bf16_insp.activations[0].dtype == "bfloat16"
     assert bf16_insp.activations[0].nbytes == 2 * 3 * 4 * 2
+
+    # Also verify bfloat16/float16 softmax upcast path.
+    class _LowPrecSoftmaxNet(nn_base):
+        def __init__(self, dt: Any) -> None:
+            super().__init__()
+            self._dt = dt
+
+        def forward(self, x: Any) -> Any:
+            return torch.cat([x, -x], dim=1).to(self._dt)
+
+    for dt in (torch.bfloat16, torch.float16):
+        sm_adp = PyTorchModelAdapter(
+            _LowPrecSoftmaxNet(dt),
+            name="lp_sm",
+            task=ModelTask.SEGMENTATION,
+            output_name="out",
+            apply_softmax=True,
+        )
+        sm_probs = sm_adp.predict(img).probabilities["out"]
+        assert sm_probs.dtype == np.float32
+        np.testing.assert_allclose(np.sum(sm_probs, axis=1), 1.0, atol=1e-5)
 
     # AUD-30: float64 input is NOT truncated through float32.
     class _Identity64(nn_base):

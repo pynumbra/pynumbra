@@ -151,7 +151,13 @@ def _validate_folds(folds: Sequence[FoldSpec]) -> tuple[FoldSpec, ...]:
                 raise ContractViolationError(
                     f"String fold specification must not be empty or contain whitespace: {entry!r}."
                 )
-            if "/" in entry or "\\" in entry or ".." in entry or entry == "." or "\x00" in entry:
+            if (
+                "/" in entry
+                or "\\" in entry
+                or ".." in entry
+                or entry == "."
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in entry)
+            ):
                 raise ContractViolationError(
                     "String fold specification must not contain path separators, '..', "
                     f"or control characters: {entry!r}."
@@ -766,6 +772,10 @@ class NNUNetV2Adapter:
                     key = self._spec.class_names[cls_idx] if cls_idx < n_cls else f"class_{cls_idx}"
                     if key == self._output_name or key in masks_map:
                         key = f"class_{cls_idx}"
+                        suffix = 2
+                        while key == self._output_name or key in masks_map:
+                            key = f"class_{cls_idx}_{suffix}"
+                            suffix += 1
                     masks_map[key] = np.asarray(labels == cls_idx, dtype=np.bool_)
             output_axes = {k: ("slice", "row", "column") for k in masks_map}
 

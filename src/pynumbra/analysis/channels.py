@@ -506,6 +506,8 @@ def run_channel_ablation(
                 if len(seq) > 0 and isinstance(seq[0], torch.Tensor):
                     out_t = _ablate_tensor(seq[0], ch_group)
                     seq_type = cast(Any, type(seq))
+                    if isinstance(seq, tuple) and hasattr(seq, "_fields"):
+                        return seq_type._make((out_t, *seq[1:]))
                     return seq_type((out_t, *seq[1:]))
             raise UnsupportedInputError(
                 f"Channel ablation on layer {layer_name!r} requires a torch.Tensor or a "
