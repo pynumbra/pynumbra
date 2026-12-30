@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Bounded 3D memory usage and pure-NumPy scaling across core, evaluation, analysis, artifacts, and RT imaging (`AUD-09`, `AUD-10`, `AUD-11`, `AUD-25`, `AUD-26`, `AUD-27`, `AUD-28`, `AUD-38`, zero new runtime dependencies):
+  - `src/pynumbra/evaluation/segmentation.py`: `_min_surface_distances` now uses lazy `scipy.spatial.cKDTree` with chunked pure-NumPy `point_set_nearest_distances(..., chunk_size=512)` fallback; `_extract_surface` and `_inplane_contour_edge_lengths` call sites crop masks to tight bounding boxes via axis-any reductions.
+  - `src/pynumbra/core/resampling.py` & `src/pynumbra/core/longitudinal.py`: `resample_image`, `_pull_map_indices`, `_resample_linear`, `warp_image_dvf`, and `compute_displacement_jacobian` now process in 8-slice chunks along axis 0 (with a 1-slice halo for Jacobian finite differences) using 1D broadcasting, `int32` bracket indices, native-dtype sources, and in-place read-only flags.
+  - `src/pynumbra/analysis/uncertainty.py`: `ensemble_uncertainty` streams members over bounded spatial chunks via float64 Welford online mean/M2 variance and running entropy accumulators with `O(V)` peak memory independent of `M`; `EnsembleUncertainty.__post_init__` creates read-only zero-copy views when arrays are already `float32`.
+  - `src/pynumbra/analysis/interventions.py`: `_edt_3d_numpy` vectorizes 1D squared EDT across the perpendicular 2D plane with exact early stopping, `_shift_trilinear_numpy` decomposes shifts into 3 separable 1D contiguous `float32` slice blends, and `perturb_mask_mm` crops dilate/erode operations to the mask bounding box padded by `ceil(radius_mm / spacing) + 1`.
+  - `src/pynumbra/core/instances.py`: replaced pure-Python 3-tuple DFS fallback with exact 2-pass 3D run-length union-find (6/18/26 connectivity), computed `_reindex_labels` statistics slice-by-slice via `np.bincount`, and computed all `K` tight bounding boxes in a single pass (`scipy.ndimage.find_objects` or pure-NumPy slice-wise min/max) before slicing `label_map[bbox] == instance_id`.
+  - `src/pynumbra/core/_metrics.py`: vectorized `_average_ranks` tie-group averaging with `np.flatnonzero` and `np.repeat` while preserving exact `==` tie semantics for `±inf` and `NaN`.
+  - `src/pynumbra/evaluation/dose.py`: `_validate_dose_pair` checks `np.isfinite` in native dtype, and `compute_gamma_index` processes in 16-slice chunks using contiguous shifted slice views and distance-sorted early stopping.
+  - `src/pynumbra/artifacts/hashing.py`, `src/pynumbra/core/image.py`, `src/pynumbra/imaging/rt.py`, & `src/pynumbra/core/radiomics.py`: zero-copy `memoryview(canonical).cast("B")` hashing (guarded for empty arrays), in-place `float32` normalization and axis-any bbox extraction, frame-wise `float32` RTDOSE rescaling, and `np.bincount` GLCM accumulation with bit-exact IBSI-1 parity.
+  - Added regression, fallback, numerical-parity, and `tracemalloc`/runtime tests in `tests/unit/test_3d_memory_and_scaling.py`.
+
 ### Added
 
 - Leak-free pure-NumPy stacked late-fusion comparator, shared Brier/AUPRC primitives, and ADR-0029 (Track C M2, zero new runtime dependencies):

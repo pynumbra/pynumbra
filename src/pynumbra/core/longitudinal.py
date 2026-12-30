@@ -246,17 +246,13 @@ def compute_displacement_jacobian(
     raw = np.asarray(displacement_mm)
     if np.issubdtype(raw.dtype, np.bool_):
         raise ContractViolationError("displacement_mm must be numeric, not boolean.")
-    try:
-        disp = np.asarray(raw, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ContractViolationError(f"displacement_mm must be numeric: {exc}") from exc
+    if not np.issubdtype(raw.dtype, np.number) or np.issubdtype(raw.dtype, np.complexfloating):
+        raise ContractViolationError("displacement_mm must be real numeric.")
 
-    if disp.ndim != 4 or disp.shape[0] != 3 or any(d < 2 for d in disp.shape[1:]):
+    if raw.ndim != 4 or raw.shape[0] != 3 or any(d < 2 for d in raw.shape[1:]):
         raise ContractViolationError(
-            f"displacement_mm must have shape (3, S>=2, R>=2, C>=2), got {disp.shape}."
+            f"displacement_mm must have shape (3, S>=2, R>=2, C>=2), got {raw.shape}."
         )
-    if not np.all(np.isfinite(disp)):
-        raise InputError("displacement_mm must contain only finite numbers.")
 
     if len(spacing_mm) != 3:
         raise ContractViolationError("spacing_mm must have exactly 3 entries.")
@@ -268,31 +264,49 @@ def compute_displacement_jacobian(
             )
         sp.append(float(s))
 
-    # Build J_{a,b} = delta_{a,b} + d(disp[a]) / d(x_b) in physical mm coordinates
-    j_mat = np.zeros((*disp.shape[1:], 3, 3), dtype=np.float64)
+    chunk_slices = 8
+    s0 = int(raw.shape[1])
     for a in range(3):
-        grads = np.gradient(disp[a], sp[0], sp[1], sp[2])
-        for b in range(3):
-            j_mat[..., a, b] = grads[b] + (1.0 if a == b else 0.0)
+        for z0 in range(0, s0, chunk_slices):
+            z1 = min(z0 + chunk_slices, s0)
+            if not np.all(np.isfinite(raw[a, z0:z1])):
+                raise InputError("displacement_mm must contain only finite numbers.")
 
-    a00 = j_mat[..., 0, 0]
-    a01 = j_mat[..., 0, 1]
-    a02 = j_mat[..., 0, 2]
-    a10 = j_mat[..., 1, 0]
-    a11 = j_mat[..., 1, 1]
-    a12 = j_mat[..., 1, 2]
-    a20 = j_mat[..., 2, 0]
-    a21 = j_mat[..., 2, 1]
-    a22 = j_mat[..., 2, 2]
+    # Compute J_{a,b} = delta_{a,b} + d(disp[a]) / d(x_b) in slice chunks with a 1-slice halo.
+    det = np.empty(raw.shape[1:], dtype=np.float64)
+    sp0, sp1, sp2 = sp[0], sp[1], sp[2]
+    for z0 in range(0, s0, chunk_slices):
+        z1 = min(z0 + chunk_slices, s0)
+        h0 = max(0, z0 - 1)
+        h1 = min(s0, z1 + 1)
+        inner = slice(z0 - h0, z1 - h0)
 
-    det = (
-        a00 * (a11 * a22 - a12 * a21)
-        - a01 * (a10 * a22 - a12 * a20)
-        + a02 * (a10 * a21 - a11 * a20)
-    )
-    det_ro = np.array(det, dtype=np.float64, copy=True)
-    det_ro.flags.writeable = False
-    return det_ro
+        rows: list[tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]] = []
+        for a in range(3):
+            slab = np.asarray(raw[a, h0:h1], dtype=np.float64)
+            slab_inner = slab[inner]
+            g0 = np.gradient(slab, sp0, axis=0)[inner]
+            g1 = np.gradient(slab_inner, sp1, axis=1)
+            g2 = np.gradient(slab_inner, sp2, axis=2)
+            if a == 0:
+                g0 += 1.0
+            elif a == 1:
+                g1 += 1.0
+            else:
+                g2 += 1.0
+            rows.append((g0, g1, g2))
+
+        a00, a01, a02 = rows[0]
+        a10, a11, a12 = rows[1]
+        a20, a21, a22 = rows[2]
+        det[z0:z1] = (
+            a00 * (a11 * a22 - a12 * a21)
+            - a01 * (a10 * a22 - a12 * a20)
+            + a02 * (a10 * a21 - a11 * a20)
+        )
+
+    det.flags.writeable = False
+    return det
 
 
 @dataclass(frozen=True)

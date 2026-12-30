@@ -228,8 +228,9 @@ def extract_radiomics_features(
         if np.any(valid):
             a = sub_q[sz_s, sy_s, sx_s][valid]
             b = sub_q[sz_t, sy_t, sx_t][valid]
-            np.add.at(glcm, (a, b), 1.0)
-            np.add.at(glcm, (b, a), 1.0)
+            pair_counts = np.bincount(a * n_g + b, minlength=n_g * n_g).reshape(n_g, n_g)
+            glcm += pair_counts
+            glcm += pair_counts.T
 
     total_pairs = float(np.sum(glcm))
     if total_pairs > 0.0:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -59,7 +60,9 @@ def sha256_array(array: ArrayLike) -> str:
     hasher = hashlib.sha256()
     hasher.update(b"pynumbra-array-v1\0")
     hasher.update(f"{le_dtype.str}\0{shape_str}\0".encode("ascii"))
-    hasher.update(canonical.tobytes(order="C"))
+    if canonical.nbytes > 0:
+        # NumPy ndarray implements the C buffer protocol; Python 3.11 stubs omit __buffer__.
+        hasher.update(memoryview(cast(Any, canonical)).cast("B"))
     return hasher.hexdigest()
 
 

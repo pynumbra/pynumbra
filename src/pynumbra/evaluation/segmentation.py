@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib
 import math
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -10,6 +11,7 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.core._metrics import point_set_nearest_distances
 from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.identity import CaseRef
@@ -92,28 +94,49 @@ def _extract_masks_and_geometry(
     return pred_np, ref_np, None, sp, voxel_vol_ml
 
 
+def _tight_bbox_slices(mask: NDArray[np.bool_]) -> tuple[slice, slice, slice] | None:
+    """Return tight half-open slices around foreground voxels using axis-any reductions."""
+    z_any = np.any(mask, axis=(1, 2))
+    if not np.any(z_any):
+        return None
+    y_any = np.any(mask, axis=(0, 2))
+    x_any = np.any(mask, axis=(0, 1))
+    z_idx = np.flatnonzero(z_any)
+    y_idx = np.flatnonzero(y_any)
+    x_idx = np.flatnonzero(x_any)
+    return (
+        slice(int(z_idx[0]), int(z_idx[-1]) + 1),
+        slice(int(y_idx[0]), int(y_idx[-1]) + 1),
+        slice(int(x_idx[0]), int(x_idx[-1]) + 1),
+    )
+
+
 def _extract_surface(
     mask: NDArray[np.bool_],
     spacing_mm: tuple[float, float, float],
 ) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
     """Extract 6-connected boundary voxel indices and exposed physical face areas (mm^2)."""
+    bbox = _tight_bbox_slices(mask)
+    if bbox is None:
+        return np.empty((0, 3), dtype=np.intp), np.empty((0,), dtype=np.float64)
+    sub = mask[bbox]
     s0, s1, s2 = spacing_mm
     face_areas = (s1 * s2, s0 * s2, s0 * s1)
-    area_grid = np.zeros(mask.shape, dtype=np.float64)
+    area_grid = np.zeros(sub.shape, dtype=np.float64)
 
     for axis in range(3):
-        n_dim = mask.shape[axis]
+        n_dim = sub.shape[axis]
         face_area = face_areas[axis]
         # Negative-direction neighbor check
         sl_curr = [slice(None)] * 3
         sl_prev = [slice(None)] * 3
         first_slice: list[slice | int] = [slice(None), slice(None), slice(None)]
         first_slice[axis] = 0
-        area_grid[tuple(first_slice)] += np.where(mask[tuple(first_slice)], face_area, 0.0)
+        area_grid[tuple(first_slice)] += np.where(sub[tuple(first_slice)], face_area, 0.0)
         if n_dim > 1:
             sl_curr[axis] = slice(1, n_dim)
             sl_prev[axis] = slice(0, n_dim - 1)
-            exposed_neg = mask[tuple(sl_curr)] & ~mask[tuple(sl_prev)]
+            exposed_neg = sub[tuple(sl_curr)] & ~sub[tuple(sl_prev)]
             area_grid[tuple(sl_curr)] += exposed_neg * face_area
 
         # Positive-direction neighbor check
@@ -121,15 +144,18 @@ def _extract_surface(
         sl_next = [slice(None)] * 3
         last_slice: list[slice | int] = [slice(None), slice(None), slice(None)]
         last_slice[axis] = n_dim - 1
-        area_grid[tuple(last_slice)] += np.where(mask[tuple(last_slice)], face_area, 0.0)
+        area_grid[tuple(last_slice)] += np.where(sub[tuple(last_slice)], face_area, 0.0)
         if n_dim > 1:
             sl_curr2[axis] = slice(0, n_dim - 1)
             sl_next[axis] = slice(1, n_dim)
-            exposed_pos = mask[tuple(sl_curr2)] & ~mask[tuple(sl_next)]
+            exposed_pos = sub[tuple(sl_curr2)] & ~sub[tuple(sl_next)]
             area_grid[tuple(sl_curr2)] += exposed_pos * face_area
 
     coords = np.argwhere(area_grid > 0.0)
     areas = area_grid[coords[:, 0], coords[:, 1], coords[:, 2]]
+    coords[:, 0] += int(bbox[0].start)
+    coords[:, 1] += int(bbox[1].start)
+    coords[:, 2] += int(bbox[2].start)
     return coords, areas
 
 
@@ -137,23 +163,18 @@ def _min_surface_distances(
     pts_a: NDArray[np.float64],
     pts_b: NDArray[np.float64],
     *,
-    chunk_size: int = 2048,
+    chunk_size: int = 512,
 ) -> NDArray[np.float64]:
     """Compute exact Euclidean distance from every point in ``pts_a`` to nearest in ``pts_b``."""
-    anchor = pts_a[0].copy()
-    a_shifted = pts_a - anchor
-    b_shifted = pts_b - anchor
-    b_sq = np.sum(b_shifted * b_shifted, axis=1)
-    n_a = a_shifted.shape[0]
-    out = np.empty(n_a, dtype=np.float64)
-
-    for start in range(0, n_a, chunk_size):
-        end = min(start + chunk_size, n_a)
-        a_chunk = a_shifted[start:end]
-        a_sq = np.sum(a_chunk * a_chunk, axis=1)
-        sq_dists = np.maximum(0.0, a_sq[:, None] + b_sq[None, :] - 2.0 * (a_chunk @ b_shifted.T))
-        out[start:end] = np.sqrt(np.min(sq_dists, axis=1))
-    return out
+    try:
+        spatial: Any = importlib.import_module("scipy.spatial")
+    except ImportError:
+        return point_set_nearest_distances(pts_a, pts_b, chunk_size=chunk_size)
+    if pts_a.shape[0] == 0 or pts_b.shape[0] == 0:
+        return point_set_nearest_distances(pts_a, pts_b, chunk_size=chunk_size)
+    tree = spatial.cKDTree(pts_b)
+    dists, _indices = tree.query(pts_a, k=1)
+    return np.atleast_1d(np.asarray(dists, dtype=np.float64))
 
 
 def extract_surface_voxels(
@@ -360,11 +381,11 @@ def evaluate_segmentation(
     if pred_count == 0 or ref_count == 0:
         empty_status: EmptyCaseStatus = "pred_empty" if pred_count == 0 else "ref_empty"
         rel_err = -1.0 if empty_status == "pred_empty" else math.inf
-        apl_empty = (
-            float(np.sum(_inplane_contour_edge_lengths(ref_arr, sp)))
-            if empty_status == "pred_empty"
-            else 0.0
-        )
+        apl_empty = 0.0
+        if empty_status == "pred_empty":
+            bbox_r_empty = _tight_bbox_slices(ref_arr)
+            if bbox_r_empty is not None:
+                apl_empty = float(np.sum(_inplane_contour_edge_lengths(ref_arr[bbox_r_empty], sp)))
         return SegmentationMetrics(
             structure_name=structure_name,
             case_ref=case_ref,
@@ -416,8 +437,14 @@ def evaluate_segmentation(
     hd95 = float(np.percentile(all_dists, 95.0))
     max_hd = float(np.max(all_dists))
 
-    ref_edge_grid = _inplane_contour_edge_lengths(ref_arr, sp)
-    ref_edges_at_boundary = ref_edge_grid[coords_r[:, 0], coords_r[:, 1], coords_r[:, 2]]
+    bbox_r = _tight_bbox_slices(ref_arr)
+    assert bbox_r is not None
+    ref_edge_grid = _inplane_contour_edge_lengths(ref_arr[bbox_r], sp)
+    ref_edges_at_boundary = ref_edge_grid[
+        coords_r[:, 0] - int(bbox_r[0].start),
+        coords_r[:, 1] - int(bbox_r[1].start),
+        coords_r[:, 2] - int(bbox_r[2].start),
+    ]
     added_path_length = float(np.sum(ref_edges_at_boundary[d_r2p > tol_guard]))
 
     return SegmentationMetrics(

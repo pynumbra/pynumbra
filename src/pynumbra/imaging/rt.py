@@ -298,7 +298,9 @@ def load_rtdose(
             f"({n_frames}, {rows}, {cols})."
         )
 
-    dose_gy = (raw[order].astype(np.float64) * scaling).astype(np.float32)
+    dose_gy = np.empty((n_frames, rows, cols), dtype=np.float32)
+    for dst_idx, src_idx in enumerate(order):
+        dose_gy[dst_idx] = (raw[int(src_idx)].astype(np.float64) * scaling).astype(np.float32)
     affine = stack_affine(
         row_dir=row_dir,
         col_dir=col_dir,

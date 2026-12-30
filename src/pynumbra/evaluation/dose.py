@@ -28,6 +28,7 @@ __all__ = [
 ]
 
 _EMPTY_ROI_ERRORS: Mapping[str, ROIGridDoseError] = MappingProxyType({})
+_GAMMA_CHUNK_SLICES = 16
 
 
 def _validate_dose_pair(predicted_dose: SpatialImage, reference_dose: SpatialImage) -> None:
@@ -42,7 +43,7 @@ def _validate_dose_pair(predicted_dose: SpatialImage, reference_dose: SpatialIma
             raise ContractViolationError(
                 f"{label} must have intensity_unit='Gy', got {img.intensity_unit!r}."
             )
-        if not np.all(np.isfinite(np.asarray(img.array, dtype=np.float64))):
+        if not np.all(np.isfinite(img.array)):
             raise InputError(f"{label} contains non-finite (NaN/inf) dose values.")
 
     pg: SpatialGeometry = predicted_dose.geometry
@@ -360,9 +361,9 @@ def compute_gamma_index(
     if search_radius_factor < 1.0:
         raise ContractViolationError("search_radius_factor must be >= 1.0.")
 
-    ref64 = np.asarray(reference_dose.array, dtype=np.float64)
-    pred64 = np.asarray(predicted_dose.array, dtype=np.float64)
-    max_ref = float(np.max(ref64))
+    ref_arr = reference_dose.array
+    pred_arr = predicted_dose.array
+    max_ref = float(np.max(ref_arr))
     findings: list[Finding] = [
         Finding(
             code="deliverability_not_inferred",
@@ -397,23 +398,7 @@ def compute_gamma_index(
         )
 
     thresh_gy = (dose_threshold_pct / 100.0) * max_ref
-    eval_mask = ref64 >= max(thresh_gy, 1e-12)
-    eval_coords = np.argwhere(eval_mask)
-    n_eval = int(eval_coords.shape[0])
-    if n_eval == 0:
-        return GammaResult(
-            pass_rate=1.0,
-            mean_gamma=0.0,
-            max_gamma=0.0,
-            p95_gamma=0.0,
-            dd_pct=float(dd_pct),
-            dta_mm=float(dta_mm),
-            dose_threshold_pct=float(dose_threshold_pct),
-            local_normalization=local_normalization,
-            n_evaluated_voxels=0,
-            gamma_map=None,
-            findings=tuple(findings),
-        )
+    cutoff_gy = max(thresh_gy, 1e-12)
 
     sz, sy, sx = reference_dose.geometry.spacing
     max_dist_mm = dta_mm * search_radius_factor
@@ -433,34 +418,91 @@ def compute_gamma_index(
     off_y = dy[keep]
     off_x = dx[keep]
     off_dist2 = dist2_norm[keep]
+    order = np.argsort(off_dist2, kind="mergesort")
+    offsets: list[tuple[int, int, int, float]] = [
+        (int(off_z[i]), int(off_y[i]), int(off_x[i]), float(off_dist2[i])) for i in order
+    ]
 
-    ref_eval = ref64[eval_coords[:, 0], eval_coords[:, 1], eval_coords[:, 2]]
-    if local_normalization:
-        dd_denom = np.maximum((dd_pct / 100.0) * ref_eval, 1e-12)
-    else:
-        dd_denom = np.full(n_eval, (dd_pct / 100.0) * max_ref, dtype=np.float64)
+    s0, s1, s2 = ref_arr.shape
+    global_dd_denom = (dd_pct / 100.0) * max_ref
+    g_vol = np.zeros(ref_arr.shape, dtype=np.float32) if return_map else None
+    gammas_chunks: list[np.ndarray] = []
+    n_eval = 0
 
-    pred_padded = np.pad(
-        pred64,
-        ((rz, rz), (ry, ry), (rx, rx)),
-        mode="constant",
-        constant_values=np.inf,
-    )
-    kz = eval_coords[:, 0] + rz
-    jy = eval_coords[:, 1] + ry
-    ix = eval_coords[:, 2] + rx
+    for z0 in range(0, s0, _GAMMA_CHUNK_SLICES):
+        z1 = min(z0 + _GAMMA_CHUNK_SLICES, s0)
+        ref_chunk = np.asarray(ref_arr[z0:z1], dtype=np.float64)
+        eval_chunk = ref_chunk >= cutoff_gy
+        n_chunk = int(np.count_nonzero(eval_chunk))
+        if n_chunk == 0:
+            continue
+        n_eval += n_chunk
 
-    min_gamma2 = np.full(n_eval, np.inf, dtype=np.float64)
-    for dzk, dyj, dxi, d2 in zip(off_z, off_y, off_x, off_dist2, strict=True):
-        cand_pred = pred_padded[kz + int(dzk), jy + int(dyj), ix + int(dxi)]
-        gamma2 = float(d2) + ((cand_pred - ref_eval) / dd_denom) ** 2
-        np.minimum(min_gamma2, gamma2, out=min_gamma2)
+        c_len = z1 - z0
+        dd_chunk: np.ndarray | None = (
+            np.maximum((dd_pct / 100.0) * ref_chunk, 1e-12) if local_normalization else None
+        )
+        min_gamma2_chunk = np.full(ref_chunk.shape, np.inf, dtype=np.float64)
+        max_g2 = math.inf
+        prev_d2 = -1.0
 
-    gammas = np.sqrt(min_gamma2)
+        for dzk, dyj, dxi, d2_val in offsets:
+            if d2_val > prev_d2 and prev_d2 >= 0.0:
+                max_g2 = float(np.max(min_gamma2_chunk[eval_chunk]))
+            if d2_val >= max_g2:
+                break
+            prev_d2 = d2_val
+
+            tz0 = max(0, -z0 - dzk)
+            tz1 = min(c_len, s0 - z0 - dzk)
+            if tz0 >= tz1:
+                continue
+            ty0 = max(0, -dyj)
+            ty1 = min(s1, s1 - dyj)
+            tx0 = max(0, -dxi)
+            tx1 = min(s2, s2 - dxi)
+            if ty0 >= ty1 or tx0 >= tx1:
+                continue
+
+            pz0, pz1 = z0 + tz0 + dzk, z0 + tz1 + dzk
+            py0, py1 = ty0 + dyj, ty1 + dyj
+            px0, px1 = tx0 + dxi, tx1 + dxi
+
+            ref_view = ref_chunk[tz0:tz1, ty0:ty1, tx0:tx1]
+            pred_view = pred_arr[pz0:pz1, py0:py1, px0:px1]
+            diff = pred_view - ref_view
+            if dd_chunk is not None:
+                diff /= dd_chunk[tz0:tz1, ty0:ty1, tx0:tx1]
+            else:
+                diff /= global_dd_denom
+            np.square(diff, out=diff)
+            diff += d2_val
+            min_view = min_gamma2_chunk[tz0:tz1, ty0:ty1, tx0:tx1]
+            np.minimum(min_view, diff, out=min_view)
+
+        gammas_chunk = np.sqrt(min_gamma2_chunk[eval_chunk])
+        gammas_chunks.append(gammas_chunk)
+        if g_vol is not None:
+            g_vol[z0:z1][eval_chunk] = gammas_chunk.astype(np.float32)
+
+    if n_eval == 0:
+        return GammaResult(
+            pass_rate=1.0,
+            mean_gamma=0.0,
+            max_gamma=0.0,
+            p95_gamma=0.0,
+            dd_pct=float(dd_pct),
+            dta_mm=float(dta_mm),
+            dose_threshold_pct=float(dose_threshold_pct),
+            local_normalization=local_normalization,
+            n_evaluated_voxels=0,
+            gamma_map=None,
+            findings=tuple(findings),
+        )
+
+    gammas = np.concatenate(gammas_chunks) if len(gammas_chunks) > 1 else gammas_chunks[0]
     gamma_map_img: SpatialImage | None = None
-    if return_map:
-        g_vol = np.zeros(ref64.shape, dtype=np.float32)
-        g_vol[eval_coords[:, 0], eval_coords[:, 1], eval_coords[:, 2]] = gammas.astype(np.float32)
+    if g_vol is not None:
         step = ProcessingStep(
             name="evaluation.gamma_index",
             parameters={

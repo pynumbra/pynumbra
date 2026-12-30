@@ -27,6 +27,7 @@ __all__ = ["InterpolationMethod", "resample_image", "warp_image_dvf"]
 
 InterpolationMethod = Literal["nearest", "linear"]
 _BOUNDARY_EPS = 1e-9
+_CHUNK_SLICES = 8
 
 
 def _default_fill_value(image: SpatialImage) -> float:
@@ -37,30 +38,39 @@ def _default_fill_value(image: SpatialImage) -> float:
     return 0.0
 
 
+def _pull_map_indices_chunk(
+    composite: NDArray[np.float64],
+    k_start: int,
+    k_stop: int,
+    j_1d: NDArray[np.float64],
+    i_1d: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    k_1d = np.arange(k_start, k_stop, dtype=np.float64)[:, None, None]
+    out = np.empty((k_stop - k_start, j_1d.shape[1], i_1d.shape[2], 3), dtype=np.float64)
+    for axis in range(3):
+        out[..., axis] = (
+            composite[axis, 0] * k_1d
+            + composite[axis, 1] * j_1d
+            + composite[axis, 2] * i_1d
+            + composite[axis, 3]
+        )
+    return out
+
+
 def _pull_map_indices(
     src_geom: SpatialGeometry,
     tgt_geom: SpatialGeometry,
     transform: AffineTransform | None,
+    *,
+    k_start: int = 0,
+    k_stop: int | None = None,
 ) -> NDArray[np.float64]:
     t_inv = np.eye(4, dtype=np.float64) if transform is None else transform.inverse().matrix
     composite = np.linalg.inv(src_geom.affine) @ t_inv @ tgt_geom.affine
-
-    kk, jj, ii = np.meshgrid(
-        np.arange(tgt_geom.shape[0], dtype=np.float64),
-        np.arange(tgt_geom.shape[1], dtype=np.float64),
-        np.arange(tgt_geom.shape[2], dtype=np.float64),
-        indexing="ij",
-    )
-    # Linear combination avoids allocating a giant (K, J, I, 3) copy before matmul
-    out = np.empty((*tgt_geom.shape, 3), dtype=np.float64)
-    for axis in range(3):
-        out[..., axis] = (
-            composite[axis, 0] * kk
-            + composite[axis, 1] * jj
-            + composite[axis, 2] * ii
-            + composite[axis, 3]
-        )
-    return out
+    j_1d = np.arange(tgt_geom.shape[1], dtype=np.float64)[None, :, None]
+    i_1d = np.arange(tgt_geom.shape[2], dtype=np.float64)[None, None, :]
+    stop = tgt_geom.shape[0] if k_stop is None else k_stop
+    return _pull_map_indices_chunk(composite, k_start, stop, j_1d, i_1d)
 
 
 def _resample_nearest(
@@ -68,7 +78,7 @@ def _resample_nearest(
     idx: NDArray[np.float64],
     fill_value: float,
 ) -> NDArray[np.generic]:
-    rounded = np.rint(idx).astype(np.int64)
+    rounded = np.rint(idx).astype(np.int32)
     in_bounds = (
         (idx[..., 0] >= -0.5 - _BOUNDARY_EPS)
         & (idx[..., 0] <= src.shape[0] - 0.5 + _BOUNDARY_EPS)
@@ -85,16 +95,32 @@ def _resample_nearest(
     )
     fill_scalar = bool(fill_value) if src.dtype == np.dtype(np.bool_) else fill_value
     out = np.full(idx.shape[:3], fill_scalar, dtype=src.dtype)
-    valid = rounded[in_bounds]
-    out[in_bounds] = src[valid[:, 0], valid[:, 1], valid[:, 2]]
+    if np.any(in_bounds):
+        valid = rounded[in_bounds]
+        out[in_bounds] = src[valid[:, 0], valid[:, 1], valid[:, 2]]
     return out
 
 
-def _resample_linear(
-    src: NDArray[np.generic],
+def _axis_brackets_int32(
+    coords: NDArray[np.float64],
+    size: int,
+) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.float64]]:
+    if size == 1:
+        zeros = np.zeros(coords.shape, dtype=np.int32)
+        return zeros, zeros, np.zeros(coords.shape, dtype=np.float64)
+    clamped = np.clip(coords, 0.0, float(size - 1))
+    lo = np.minimum(np.floor(clamped).astype(np.int32), size - 2)
+    hi = lo + 1
+    frac = clamped - lo
+    return lo, hi, frac
+
+
+def _resample_linear_chunk(
+    src: NDArray[Any],
     idx: NDArray[np.float64],
     fill_value: float,
-) -> NDArray[np.float32]:
+    out: NDArray[np.float32],
+) -> None:
     s0, s1, s2 = src.shape
     in_bounds = (
         (idx[..., 0] >= -_BOUNDARY_EPS)
@@ -104,41 +130,47 @@ def _resample_linear(
         & (idx[..., 2] >= -_BOUNDARY_EPS)
         & (idx[..., 2] <= (s2 - 1) + _BOUNDARY_EPS)
     )
-    out = np.full(idx.shape[:3], fill_value, dtype=np.float32)
+    out.fill(np.float32(fill_value))
     if not np.any(in_bounds):
-        return out
+        return
 
-    src64 = np.asarray(src, dtype=np.float64)
     pts = idx[in_bounds]
+    k0, k1, wk = _axis_brackets_int32(pts[:, 0], s0)
+    j0, j1, wj = _axis_brackets_int32(pts[:, 1], s1)
+    i0, i1, wi = _axis_brackets_int32(pts[:, 2], s2)
 
-    def _axis_brackets(
-        coords: NDArray[np.float64], size: int
-    ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
-        if size == 1:
-            zeros = np.zeros(coords.shape, dtype=np.int64)
-            return zeros, zeros, np.zeros(coords.shape, dtype=np.float64)
-        clamped = np.clip(coords, 0.0, float(size - 1))
-        lo = np.minimum(np.floor(clamped).astype(np.int64), size - 2)
-        hi = lo + 1
-        frac = clamped - lo
-        return lo, hi, frac
+    om_wk = 1.0 - wk
+    om_wj = 1.0 - wj
+    om_wi = 1.0 - wi
+    w00 = om_wk * om_wj
+    w01 = om_wk * wj
+    w10 = wk * om_wj
+    w11 = wk * wj
 
-    k0, k1, wk = _axis_brackets(pts[:, 0], s0)
-    j0, j1, wj = _axis_brackets(pts[:, 1], s1)
-    i0, i1, wi = _axis_brackets(pts[:, 2], s2)
-
-    acc = (
-        (1.0 - wk) * (1.0 - wj) * (1.0 - wi) * src64[k0, j0, i0]
-        + (1.0 - wk) * (1.0 - wj) * wi * src64[k0, j0, i1]
-        + (1.0 - wk) * wj * (1.0 - wi) * src64[k0, j1, i0]
-        + (1.0 - wk) * wj * wi * src64[k0, j1, i1]
-        + wk * (1.0 - wj) * (1.0 - wi) * src64[k1, j0, i0]
-        + wk * (1.0 - wj) * wi * src64[k1, j0, i1]
-        + wk * wj * (1.0 - wi) * src64[k1, j1, i0]
-        + wk * wj * wi * src64[k1, j1, i1]
-    )
+    acc: NDArray[np.float64] = (w00 * om_wi) * src[k0, j0, i0]
+    acc += (w00 * wi) * src[k0, j0, i1]
+    acc += (w01 * om_wi) * src[k0, j1, i0]
+    acc += (w01 * wi) * src[k0, j1, i1]
+    acc += (w10 * om_wi) * src[k1, j0, i0]
+    acc += (w10 * wi) * src[k1, j0, i1]
+    acc += (w11 * om_wi) * src[k1, j1, i0]
+    acc += (w11 * wi) * src[k1, j1, i1]
     out[in_bounds] = acc.astype(np.float32)
-    return out
+
+
+def _resample_linear(
+    src: NDArray[Any],
+    idx: NDArray[np.float64],
+    fill_value: float,
+    *,
+    out: NDArray[np.float32] | None = None,
+) -> NDArray[np.float32]:
+    result = np.empty(idx.shape[:3], dtype=np.float32) if out is None else out
+    t0 = idx.shape[0]
+    for z0 in range(0, t0, _CHUNK_SLICES):
+        z1 = min(z0 + _CHUNK_SLICES, t0)
+        _resample_linear_chunk(src, idx[z0:z1], fill_value, result[z0:z1])
+    return result
 
 
 def resample_image(
@@ -206,11 +238,22 @@ def resample_image(
     if not isfinite(pad):
         raise ContractViolationError(f"fill_value must be finite, got {pad}.")
 
-    idx = _pull_map_indices(image.geometry, target_geometry, transform)
+    t0 = target_geometry.shape[0]
+
     if method == "nearest":
-        resampled = _resample_nearest(image.array, idx, pad)
+        resampled: NDArray[Any] = np.empty(target_geometry.shape, dtype=image.array.dtype)
     else:
-        resampled = _resample_linear(image.array, idx, pad)
+        resampled = np.empty(target_geometry.shape, dtype=np.float32)
+
+    for z0 in range(0, t0, _CHUNK_SLICES):
+        z1 = min(z0 + _CHUNK_SLICES, t0)
+        idx_chunk = _pull_map_indices(
+            image.geometry, target_geometry, transform, k_start=z0, k_stop=z1
+        )
+        if method == "nearest":
+            resampled[z0:z1] = _resample_nearest(image.array, idx_chunk, pad)
+        else:
+            _resample_linear(image.array, idx_chunk, pad, out=resampled[z0:z1])
 
     step = ProcessingStep(
         name="spatial.resample",
@@ -267,23 +310,30 @@ def warp_image_dvf(
             )
         method = interpolation
 
-    try:
-        disp = np.asarray(displacement_field_mm, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ContractViolationError(f"displacement_field_mm must be numeric: {exc}") from exc
+    raw_disp = np.asarray(displacement_field_mm)
+    if np.issubdtype(raw_disp.dtype, np.bool_):
+        raise ContractViolationError("displacement_field_mm must be numeric, not boolean.")
+    if not np.issubdtype(raw_disp.dtype, np.number) or np.issubdtype(
+        raw_disp.dtype, np.complexfloating
+    ):
+        raise ContractViolationError("displacement_field_mm must be real numeric.")
 
     expected_shape = (3, *image.geometry.shape)
-    if disp.shape != expected_shape:
+    if raw_disp.shape != expected_shape:
         raise GeometryError(
-            f"displacement_field_mm shape {disp.shape} must match {expected_shape}."
+            f"displacement_field_mm shape {raw_disp.shape} must match {expected_shape}."
         )
-    if not np.all(np.isfinite(disp)):
-        raise InputError("displacement_field_mm must contain finite values only.")
+    s0, s1, s2 = image.geometry.shape
+    for comp in range(3):
+        for z0 in range(0, s0, _CHUNK_SLICES):
+            z1 = min(z0 + _CHUNK_SLICES, s0)
+            if not np.all(np.isfinite(raw_disp[comp, z0:z1])):
+                raise InputError("displacement_field_mm must contain finite values only.")
 
     spacing = image.geometry.spacing
     jac_min: float | None = None
     if require_non_folding and all(dim >= 2 for dim in image.geometry.shape):
-        jac = compute_displacement_jacobian(disp, spacing)
+        jac = compute_displacement_jacobian(raw_disp, spacing)
         jac_min = float(np.min(jac))
         if jac_min <= 0.0:
             raise GeometryError(
@@ -295,23 +345,24 @@ def warp_image_dvf(
     if not isfinite(pad):
         raise ContractViolationError(f"fill_value must be finite, got {pad}.")
 
-    s0, s1, s2 = image.geometry.shape
-    kk, jj, ii = np.meshgrid(
-        np.arange(s0, dtype=np.float64),
-        np.arange(s1, dtype=np.float64),
-        np.arange(s2, dtype=np.float64),
-        indexing="ij",
-    )
-    idx = np.empty((s0, s1, s2, 3), dtype=np.float64)
-    idx[..., 0] = kk + disp[0] / spacing[0]
-    idx[..., 1] = jj + disp[1] / spacing[1]
-    idx[..., 2] = ii + disp[2] / spacing[2]
+    j_1d = np.arange(s1, dtype=np.float64)[None, :, None]
+    i_1d = np.arange(s2, dtype=np.float64)[None, None, :]
+    if method == "nearest":
+        warped: NDArray[Any] = np.empty((s0, s1, s2), dtype=image.array.dtype)
+    else:
+        warped = np.empty((s0, s1, s2), dtype=np.float32)
 
-    warped = (
-        _resample_nearest(image.array, idx, pad)
-        if method == "nearest"
-        else _resample_linear(image.array, idx, pad)
-    )
+    for z0 in range(0, s0, _CHUNK_SLICES):
+        z1 = min(z0 + _CHUNK_SLICES, s0)
+        k_1d = np.arange(z0, z1, dtype=np.float64)[:, None, None]
+        idx_chunk = np.empty((z1 - z0, s1, s2, 3), dtype=np.float64)
+        idx_chunk[..., 0] = k_1d + raw_disp[0, z0:z1] / spacing[0]
+        idx_chunk[..., 1] = j_1d + raw_disp[1, z0:z1] / spacing[1]
+        idx_chunk[..., 2] = i_1d + raw_disp[2, z0:z1] / spacing[2]
+        if method == "nearest":
+            warped[z0:z1] = _resample_nearest(image.array, idx_chunk, pad)
+        else:
+            _resample_linear_chunk(image.array, idx_chunk, pad, warped[z0:z1])
     step = ProcessingStep(
         name="spatial.warp_dvf",
         parameters={

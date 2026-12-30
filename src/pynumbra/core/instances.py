@@ -38,32 +38,9 @@ __all__ = [
 
 Connectivity = Literal[6, 18, 26]
 
-_NEIGHBOR_OFFSETS: dict[int, tuple[tuple[int, int, int], ...]] = {
-    6: tuple(
-        (dz, dy, dx)
-        for dz in (-1, 0, 1)
-        for dy in (-1, 0, 1)
-        for dx in (-1, 0, 1)
-        if abs(dz) + abs(dy) + abs(dx) == 1
-    ),
-    18: tuple(
-        (dz, dy, dx)
-        for dz in (-1, 0, 1)
-        for dy in (-1, 0, 1)
-        for dx in (-1, 0, 1)
-        if 0 < abs(dz) + abs(dy) + abs(dx) <= 2
-    ),
-    26: tuple(
-        (dz, dy, dx)
-        for dz in (-1, 0, 1)
-        for dy in (-1, 0, 1)
-        for dx in (-1, 0, 1)
-        if (dz, dy, dx) != (0, 0, 0)
-    ),
-}
-
 _MACROSCOPIC_HULL_THRESHOLD = 64
 _DISTANCE_BLOCK_SIZE = 512
+_RunTuple = tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]]
 
 
 def _validate_connectivity(connectivity: Any) -> Connectivity:
@@ -122,11 +99,53 @@ def _require_aligned_geometry(
         )
 
 
+def _union_run_rows(
+    curr_runs: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]],
+    prev_runs: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]],
+    pad: int,
+    parent: list[int],
+) -> None:
+    """Merge union-find components for overlapping/touching sorted X-runs."""
+    c_starts, c_ends, c_ids = curr_runs
+    p_starts, p_ends, p_ids = prev_runs
+    i = 0
+    j = 0
+    na = int(c_ids.size)
+    nb = int(p_ids.size)
+    while i < na and j < nb:
+        a0 = int(c_starts[i])
+        a1 = int(c_ends[i])
+        b0 = int(p_starts[j])
+        b1 = int(p_ends[j])
+        if b1 + pad <= a0:
+            j += 1
+        elif a1 + pad <= b0:
+            i += 1
+        else:
+            ra = int(c_ids[i])
+            while parent[ra] != ra:
+                parent[ra] = parent[parent[ra]]
+                ra = parent[ra]
+            rb = int(p_ids[j])
+            while parent[rb] != rb:
+                parent[rb] = parent[parent[rb]]
+                rb = parent[rb]
+            if ra != rb:
+                if ra < rb:
+                    parent[rb] = ra
+                else:
+                    parent[ra] = rb
+            if a1 < b1:
+                i += 1
+            else:
+                j += 1
+
+
 def _label_connected_components_3d_numpy(
     mask_array: NDArray[np.bool_],
     connectivity: int,
 ) -> tuple[NDArray[np.int32], int]:
-    """Label 3D boolean components with an exact pure-NumPy/Python flood fill.
+    """Label 3D boolean components with exact 2-pass run-length union-find.
 
     Labels are assigned in ascending ``(z, y, x)`` first-voxel discovery order and
     form the same connected-component partition as ``scipy.ndimage.label`` for
@@ -136,37 +155,151 @@ def _label_connected_components_3d_numpy(
     if not bool(np.any(mask_array)):
         return np.zeros(shape, dtype=np.int32), 0
 
-    s0, s1, s2 = int(shape[0]), int(shape[1]), int(shape[2])
-    offsets = _NEIGHBOR_OFFSETS[connectivity]
-    labels = np.zeros(shape, dtype=np.int32)
-    foreground = cast(NDArray[np.intp], np.argwhere(mask_array))
-    next_label = 0
+    s0, s1 = int(shape[0]), int(shape[1])
+    pad_same_z = 0 if connectivity == 6 else 1
+    pad_prev_z_same_y = 0 if connectivity == 6 else 1
+    pad_prev_z_diag_y: int | None
+    if connectivity == 6:
+        pad_prev_z_diag_y = None
+    elif connectivity == 18:
+        pad_prev_z_diag_y = 0
+    else:
+        pad_prev_z_diag_y = 1
 
-    for row in foreground:
-        z0 = int(row[0])
-        y0 = int(row[1])
-        x0 = int(row[2])
-        if int(labels[z0, y0, x0]) != 0:
+    parent: list[int] = [0]
+    next_run_id = 1
+    # Store runs per slice only for prev and curr slices (O(2D slice) memory).
+    prev_slice_runs: dict[int, _RunTuple] = {}
+    recorded_rows: list[tuple[int, int, _RunTuple]] = []
+
+    for z in range(s0):
+        sl = mask_array[z]
+        y_active = np.flatnonzero(np.any(sl, axis=1))
+        if y_active.size == 0:
+            prev_slice_runs = {}
             continue
-        next_label += 1
-        labels[z0, y0, x0] = next_label
-        stack: list[tuple[int, int, int]] = [(z0, y0, x0)]
-        while stack:
-            z, y, x = stack.pop()
-            for dz, dy, dx in offsets:
-                nz = z + dz
-                ny = y + dy
-                nx = x + dx
-                if (
-                    0 <= nz < s0
-                    and 0 <= ny < s1
-                    and 0 <= nx < s2
-                    and bool(mask_array[nz, ny, nx])
-                    and int(labels[nz, ny, nx]) == 0
-                ):
-                    labels[nz, ny, nx] = next_label
-                    stack.append((nz, ny, nx))
+
+        curr_slice_runs: dict[int, _RunTuple] = {}
+        for y_val in y_active:
+            y = int(y_val)
+            row = sl[y]
+            padded_row = np.empty(row.size + 2, dtype=np.int8)
+            padded_row[0] = 0
+            padded_row[1:-1] = row
+            padded_row[-1] = 0
+            edges = np.diff(padded_row)
+            starts = np.flatnonzero(edges == 1).astype(np.int32)
+            ends = np.flatnonzero(edges == -1).astype(np.int32)
+            n_runs = int(starts.size)
+            ids = np.arange(next_run_id, next_run_id + n_runs, dtype=np.int32)
+            parent.extend(range(next_run_id, next_run_id + n_runs))
+            next_run_id += n_runs
+            curr_runs = (starts, ends, ids)
+            curr_slice_runs[y] = curr_runs
+            recorded_rows.append((z, y, curr_runs))
+
+            # Union with (z, y - 1)
+            prev_y = curr_slice_runs.get(y - 1)
+            if prev_y is not None:
+                _union_run_rows(curr_runs, prev_y, pad_same_z, parent)
+
+            # Union with (z - 1, y)
+            prev_z_same = prev_slice_runs.get(y)
+            if prev_z_same is not None:
+                _union_run_rows(curr_runs, prev_z_same, pad_prev_z_same_y, parent)
+
+            # Union with (z - 1, y - 1) and (z - 1, y + 1) for 18/26 connectivity
+            if pad_prev_z_diag_y is not None:
+                if y > 0:
+                    prev_z_up = prev_slice_runs.get(y - 1)
+                    if prev_z_up is not None:
+                        _union_run_rows(curr_runs, prev_z_up, pad_prev_z_diag_y, parent)
+                if y + 1 < s1:
+                    prev_z_dn = prev_slice_runs.get(y + 1)
+                    if prev_z_dn is not None:
+                        _union_run_rows(curr_runs, prev_z_dn, pad_prev_z_diag_y, parent)
+
+        prev_slice_runs = curr_slice_runs
+
+    # Second pass: assign contiguous component labels in ascending discovery order.
+    remap = np.zeros(next_run_id, dtype=np.int32)
+    next_label = 0
+    for run_id in range(1, next_run_id):
+        root = run_id
+        while parent[root] != root:
+            root = parent[root]
+        parent[run_id] = root
+        final_id = int(remap[root])
+        if final_id == 0:
+            next_label += 1
+            final_id = next_label
+            remap[root] = final_id
+        remap[run_id] = final_id
+
+    labels = np.zeros(shape, dtype=np.int32)
+    for z, y, (starts, ends, ids) in recorded_rows:
+        row_out = labels[z, y]
+        for idx in range(int(ids.size)):
+            row_out[int(starts[idx]) : int(ends[idx])] = remap[int(ids[idx])]
     return labels, next_label
+
+
+def _find_label_bboxes_numpy(
+    label_map: NDArray[np.int32],
+    max_label: int,
+) -> dict[int, tuple[slice, slice, slice]]:
+    """Compute tight bounding boxes for labels ``1..max_label`` in a single slice-wise pass."""
+    n = max_label + 1
+    s0, s1, s2 = label_map.shape
+    z_min = np.full(n, s0, dtype=np.int32)
+    z_max = np.full(n, -1, dtype=np.int32)
+    y_min = np.full(n, s1, dtype=np.int32)
+    y_max = np.full(n, -1, dtype=np.int32)
+    x_min = np.full(n, s2, dtype=np.int32)
+    x_max = np.full(n, -1, dtype=np.int32)
+
+    for z in range(s0):
+        sl = label_map[z]
+        ys, xs = np.nonzero(sl)
+        if ys.size == 0:
+            continue
+        lbls = sl[ys, xs]
+        u = np.unique(lbls)
+        z_min[u] = np.minimum(z_min[u], z)
+        z_max[u] = z
+        np.minimum.at(y_min, lbls, ys)
+        np.maximum.at(y_max, lbls, ys)
+        np.minimum.at(x_min, lbls, xs)
+        np.maximum.at(x_max, lbls, xs)
+
+    result: dict[int, tuple[slice, slice, slice]] = {}
+    for lbl in range(1, n):
+        if int(z_max[lbl]) >= 0:
+            result[lbl] = (
+                slice(int(z_min[lbl]), int(z_max[lbl]) + 1),
+                slice(int(y_min[lbl]), int(y_max[lbl]) + 1),
+                slice(int(x_min[lbl]), int(x_max[lbl]) + 1),
+            )
+    return result
+
+
+def _find_label_bboxes(
+    label_map: NDArray[np.int32],
+    max_label: int,
+) -> dict[int, tuple[slice, slice, slice]]:
+    """Compute tight bounding boxes for labels ``1..max_label`` using SciPy or NumPy."""
+    if max_label <= 0:
+        return {}
+    try:
+        ndimage: Any = importlib.import_module("scipy.ndimage")
+    except ImportError:
+        return _find_label_bboxes_numpy(label_map, max_label)
+    objs = ndimage.find_objects(label_map, max_label=max_label)
+    result: dict[int, tuple[slice, slice, slice]] = {}
+    for idx, obj in enumerate(objs, start=1):
+        if obj is not None:
+            result[idx] = (obj[0], obj[1], obj[2])
+    return result
 
 
 def _label_with_scipy_or_fallback(
@@ -191,21 +324,30 @@ def _reindex_labels(
     if raw_count <= 0:
         return np.zeros(raw_labels.shape, dtype=np.int32), 0
 
-    flat = raw_labels.ravel()
-    counts = np.bincount(flat, minlength=raw_count + 1)
-    coords = cast(NDArray[np.intp], np.argwhere(raw_labels > 0))
-    z_coords = coords[:, 0].astype(np.float64)
-    y_coords = coords[:, 1].astype(np.float64)
-    x_coords = coords[:, 2].astype(np.float64)
-    fg_labels = np.asarray(raw_labels[coords[:, 0], coords[:, 1], coords[:, 2]], dtype=np.intp)
-    sums_z = np.bincount(fg_labels, weights=z_coords, minlength=raw_count + 1)
-    sums_y = np.bincount(fg_labels, weights=y_coords, minlength=raw_count + 1)
-    sums_x = np.bincount(fg_labels, weights=x_coords, minlength=raw_count + 1)
+    n = raw_count + 1
+    s0, s1, s2 = raw_labels.shape
+    plane_size = s1 * s2
+    counts = np.zeros(n, dtype=np.int64)
+    sums_z = np.zeros(n, dtype=np.float64)
+    sums_y = np.zeros(n, dtype=np.float64)
+    sums_x = np.zeros(n, dtype=np.float64)
+    min_flat = np.full(n, int(raw_labels.size), dtype=np.int64)
 
-    nonzero_flat = np.asarray(np.flatnonzero(flat), dtype=np.int64)
-    flat_labels = np.asarray(flat[nonzero_flat], dtype=np.intp)
-    min_flat = np.full(raw_count + 1, int(flat.size), dtype=np.int64)
-    np.minimum.at(min_flat, flat_labels, nonzero_flat)
+    for z in range(s0):
+        sl_flat = raw_labels[z].ravel()
+        nz = np.flatnonzero(sl_flat)
+        if nz.size == 0:
+            continue
+        fg_labels = np.asarray(sl_flat[nz], dtype=np.intp)
+        c_z = np.bincount(fg_labels, minlength=n)
+        counts += c_z
+        sums_z += float(z) * c_z
+        ys = (nz // s2).astype(np.float64)
+        xs = (nz % s2).astype(np.float64)
+        sums_y += np.bincount(fg_labels, weights=ys, minlength=n)
+        sums_x += np.bincount(fg_labels, weights=xs, minlength=n)
+        flat_pos = nz.astype(np.int64) + z * plane_size
+        np.minimum.at(min_flat, fg_labels, flat_pos)
 
     ranked: list[tuple[tuple[int, float, float, float, int], int]] = []
     for label_id in range(1, raw_count + 1):
@@ -283,12 +425,18 @@ def _surface_voxel_mask(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:
 
 def _surface_indices(mask: NDArray[np.bool_]) -> NDArray[np.intp]:
     """Extract full-volume ``(z, y, x)`` indices of surface voxels within a tight sub-box."""
-    if not bool(np.any(mask)):
+    z_any = np.any(mask, axis=(1, 2))
+    if not bool(np.any(z_any)):
         return np.zeros((0, 3), dtype=np.intp)
-    coords = cast(NDArray[np.intp], np.argwhere(mask))
-    starts = coords.min(axis=0)
-    stops = coords.max(axis=0) + 1
-    sub = mask[starts[0] : stops[0], starts[1] : stops[1], starts[2] : stops[2]]
+    z_idx = np.flatnonzero(z_any)
+    y_idx = np.flatnonzero(np.any(mask, axis=(0, 2)))
+    x_idx = np.flatnonzero(np.any(mask, axis=(0, 1)))
+    starts = np.array([int(z_idx[0]), int(y_idx[0]), int(x_idx[0])], dtype=np.intp)
+    sub = mask[
+        starts[0] : int(z_idx[-1]) + 1,
+        starts[1] : int(y_idx[-1]) + 1,
+        starts[2] : int(x_idx[-1]) + 1,
+    ]
     local = cast(NDArray[np.intp], np.argwhere(_surface_voxel_mask(sub)))
     return np.asarray(local + starts[None, :], dtype=np.intp)
 
@@ -694,12 +842,26 @@ def _build_instance_scratch(
     instance_id: int,
     geometry: SpatialGeometry,
     voxel_volume_mm3: float,
+    *,
+    bbox_slices: tuple[slice, slice, slice] | None = None,
 ) -> _InstanceScratch:
-    inst_mask = np.asarray(label_map == instance_id, dtype=np.bool_)
-    coords = cast(NDArray[np.intp], np.argwhere(inst_mask))
-    voxel_count = int(coords.shape[0])
-    starts = coords.min(axis=0)
-    stops = coords.max(axis=0) + 1
+    if bbox_slices is not None:
+        z0, z1 = int(bbox_slices[0].start), int(bbox_slices[0].stop)
+        y0, y1 = int(bbox_slices[1].start), int(bbox_slices[1].stop)
+        x0, x1 = int(bbox_slices[2].start), int(bbox_slices[2].stop)
+        sub_mask = np.asarray(label_map[bbox_slices] == instance_id, dtype=np.bool_)
+        local_coords = cast(NDArray[np.intp], np.argwhere(sub_mask))
+        starts = np.array([z0, y0, x0], dtype=np.intp)
+        stops = np.array([z1, y1, x1], dtype=np.intp)
+    else:
+        inst_mask = np.asarray(label_map == instance_id, dtype=np.bool_)
+        coords_full = cast(NDArray[np.intp], np.argwhere(inst_mask))
+        starts = coords_full.min(axis=0)
+        stops = coords_full.max(axis=0) + 1
+        sub_mask = inst_mask[starts[0] : stops[0], starts[1] : stops[1], starts[2] : stops[2]]
+        local_coords = coords_full - starts[None, :]
+
+    voxel_count = int(local_coords.shape[0])
     bbox = BoundingBox3D(
         slice_start=int(starts[0]),
         slice_stop=int(stops[0]),
@@ -709,11 +871,12 @@ def _build_instance_scratch(
         col_stop=int(stops[2]),
         margin_mm=(0.0, 0.0, 0.0),
     )
-    surface_idx = _surface_indices(inst_mask)
+    local_surface = cast(NDArray[np.intp], np.argwhere(_surface_voxel_mask(sub_mask)))
+    surface_idx = np.asarray(local_surface + starts[None, :], dtype=np.intp)
     surface_world = _world_points(surface_idx, geometry)
     volume_mm3 = float(voxel_count) * voxel_volume_mm3
     esd = ((6.0 * volume_mm3) / math.pi) ** (1.0 / 3.0)
-    centroid_arr = np.mean(coords.astype(np.float64), axis=0)
+    centroid_arr = np.mean(local_coords.astype(np.float64), axis=0) + starts.astype(np.float64)
     centroid_index = (float(centroid_arr[0]), float(centroid_arr[1]), float(centroid_arr[2]))
     centroid_world_arr = geometry.index_to_world(np.asarray(centroid_index, dtype=np.float64))
     centroid_world = (
@@ -867,8 +1030,15 @@ def analyze_mask_instances(
                 )
             )
 
+    label_bboxes = _find_label_bboxes(label_map, retained_count)
     scratch_list: list[_InstanceScratch] = [
-        _build_instance_scratch(label_map, new_id, geometry, voxel_volume_mm3)
+        _build_instance_scratch(
+            label_map,
+            new_id,
+            geometry,
+            voxel_volume_mm3,
+            bbox_slices=label_bboxes[new_id],
+        )
         for new_id in range(1, retained_count + 1)
     ]
 

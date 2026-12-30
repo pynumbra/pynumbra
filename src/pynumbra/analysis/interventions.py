@@ -308,56 +308,34 @@ class OcclusionInterventionPlugin:
         )
 
 
-def _edt_1d_weighted(f: NDArray[np.float64], spacing: float) -> NDArray[np.float64]:
-    """Exact 1D Felzenszwalb-Huttenlocher squared Euclidean distance transform."""
-    n = int(f.size)
-    if n == 0:
-        return f.copy()
-    v = np.zeros(n, dtype=np.int64)
-    z = np.empty(n + 1, dtype=np.float64)
+def _edt_1d_plane(dist_sq: NDArray[np.float64], axis: int, spacing: float) -> None:
+    """In-place exact 1D squared EDT vectorized across the perpendicular 2D plane."""
+    n = int(dist_sq.shape[axis])
+    if n <= 1:
+        return
     s_sq = spacing * spacing
-    k = 0
-    z[0] = -math.inf
-    z[1] = math.inf
-    for q in range(1, n):
-        fq = float(f[q])
-        if not math.isfinite(fq):
-            continue
-        if not math.isfinite(float(f[v[k]])):
-            v[k] = q
-            z[k] = -math.inf
-            z[k + 1] = math.inf
-            continue
-        while True:
-            p = int(v[k])
-            fp = float(f[p])
-            s_val = ((fq + s_sq * (q * q)) - (fp + s_sq * (p * p))) / (2.0 * s_sq * (q - p))
-            if s_val > z[k]:
-                break
-            k -= 1
-            if k < 0:
-                k = 0
-                v[0] = q
-                z[0] = -math.inf
-                z[1] = math.inf
-                break
-        else:
-            continue
-        if v[k] != q:
-            k += 1
-            v[k] = q
-            z[k] = s_val
-            z[k + 1] = math.inf
+    src = dist_sq.copy()
+    min_src = float(np.min(src))
+    if not math.isfinite(min_src):
+        return
+    buf = np.empty_like(src)
 
-    out = np.empty(n, dtype=np.float64)
-    k_idx = 0
-    for q in range(n):
-        while z[k_idx + 1] < q:
-            k_idx += 1
-        p = int(v[k_idx])
-        diff = float(q - p)
-        out[q] = s_sq * diff * diff + float(f[p])
-    return out
+    def _sl(start: int, stop: int) -> tuple[slice, ...]:
+        slices = [slice(None), slice(None), slice(None)]
+        slices[axis] = slice(start, stop)
+        return tuple(slices)
+
+    for d in range(1, n):
+        d2 = s_sq * (d * d)
+        max_out = float(np.max(dist_sq))
+        if math.isfinite(max_out) and d2 >= max_out - min_src:
+            break
+        n_sub = n - d
+        b = buf[_sl(0, n_sub)]
+        np.add(src[_sl(0, n_sub)], d2, out=b)
+        np.minimum(dist_sq[_sl(d, n)], b, out=dist_sq[_sl(d, n)])
+        np.add(src[_sl(d, n)], d2, out=b)
+        np.minimum(dist_sq[_sl(0, n_sub)], b, out=dist_sq[_sl(0, n_sub)])
 
 
 def _edt_3d_numpy(
@@ -365,22 +343,14 @@ def _edt_3d_numpy(
     spacing: tuple[float, float, float],
 ) -> NDArray[np.float64]:
     """Exact pure-NumPy 3D anisotropic Euclidean distance transform (zeros at ``False``)."""
-    dist_sq = np.where(mask_bool, math.inf, 0.0).astype(np.float64)
-    if not np.any(dist_sq == 0.0):
-        return np.full(mask_bool.shape, math.inf, dtype=np.float64)
     if not np.any(mask_bool):
         return np.zeros(mask_bool.shape, dtype=np.float64)
+    if np.all(mask_bool):
+        return np.full(mask_bool.shape, math.inf, dtype=np.float64)
 
-    s0, s1, s2 = mask_bool.shape
-    for j in range(s1):
-        for i in range(s2):
-            dist_sq[:, j, i] = _edt_1d_weighted(dist_sq[:, j, i], spacing[0])
-    for k in range(s0):
-        for i in range(s2):
-            dist_sq[k, :, i] = _edt_1d_weighted(dist_sq[k, :, i], spacing[1])
-    for k in range(s0):
-        for j in range(s1):
-            dist_sq[k, j, :] = _edt_1d_weighted(dist_sq[k, j, :], spacing[2])
+    dist_sq = np.where(mask_bool, math.inf, 0.0).astype(np.float64)
+    for axis in range(3):
+        _edt_1d_plane(dist_sq, axis, spacing[axis])
     return np.asarray(np.sqrt(dist_sq), dtype=np.float64)
 
 
@@ -396,58 +366,111 @@ def _distance_transform_edt_3d(
     return np.asarray(ndimage.distance_transform_edt(mask_bool, sampling=spacing), dtype=np.float64)
 
 
+def _shift_1d_float32(
+    src: NDArray[np.float32],
+    dst: NDArray[np.float32],
+    axis: int,
+    shift_val: float,
+) -> None:
+    """Apply a single separable 1D linear shift in float32 using contiguous slice blends."""
+    n = int(src.shape[axis])
+    dst.fill(np.float32(0.0))
+    if n == 0 or shift_val <= -float(n) or shift_val >= float(n):
+        return
+
+    s_int = math.floor(shift_val)
+    frac = shift_val - s_int
+    if frac == 0.0:
+        if s_int == 0:
+            np.copyto(dst, src)
+            return
+        dst_s = max(0, s_int)
+        dst_e = min(n, s_int + n)
+        if dst_s >= dst_e:
+            return
+        src_s = dst_s - s_int
+        src_e = dst_e - s_int
+        sl_d = [slice(None), slice(None), slice(None)]
+        sl_s = [slice(None), slice(None), slice(None)]
+        sl_d[axis] = slice(dst_s, dst_e)
+        sl_s[axis] = slice(src_s, src_e)
+        np.copyto(dst[tuple(sl_d)], src[tuple(sl_s)])
+        return
+
+    dst_s = max(0, s_int + 1)
+    dst_e = min(n, s_int + n)
+    if dst_s >= dst_e:
+        return
+    lo_s = dst_s - s_int - 1
+    hi_s = dst_s - s_int
+    w_lo = np.float32(frac)
+    w_hi = np.float32(1.0 - frac)
+
+    if axis == 0:
+        tmp = np.empty(src.shape[1:], dtype=np.float32)
+        for offset in range(dst_e - dst_s):
+            np.multiply(src[lo_s + offset], w_lo, out=dst[dst_s + offset])
+            np.multiply(src[hi_s + offset], w_hi, out=tmp)
+            dst[dst_s + offset] += tmp
+    elif axis == 1:
+        len_y = dst_e - dst_s
+        tmp = np.empty((len_y, src.shape[2]), dtype=np.float32)
+        for z in range(src.shape[0]):
+            d_view = dst[z, dst_s:dst_e, :]
+            np.multiply(src[z, lo_s : lo_s + len_y, :], w_lo, out=d_view)
+            np.multiply(src[z, hi_s : hi_s + len_y, :], w_hi, out=tmp)
+            d_view += tmp
+    else:
+        len_x = dst_e - dst_s
+        tmp = np.empty((src.shape[1], len_x), dtype=np.float32)
+        for z in range(src.shape[0]):
+            d_view = dst[z, :, dst_s:dst_e]
+            np.multiply(src[z, :, lo_s : lo_s + len_x], w_lo, out=d_view)
+            np.multiply(src[z, :, hi_s : hi_s + len_x], w_hi, out=tmp)
+            d_view += tmp
+
+
 def _shift_trilinear_numpy(
     mask_bool: NDArray[np.bool_],
     vox_shift: tuple[float, float, float],
 ) -> NDArray[np.bool_]:
-    """Pure-NumPy pull-mapped 3D trilinear shift matching ``cval=0.0`` and ``>= 0.5``."""
+    """Pure-NumPy separable 3D trilinear shift matching ``cval=0.0`` and ``>= 0.5``."""
+    shape = mask_bool.shape
+    for ax in range(3):
+        dim = shape[ax]
+        if dim == 0 or vox_shift[ax] <= -float(dim) or vox_shift[ax] >= float(dim):
+            return np.zeros(shape, dtype=np.bool_)
+
+    active_axes = [ax for ax in range(3) if vox_shift[ax] != 0.0]
+    if not active_axes:
+        return mask_bool.copy()
+
+    buf_a = mask_bool.astype(np.float32, copy=True)
+    buf_b = np.empty_like(buf_a)
+    for ax in active_axes:
+        _shift_1d_float32(buf_a, buf_b, ax, vox_shift[ax])
+        buf_a, buf_b = buf_b, buf_a
+    return np.asarray(buf_a >= np.float32(0.5), dtype=np.bool_)
+
+
+def _padded_mask_bbox_slices(
+    mask_bool: NDArray[np.bool_],
+    spacing: tuple[float, float, float],
+    radius_mm: float,
+) -> tuple[slice, slice, slice]:
+    """Return tight mask bounding box padded by ``ceil(radius_mm / spacing) + 1`` voxels."""
+    z_idx = np.flatnonzero(np.any(mask_bool, axis=(1, 2)))
+    y_idx = np.flatnonzero(np.any(mask_bool, axis=(0, 2)))
+    x_idx = np.flatnonzero(np.any(mask_bool, axis=(0, 1)))
     s0, s1, s2 = mask_bool.shape
-    src = mask_bool.astype(np.float64)
-    dz, dy, dx = vox_shift
-    kk, jj, ii = np.meshgrid(
-        np.arange(s0, dtype=np.float64) - dz,
-        np.arange(s1, dtype=np.float64) - dy,
-        np.arange(s2, dtype=np.float64) - dx,
-        indexing="ij",
+    pad_z = math.ceil(radius_mm / spacing[0]) + 1
+    pad_y = math.ceil(radius_mm / spacing[1]) + 1
+    pad_x = math.ceil(radius_mm / spacing[2]) + 1
+    return (
+        slice(max(0, int(z_idx[0]) - pad_z), min(s0, int(z_idx[-1]) + 1 + pad_z)),
+        slice(max(0, int(y_idx[0]) - pad_y), min(s1, int(y_idx[-1]) + 1 + pad_y)),
+        slice(max(0, int(x_idx[0]) - pad_x), min(s2, int(x_idx[-1]) + 1 + pad_x)),
     )
-    in_bounds = (
-        (kk >= 0.0)
-        & (kk <= float(s0 - 1))
-        & (jj >= 0.0)
-        & (jj <= float(s1 - 1))
-        & (ii >= 0.0)
-        & (ii <= float(s2 - 1))
-    )
-    out = np.zeros(mask_bool.shape, dtype=np.float64)
-    if not np.any(in_bounds):
-        return np.zeros(mask_bool.shape, dtype=np.bool_)
-
-    def _bracket(
-        coords: NDArray[np.float64], size: int
-    ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
-        if size == 1:
-            zeros = np.zeros(coords.shape, dtype=np.int64)
-            return zeros, zeros, np.zeros(coords.shape, dtype=np.float64)
-        lo = np.minimum(np.floor(coords).astype(np.int64), size - 2)
-        hi = lo + 1
-        return lo, hi, coords - lo
-
-    k0, k1, wk = _bracket(kk[in_bounds], s0)
-    j0, j1, wj = _bracket(jj[in_bounds], s1)
-    i0, i1, wi = _bracket(ii[in_bounds], s2)
-
-    acc = (
-        (1.0 - wk) * (1.0 - wj) * (1.0 - wi) * src[k0, j0, i0]
-        + (1.0 - wk) * (1.0 - wj) * wi * src[k0, j0, i1]
-        + (1.0 - wk) * wj * (1.0 - wi) * src[k0, j1, i0]
-        + (1.0 - wk) * wj * wi * src[k0, j1, i1]
-        + wk * (1.0 - wj) * (1.0 - wi) * src[k1, j0, i0]
-        + wk * (1.0 - wj) * wi * src[k1, j0, i1]
-        + wk * wj * (1.0 - wi) * src[k1, j1, i0]
-        + wk * wj * wi * src[k1, j1, i1]
-    )
-    out[in_bounds] = acc
-    return np.asarray(out >= 0.5, dtype=np.bool_)
 
 
 def _shift_mask_trilinear(
@@ -591,16 +614,22 @@ def perturb_mask_mm(
         if used_radius == 0.0:
             out = m.copy()
         else:
-            dist_out = _distance_transform_edt_3d(~m, spacing)
-            out = m | (dist_out <= used_radius + 1e-9)
+            crop = _padded_mask_bbox_slices(m, spacing, used_radius)
+            sub_m = m[crop]
+            dist_out = _distance_transform_edt_3d(~sub_m, spacing)
+            out = np.zeros_like(m)
+            out[crop] = sub_m | (dist_out <= used_radius + 1e-9)
     elif mode == "erode":
         assert used_radius is not None
         if used_radius == 0.0:
             out = m.copy()
         else:
-            padded = np.pad(m, pad_width=1, mode="constant", constant_values=False)
+            crop = _padded_mask_bbox_slices(m, spacing, used_radius)
+            sub_m = m[crop]
+            padded = np.pad(sub_m, pad_width=1, mode="constant", constant_values=False)
             dist_in = _distance_transform_edt_3d(padded, spacing)[1:-1, 1:-1, 1:-1]
-            out = m & (dist_in > used_radius + 1e-9)
+            out = np.zeros_like(m)
+            out[crop] = sub_m & (dist_in > used_radius + 1e-9)
             if not np.any(out):
                 findings.append(
                     Finding(

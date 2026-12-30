@@ -697,17 +697,30 @@ def compute_binned_calibration(
 
 
 def _average_ranks(arr: NDArray[np.float64]) -> NDArray[np.float64]:
+    n = int(arr.size)
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
     order = np.argsort(arr, kind="mergesort")
+    if n == 1:
+        ranks = np.empty(1, dtype=np.float64)
+        ranks[order[0]] = 1.0
+        return ranks
     sorted_vals = arr[order]
-    ranks = np.empty(sorted_vals.size, dtype=np.float64)
-    idx = 0
-    n = int(sorted_vals.size)
-    while idx < n:
-        end = idx + 1
-        while end < n and sorted_vals[end] == sorted_vals[idx]:
-            end += 1
-        ranks[order[idx:end]] = 0.5 * ((idx + 1) + end)
-        idx = end
+    if np.all(np.isfinite(sorted_vals)):
+        boundaries = np.flatnonzero(np.diff(sorted_vals) != 0.0) + 1
+    else:
+        # Preserve exact `==` tie semantics for ±inf and NaN values.
+        boundaries = np.flatnonzero(sorted_vals[1:] != sorted_vals[:-1]) + 1
+    starts = np.empty(boundaries.size + 1, dtype=np.intp)
+    starts[0] = 0
+    starts[1:] = boundaries
+    ends = np.empty(boundaries.size + 1, dtype=np.intp)
+    ends[:-1] = boundaries
+    ends[-1] = n
+    counts = ends - starts
+    avg_ranks = 0.5 * ((starts + 1) + ends)
+    ranks = np.empty(n, dtype=np.float64)
+    ranks[order] = np.repeat(avg_ranks, counts)
     return ranks
 
 

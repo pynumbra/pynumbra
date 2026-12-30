@@ -312,16 +312,18 @@ def normalize_intensity(
     if method not in ("zscore", "minmax", "window_clip"):
         raise InputError(f"Unsupported normalization method: {method!r}.")
 
-    x = np.array(image.array, dtype=np.float64, copy=True)
+    x = np.array(image.array, dtype=np.float32, copy=True)
+    m: NDArray[np.bool_] | None = None
     if mask is not None:
         m = _require_aligned_mask(image, mask, affine_atol=affine_atol)
         if not np.any(m):
             raise InputError("Normalization mask must contain at least one foreground voxel.")
+        if not np.all(np.isfinite(x[m])):
+            raise InputError("Image intensities inside normalization region must be finite.")
     else:
-        m = np.ones(x.shape, dtype=np.bool_)
-
-    if not np.all(np.isfinite(x[m])):
-        raise InputError("Image intensities inside normalization region must be finite.")
+        for z in range(x.shape[0]):
+            if not np.all(np.isfinite(x[z])):
+                raise InputError("Image intensities inside normalization region must be finite.")
 
     stats: dict[str, Any] = {"method": method, "masked": mask is not None}
 
@@ -332,7 +334,7 @@ def normalize_intensity(
         hi_w = float(window[1])
         if not math.isfinite(lo_w) or not math.isfinite(hi_w) or lo_w >= hi_w:
             raise InputError("window must contain finite bounds satisfying low < high.")
-        x = np.clip(x, lo_w, hi_w)
+        np.clip(x, np.float32(lo_w), np.float32(hi_w), out=x)
         stats["window"] = [lo_w, hi_w]
 
     if clip_percentiles is not None:
@@ -342,35 +344,39 @@ def normalize_intensity(
         p_hi = float(clip_percentiles[1])
         if not (0.0 <= p_lo < p_hi <= 100.0):
             raise InputError("clip_percentiles must satisfy 0 <= low < high <= 100.")
-        v_lo, v_hi = (float(v) for v in np.percentile(x[m], [p_lo, p_hi]))
-        x = np.clip(x, v_lo, v_hi)
+        pct_src = x if m is None else x[m]
+        v_lo, v_hi = (float(v) for v in np.percentile(pct_src, [p_lo, p_hi]))
+        np.clip(x, np.float32(v_lo), np.float32(v_hi), out=x)
         stats["clip_percentiles"] = [p_lo, p_hi]
         stats["clip_bounds"] = [v_lo, v_hi]
 
     if method == "window_clip":
-        out = x
         default_unit = image.intensity_unit
     elif method == "zscore":
-        mu = float(np.mean(x[m]))
-        sd = float(np.std(x[m]))
+        region = x if m is None else x[m]
+        mu = float(np.mean(region, dtype=np.float64))
+        sd = float(np.std(region, dtype=np.float64))
         if sd <= 1e-12:
             raise InputError("Standard deviation inside normalization region is zero.")
-        out = (x - mu) / sd
+        x -= np.float32(mu)
+        x /= np.float32(sd)
         stats["mean"] = mu
         stats["std"] = sd
         default_unit = "zscore"
     else:
-        vmin = float(np.min(x[m]))
-        vmax = float(np.max(x[m]))
+        region = x if m is None else x[m]
+        vmin = float(np.min(region))
+        vmax = float(np.max(region))
         if vmax - vmin <= 1e-12:
             raise InputError("Intensity range inside normalization region is zero.")
-        out = (x - vmin) / (vmax - vmin)
+        x -= np.float32(vmin)
+        x /= np.float32(vmax - vmin)
         stats["min"] = vmin
         stats["max"] = vmax
         default_unit = "normalized_0_1"
 
-    if zero_outside_mask and mask is not None:
-        out = np.where(m, out, 0.0)
+    if zero_outside_mask and m is not None:
+        x[~m] = np.float32(0.0)
         stats["zero_outside_mask"] = True
 
     out_unit = output_intensity_unit if output_intensity_unit is not None else default_unit
@@ -379,7 +385,7 @@ def normalize_intensity(
 
     step = ProcessingStep(name="image.normalize_intensity", parameters=stats)
     return SpatialImage(
-        array=out.astype(np.float32),
+        array=x,
         geometry=image.geometry,
         intensity_unit=out_unit,
         lineage=(*image.lineage, step),
@@ -419,16 +425,21 @@ def compute_mask_bounding_box_mm(
         )
     m_mm = _as_3tuple_nonneg_mm(margin_mm)
     m = np.asarray(mask.array, dtype=np.bool_)
-    if not np.any(m):
+    z_any = np.any(m, axis=(1, 2))
+    if not np.any(z_any):
         raise InputError("Cannot compute bounding box for an empty mask.")
+    y_any = np.any(m, axis=(0, 2))
+    x_any = np.any(m, axis=(0, 1))
+    z_idx = np.flatnonzero(z_any)
+    y_idx = np.flatnonzero(y_any)
+    x_idx = np.flatnonzero(x_any)
 
     spacing = mask.geometry.spacing
-    coords = np.argwhere(m)
-    mins = coords.min(axis=0)
-    maxs = coords.max(axis=0) + 1
+    mins = (int(z_idx[0]), int(y_idx[0]), int(x_idx[0]))
+    maxs = (int(z_idx[-1]) + 1, int(y_idx[-1]) + 1, int(x_idx[-1]) + 1)
     pad_vox = [math.ceil(m_mm[i] / spacing[i]) for i in range(3)]
-    starts = [max(0, int(mins[i]) - pad_vox[i]) for i in range(3)]
-    stops = [min(int(m.shape[i]), int(maxs[i]) + pad_vox[i]) for i in range(3)]
+    starts = [max(0, mins[i] - pad_vox[i]) for i in range(3)]
+    stops = [min(int(m.shape[i]), maxs[i] + pad_vox[i]) for i in range(3)]
     return BoundingBox3D(
         slice_start=starts[0],
         slice_stop=stops[0],

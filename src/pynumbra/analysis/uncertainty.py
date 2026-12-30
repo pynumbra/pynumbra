@@ -103,7 +103,11 @@ class EnsembleUncertainty:
             "mutual_information",
             "probability_variance",
         ):
-            view = np.array(getattr(self, attr), dtype=np.float32, copy=True)
+            arr = np.asarray(getattr(self, attr))
+            if arr.dtype == np.dtype(np.float32):
+                view = arr.view()
+            else:
+                view = np.array(arr, dtype=np.float32, copy=True)
             view.flags.writeable = False
             object.__setattr__(self, attr, view)
 
@@ -238,6 +242,18 @@ def predictive_entropy(
     return np.asarray(entropy, dtype=np.float32)
 
 
+def _chunk_entropy_float64(
+    probs: NDArray[np.float64],
+    *,
+    class_axis: int | None,
+    eps: float = 1e-12,
+) -> NDArray[np.float64]:
+    p = np.clip(probs, eps, 1.0 - eps)
+    if class_axis is None:
+        return np.asarray(-(p * np.log(p) + (1.0 - p) * np.log(1.0 - p)), dtype=np.float64)
+    return np.asarray(-np.sum(p * np.log(p), axis=class_axis), dtype=np.float64)
+
+
 def ensemble_uncertainty(
     member_probabilities: Sequence[Any],
     *,
@@ -245,44 +261,133 @@ def ensemble_uncertainty(
 ) -> EnsembleUncertainty:
     """Decompose ensemble predictive uncertainty into aleatoric and epistemic components.
 
+    Streams members using Welford's online mean/M2 variance accumulator and a
+    running entropy sum over bounded spatial chunks so peak memory stays
+    ``O(V)`` and independent of ensemble size ``M``.
+
     Uses the standard information-theoretic identity (BALD):
     ``mutual_information = H(E[p]) - E[H(p)]``.
     """
-    if len(member_probabilities) < 2:
+    n_members = len(member_probabilities)
+    if n_members < 2:
         raise ContractViolationError(
-            f"ensemble_uncertainty requires >= 2 ensemble members, got {len(member_probabilities)}."
+            f"ensemble_uncertainty requires >= 2 ensemble members, got {n_members}."
         )
 
-    members = [
-        _validate_probabilities(m, name=f"member_probabilities[{i}]")
-        for i, m in enumerate(member_probabilities)
-    ]
+    members = [np.asarray(m) for m in member_probabilities]
     first_shape = members[0].shape
+    if members[0].size == 0:
+        raise ContractViolationError("member_probabilities[0] must not be empty.")
     for idx, m in enumerate(members[1:], start=1):
+        if m.size == 0:
+            raise ContractViolationError(f"member_probabilities[{idx}] must not be empty.")
         if m.shape != first_shape:
             raise InputError(
                 f"Ensemble member {idx} shape {m.shape} does not match "
                 f"member 0 shape {first_shape}."
             )
 
-    stack = np.stack(members, axis=0)
-    mean_probs = np.mean(stack, axis=0)
-    total_ent = predictive_entropy(mean_probs, class_axis=class_axis).astype(np.float64)
-    member_ents = np.stack(
-        [predictive_entropy(m, class_axis=class_axis).astype(np.float64) for m in members],
-        axis=0,
-    )
-    expected_ent = np.mean(member_ents, axis=0)
-    mutual_info = np.maximum(0.0, total_ent - expected_ent)
-    variance = np.var(stack, axis=0)
+    ndim = len(first_shape)
+    norm_axis: int | None = None
+    if class_axis is not None:
+        norm_axis = class_axis if class_axis >= 0 else ndim + class_axis
+        if norm_axis < 0 or norm_axis >= ndim:
+            raise InputError(
+                f"class_axis={class_axis} is out of bounds for array with {ndim} dimensions."
+            )
+        ent_shape = first_shape[:norm_axis] + first_shape[norm_axis + 1 :]
+    else:
+        ent_shape = first_shape
+
+    chunk_axis: int | None = None
+    max_dim = 1
+    for ax in range(ndim):
+        if ax != norm_axis and first_shape[ax] > max_dim:
+            max_dim = first_shape[ax]
+            chunk_axis = ax
+
+    mean_out = np.empty(first_shape, dtype=np.float32)
+    var_out = np.empty(first_shape, dtype=np.float32)
+    total_ent_out = np.empty(ent_shape, dtype=np.float32)
+    expected_ent_out = np.empty(ent_shape, dtype=np.float32)
+    mutual_info_out = np.empty(ent_shape, dtype=np.float32)
+
+    target_chunk_elems = 262_144
+    if chunk_axis is None:
+        ranges = [(0, 1)]
+        ent_chunk_axis: int | None = None
+    else:
+        slice_elems = max(1, int(members[0].size) // first_shape[chunk_axis])
+        chunk_len = max(1, target_chunk_elems // slice_elems)
+        dim_size = first_shape[chunk_axis]
+        ranges = [(s, min(s + chunk_len, dim_size)) for s in range(0, dim_size, chunk_len)]
+        if norm_axis is None:
+            ent_chunk_axis = chunk_axis
+        else:
+            ent_chunk_axis = chunk_axis if chunk_axis < norm_axis else chunk_axis - 1
+
+    for start, stop in ranges:
+        if chunk_axis is None:
+            sl: tuple[slice, ...] = ()
+            esl: tuple[slice, ...] = ()
+        else:
+            sl_list = [slice(None)] * ndim
+            sl_list[chunk_axis] = slice(start, stop)
+            sl = tuple(sl_list)
+            assert ent_chunk_axis is not None
+            esl_list = [slice(None)] * len(ent_shape)
+            esl_list[ent_chunk_axis] = slice(start, stop)
+            esl = tuple(esl_list)
+
+        mean_acc: NDArray[np.float64] | None = None
+        m2_acc: NDArray[np.float64] | None = None
+        ent_sum: NDArray[np.float64] | None = None
+
+        for m_idx, member in enumerate(members, start=1):
+            raw_chunk = member[sl] if sl else member
+            chunk_val = _validate_probabilities(
+                raw_chunk, name=f"member_probabilities[{m_idx - 1}]"
+            )
+            if mean_acc is None or m2_acc is None or ent_sum is None:
+                mean_acc = chunk_val.copy()
+                m2_acc = np.zeros_like(mean_acc)
+                ent_sum = _chunk_entropy_float64(chunk_val, class_axis=norm_axis)
+            else:
+                delta = chunk_val - mean_acc
+                mean_acc += delta / float(m_idx)
+                m2_acc += delta * (chunk_val - mean_acc)
+                ent_sum += _chunk_entropy_float64(chunk_val, class_axis=norm_axis)
+
+        assert mean_acc is not None
+        assert m2_acc is not None
+        assert ent_sum is not None
+        total_ent = _chunk_entropy_float64(mean_acc, class_axis=norm_axis)
+        expected_ent = ent_sum / float(n_members)
+        mutual_info = np.maximum(0.0, total_ent - expected_ent)
+        variance = m2_acc / float(n_members)
+
+        if sl:
+            mean_out[sl] = mean_acc.astype(np.float32)
+            var_out[sl] = variance.astype(np.float32)
+        else:
+            mean_out[...] = mean_acc.astype(np.float32)
+            var_out[...] = variance.astype(np.float32)
+        if esl:
+            total_ent_out[esl] = total_ent.astype(np.float32)
+            expected_ent_out[esl] = expected_ent.astype(np.float32)
+            mutual_info_out[esl] = mutual_info.astype(np.float32)
+        else:
+            total_ent_out[...] = total_ent.astype(np.float32)
+            expected_ent_out[...] = expected_ent.astype(np.float32)
+            mutual_info_out[...] = mutual_info.astype(np.float32)
 
     return EnsembleUncertainty(
-        mean_probabilities=np.asarray(mean_probs, dtype=np.float32),
-        predictive_entropy=np.asarray(total_ent, dtype=np.float32),
-        expected_entropy=np.asarray(expected_ent, dtype=np.float32),
-        mutual_information=np.asarray(mutual_info, dtype=np.float32),
-        probability_variance=np.asarray(variance, dtype=np.float32),
-        n_members=len(members),
+        mean_probabilities=mean_out,
+        predictive_entropy=total_ent_out,
+        expected_entropy=expected_ent_out,
+        mutual_information=mutual_info_out,
+        probability_variance=var_out,
+        n_members=n_members,
     )
 
 
