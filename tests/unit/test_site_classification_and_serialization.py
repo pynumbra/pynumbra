@@ -10,7 +10,7 @@ import pytest
 from pynumbra.analysis import AnalysisRequest, AnalysisResult
 from pynumbra.core._metrics import sigmoid
 from pynumbra.core.findings import Finding
-from pynumbra.errors import InputError
+from pynumbra.errors import ContractViolationError, InputError
 from pynumbra.evaluation import (
     SiteClassificationSummary,
     SiteGeneralizationReport,
@@ -207,3 +207,85 @@ def test_mapping_proxy_safe_to_dict_serialization() -> None:
     assert r_json["metadata"]["nested"]["tag"] == "ok"
     assert res.spatial_map is not None
     assert res.spatial_map.flags.writeable is False
+
+
+def test_evaluate_site_classification_patient_overlap_and_clustered_ci() -> None:
+    # 20 patients (10 SiteA, 10 SiteB) x 5 duplicated rows each = 100 rows.
+    y_site = np.array([0, 0, 0, 0, 0, 1, 1, 1, 1, 1], dtype=np.int64)
+    s_a = np.array([0.12, 0.28, 0.35, 0.52, 0.61, 0.44, 0.58, 0.72, 0.81, 0.90])
+    s_b = np.array([0.15, 0.24, 0.46, 0.55, 0.65, 0.38, 0.50, 0.68, 0.79, 0.88])
+    y_dup = np.repeat(np.concatenate([y_site, y_site]), 5)
+    s_dup = np.repeat(np.concatenate([s_a, s_b]), 5)
+    sites_dup = np.array(["SiteA"] * 50 + ["SiteB"] * 50)
+    pids_dup = np.repeat([f"PAT_{i:02d}" for i in range(20)], 5)
+
+    # Backward compatibility: no patient_ids and no n_bootstrap -> CI fields are None.
+    plain = evaluate_site_classification(y_dup, s_dup, sites_dup)
+    assert plain.pooled_auroc_ci_low is None
+    assert plain.pooled_auroc_ci_high is None
+    assert all(s.auroc_ci_low is None and s.auroc_ci_high is None for s in plain.site_summaries)
+
+    # Clustered bootstrap CIs are strictly wider than unclustered row-level CIs.
+    unclustered = evaluate_site_classification(y_dup, s_dup, sites_dup, n_bootstrap=500, seed=17)
+    clustered = evaluate_site_classification(
+        y_dup, s_dup, sites_dup, patient_ids=pids_dup, n_bootstrap=500, seed=17
+    )
+    assert clustered.pooled_auroc_ci_low is not None
+    assert clustered.pooled_auroc_ci_high is not None
+    assert unclustered.pooled_auroc_ci_low is not None
+    assert unclustered.pooled_auroc_ci_high is not None
+    assert (clustered.pooled_auroc_ci_high - clustered.pooled_auroc_ci_low) > (
+        unclustered.pooled_auroc_ci_high - unclustered.pooled_auroc_ci_low
+    )
+    by_c = {s.site_id: s for s in clustered.site_summaries}
+    by_u = {s.site_id: s for s in unclustered.site_summaries}
+    for sid in ("SiteA", "SiteB"):
+        c_lo = by_c[sid].auroc_ci_low
+        c_hi = by_c[sid].auroc_ci_high
+        u_lo = by_u[sid].auroc_ci_low
+        u_hi = by_u[sid].auroc_ci_high
+        assert c_lo is not None
+        assert c_hi is not None
+        assert u_lo is not None
+        assert u_hi is not None
+        assert (c_hi - c_lo) > (u_hi - u_lo)
+
+    # Cross-site patient_id overlap is rejected by default without leaking raw IDs.
+    pids_overlap = pids_dup.copy()
+    pids_overlap[50] = "SECRET_OVERLAP_ID"
+    pids_overlap[0] = "SECRET_OVERLAP_ID"
+    with pytest.raises(ContractViolationError, match="overlap") as exc_info:
+        evaluate_site_classification(y_dup, s_dup, sites_dup, patient_ids=pids_overlap)
+    assert "SECRET_OVERLAP_ID" not in str(exc_info.value)
+
+    # Explicit opt-in permits execution and emits aggregate-only error finding.
+    allowed = evaluate_site_classification(
+        y_dup,
+        s_dup,
+        sites_dup,
+        patient_ids=pids_overlap,
+        allow_patient_overlap=True,
+        n_bootstrap=20,
+        seed=1,
+    )
+    overlap_findings = [f for f in allowed.findings if f.code == "cross_site_patient_overlap"]
+    assert len(overlap_findings) == 1
+    assert overlap_findings[0].severity == "error"
+    assert "1 patient(s)" in overlap_findings[0].message
+    assert "1 site pair(s)" in overlap_findings[0].message
+    assert "SECRET_OVERLAP_ID" not in overlap_findings[0].message
+
+    # Parameter validation checks.
+    with pytest.raises(ContractViolationError, match="allow_patient_overlap"):
+        evaluate_site_classification(
+            y_dup,
+            s_dup,
+            sites_dup,
+            allow_patient_overlap="yes",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ContractViolationError, match="n_bootstrap"):
+        evaluate_site_classification(y_dup, s_dup, sites_dup, n_bootstrap=5)
+    with pytest.raises(ContractViolationError, match="seed"):
+        evaluate_site_classification(y_dup, s_dup, sites_dup, seed=-1)
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        evaluate_site_classification(y_dup, s_dup, sites_dup, ci_level=1.0)

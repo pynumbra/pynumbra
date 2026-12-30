@@ -204,3 +204,77 @@ def test_evaluate_external_validation_detects_degradation() -> None:
         evaluate_external_validation([], {"s": site_good})
     with pytest.raises(ContractViolationError, match="ci_level"):
         evaluate_external_validation(ref_recs, {"s": site_good}, ci_level=1.5)
+
+
+def test_evaluate_external_validation_cross_site_patient_overlap_guard() -> None:
+    ref_recs = [
+        CaseMetricRecord(
+            case_ref=CaseRef(case_id=f"REF_{i}"),
+            patient_id=f"SECRET_PAT_{i}",
+            metrics={"dice": 0.85 + 0.01 * (i % 3)},
+        )
+        for i in range(6)
+    ]
+    ext_ref_overlap = [
+        CaseMetricRecord(
+            case_ref=CaseRef(case_id=f"EXTA_{i}"),
+            patient_id="SECRET_PAT_0" if i == 0 else f"EXTA_PAT_{i}",
+            metrics={"dice": 0.78 + 0.01 * (i % 3)},
+        )
+        for i in range(6)
+    ]
+    ext_other = [
+        CaseMetricRecord(
+            case_ref=CaseRef(case_id=f"EXTB_{i}"),
+            patient_id="SHARED_EXT_PAT" if i == 0 else f"EXTB_PAT_{i}",
+            metrics={"dice": 0.80 + 0.01 * (i % 3)},
+        )
+        for i in range(6)
+    ]
+    ext_pair_overlap = [
+        CaseMetricRecord(
+            case_ref=CaseRef(case_id=f"EXTC_{i}"),
+            patient_id="SHARED_EXT_PAT" if i == 0 else f"EXTC_PAT_{i}",
+            metrics={"dice": 0.79 + 0.01 * (i % 3)},
+        )
+        for i in range(6)
+    ]
+
+    # Default rejects reference-vs-external overlap without leaking raw patient IDs.
+    with pytest.raises(ContractViolationError, match="overlap") as exc_ref:
+        evaluate_external_validation(ref_recs, {"site_a": ext_ref_overlap}, n_bootstrap=20, seed=1)
+    assert "SECRET_PAT_0" not in str(exc_ref.value)
+
+    # Default rejects external-vs-external overlap without leaking raw patient IDs.
+    with pytest.raises(ContractViolationError, match="overlap") as exc_ext:
+        evaluate_external_validation(
+            ref_recs,
+            {"site_b": ext_other, "site_c": ext_pair_overlap},
+            n_bootstrap=20,
+            seed=1,
+        )
+    assert "SHARED_EXT_PAT" not in str(exc_ext.value)
+
+    # Explicit opt-in permits execution and emits error finding with aggregate counts only.
+    report = evaluate_external_validation(
+        ref_recs,
+        {"site_a": ext_ref_overlap, "site_b": ext_other, "site_c": ext_pair_overlap},
+        n_bootstrap=20,
+        seed=1,
+        allow_patient_overlap=True,
+    )
+    overlap_findings = [f for f in report.findings if f.code == "cross_site_patient_overlap"]
+    assert len(overlap_findings) == 1
+    assert overlap_findings[0].severity == "error"
+    assert "2 patient(s)" in overlap_findings[0].message
+    assert "2 site pair(s)" in overlap_findings[0].message
+    assert "SECRET_PAT_0" not in overlap_findings[0].message
+    assert "SHARED_EXT_PAT" not in overlap_findings[0].message
+
+    with pytest.raises(ContractViolationError, match="allow_patient_overlap"):
+        evaluate_external_validation(
+            ref_recs,
+            {"site_a": ext_ref_overlap},
+            n_bootstrap=20,
+            allow_patient_overlap="yes",  # type: ignore[arg-type]
+        )

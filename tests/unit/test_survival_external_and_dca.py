@@ -1615,3 +1615,43 @@ def test_recalibrator_input_source_guard() -> None:
     assert both_fit.input_source == "predicted_survival"
     applied = apply_survival_recalibrator(both_fit, scores, predicted_survival=probs)
     assert applied.shape == probs.shape
+
+
+def test_evaluate_site_survival_cross_site_patient_overlap_guard() -> None:
+    times = [1.0, 2.0, 3.0, 4.0, 1.5, 2.5, 3.5, 4.5]
+    events = [1, 0, 1, 1, 1, 1, 0, 1]
+    risks = [0.9, 0.7, 0.5, 0.2, 0.8, 0.6, 0.4, 0.1]
+    sites = ["SiteA", "SiteA", "SiteA", "SiteA", "SiteB", "SiteB", "SiteB", "SiteB"]
+    pids = ["LEAK_PAT_99", "P2", "P3", "P4", "LEAK_PAT_99", "P5", "P6", "P7"]
+
+    with pytest.raises(ContractViolationError, match="overlap") as exc_info:
+        evaluate_site_survival(times, events, risks, sites, patient_ids=pids, n_bootstrap=10)
+    assert "LEAK_PAT_99" not in str(exc_info.value)
+
+    res = evaluate_site_survival(
+        times,
+        events,
+        risks,
+        sites,
+        patient_ids=pids,
+        allow_patient_overlap=True,
+        n_bootstrap=10,
+        seed=3,
+    )
+    overlap_findings = [f for f in res.findings if f.code == "cross_site_patient_overlap"]
+    assert len(overlap_findings) == 1
+    assert overlap_findings[0].severity == "error"
+    assert "1 patient(s)" in overlap_findings[0].message
+    assert "1 site pair(s)" in overlap_findings[0].message
+    assert "LEAK_PAT_99" not in overlap_findings[0].message
+
+    with pytest.raises(ContractViolationError, match="allow_patient_overlap"):
+        evaluate_site_survival(
+            times,
+            events,
+            risks,
+            sites,
+            patient_ids=pids,
+            allow_patient_overlap=1,  # type: ignore[arg-type]
+            n_bootstrap=10,
+        )

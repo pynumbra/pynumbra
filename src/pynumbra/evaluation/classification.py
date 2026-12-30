@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.core._metrics import draw_bootstrap_indices, prepare_bootstrap_clusters
 from pynumbra.core._metrics import step_auprc as _step_auprc
 from pynumbra.core._metrics import tie_aware_auroc as _tie_aware_auroc
 from pynumbra.core.findings import Finding
@@ -403,6 +404,8 @@ class ClassificationCI:
     auprc_ci_low: float | None
     auprc_ci_high: float | None
     findings: tuple[Finding, ...] = ()
+    n_clusters: int | None = None
+    clustered: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize bootstrap confidence intervals to a strict JSON dictionary."""
@@ -420,6 +423,8 @@ class ClassificationCI:
             "auprc_ci_low": self.auprc_ci_low,
             "auprc_ci_high": self.auprc_ci_high,
             "findings": [f.to_dict() for f in self.findings],
+            "n_clusters": self.n_clusters,
+            "clustered": self.clustered,
         }
 
 
@@ -427,14 +432,20 @@ def bootstrap_classification_ci(
     y_true: Sequence[int] | Sequence[bool] | NDArray[Any],
     y_score: Sequence[float] | NDArray[Any],
     *,
+    patient_ids: Sequence[str] | NDArray[Any] | None = None,
     n_bootstrap: int = 1000,
     ci_level: float = 0.95,
     seed: int = 0,
 ) -> ClassificationCI:
-    """Compute deterministic stratified bootstrap percentile CIs for AUROC and AUPRC.
+    """Compute deterministic bootstrap percentile CIs for AUROC and AUPRC.
 
-    Preserves exact positive/negative class counts in every bootstrap replicate
-    so discrimination curves remain well-defined across resamples.
+    When ``patient_ids`` is ``None`` (default), uses stratified row-level
+    resampling that preserves exact positive/negative class counts in every
+    replicate. When ``patient_ids`` is supplied, resamples at the patient
+    cluster level using :func:`pynumbra.core._metrics._prepare_bootstrap_clusters`
+    and :func:`pynumbra.core._metrics._draw_bootstrap_indices` so repeated
+    scans/lesions per patient are resampled together; single-class draws are
+    skipped.
 
     Parameters
     ----------
@@ -442,8 +453,12 @@ def bootstrap_classification_ci(
         1D binary reference labels (``0``/``1`` or ``False``/``True``).
     y_score : array_like
         1D finite scalar scores or probabilities aligned with ``y_true``.
+    patient_ids : Sequence[str] | numpy.ndarray | None, optional
+        Optional 1D non-empty pseudonymous patient identifiers aligned with
+        ``y_true`` for patient-clustered bootstrap resampling. When ``None``,
+        falls back to stratified row-level resampling (backward-compatible).
     n_bootstrap : int, optional
-        Number of stratified bootstrap replicates (``>= 10``, default ``1000``).
+        Number of bootstrap replicates (``>= 10``, default ``1000``).
     ci_level : float, optional
         Two-sided confidence level strictly in ``(0, 1)`` (default ``0.95``).
     seed : int, optional
@@ -464,6 +479,7 @@ def bootstrap_classification_ci(
         raise ContractViolationError(f"seed must be an integer, got {seed!r}.")
 
     n_samples = int(y.size)
+    cluster_indices, n_clusters, clustered = prepare_bootstrap_clusters(n_samples, patient_ids)
     pos_idx = np.nonzero(y == 1)[0]
     neg_idx = np.nonzero(y == 0)[0]
     n_pos = int(pos_idx.size)
@@ -493,15 +509,77 @@ def bootstrap_classification_ci(
                     severity="warning",
                 ),
             ),
+            n_clusters=n_clusters if clustered else None,
+            clustered=clustered,
+        )
+
+    point_auroc = _tie_aware_auroc(y, scores)
+    point_auprc = _step_auprc(y, scores)
+    alpha = 1.0 - ci_val
+    low_pct = 100.0 * (alpha / 2.0)
+    high_pct = 100.0 * (1.0 - alpha / 2.0)
+    rng = np.random.default_rng(seed)
+
+    if clustered:
+        auroc_draws: list[float] = []
+        auprc_draws: list[float] = []
+        for _ in range(n_bootstrap):
+            idx = draw_bootstrap_indices(rng, cluster_indices, n_clusters, True)
+            yb = y[idx]
+            n_p = int(np.count_nonzero(yb == 1))
+            if n_p == 0 or n_p == yb.size:
+                continue
+            sb = scores[idx]
+            auroc_draws.append(_tie_aware_auroc(yb, sb))
+            auprc_draws.append(_step_auprc(yb, sb))
+        if not auroc_draws:
+            return ClassificationCI(
+                n_samples=n_samples,
+                n_positive=n_pos,
+                n_negative=n_neg,
+                n_bootstrap=n_bootstrap,
+                ci_level=ci_val,
+                seed=seed,
+                auroc=point_auroc,
+                auroc_ci_low=None,
+                auroc_ci_high=None,
+                auprc=point_auprc,
+                auprc_ci_low=None,
+                auprc_ci_high=None,
+                findings=(
+                    Finding(
+                        code="degenerate_bootstrap_draws",
+                        message=(
+                            "No patient-clustered bootstrap replicate contained both classes; "
+                            "confidence intervals are undefined."
+                        ),
+                        severity="warning",
+                    ),
+                ),
+                n_clusters=n_clusters,
+                clustered=True,
+            )
+        return ClassificationCI(
+            n_samples=n_samples,
+            n_positive=n_pos,
+            n_negative=n_neg,
+            n_bootstrap=n_bootstrap,
+            ci_level=ci_val,
+            seed=seed,
+            auroc=point_auroc,
+            auroc_ci_low=float(np.percentile(auroc_draws, low_pct)),
+            auroc_ci_high=float(np.percentile(auroc_draws, high_pct)),
+            auprc=point_auprc,
+            auprc_ci_low=float(np.percentile(auprc_draws, low_pct)),
+            auprc_ci_high=float(np.percentile(auprc_draws, high_pct)),
+            n_clusters=n_clusters,
+            clustered=True,
         )
 
     pos_scores = scores[pos_idx]
     neg_scores = scores[neg_idx]
-    point_auroc = _tie_aware_auroc(y, scores)
-    point_auprc = _step_auprc(y, scores)
     boot_y = np.concatenate([np.ones(n_pos, dtype=np.int64), np.zeros(n_neg, dtype=np.int64)])
 
-    rng = np.random.default_rng(seed)
     boot_aurocs = np.empty(n_bootstrap, dtype=np.float64)
     boot_auprcs = np.empty(n_bootstrap, dtype=np.float64)
     for b_idx in range(n_bootstrap):
@@ -511,9 +589,6 @@ def bootstrap_classification_ci(
         boot_aurocs[b_idx] = _tie_aware_auroc(boot_y, boot_scores)
         boot_auprcs[b_idx] = _step_auprc(boot_y, boot_scores)
 
-    alpha = 1.0 - ci_val
-    low_pct = 100.0 * (alpha / 2.0)
-    high_pct = 100.0 * (1.0 - alpha / 2.0)
     return ClassificationCI(
         n_samples=n_samples,
         n_positive=n_pos,
@@ -527,6 +602,8 @@ def bootstrap_classification_ci(
         auprc=point_auprc,
         auprc_ci_low=float(np.percentile(boot_auprcs, low_pct)),
         auprc_ci_high=float(np.percentile(boot_auprcs, high_pct)),
+        n_clusters=None,
+        clustered=False,
     )
 
 

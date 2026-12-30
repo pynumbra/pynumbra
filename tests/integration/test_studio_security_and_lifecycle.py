@@ -853,10 +853,10 @@ def test_aud22_channel_ablation_clear_multimodal_sync_and_load_compat(tmp_path: 
     class _FakeFusionModule:
         def __init__(self) -> None:
             self.active_branches: dict[str, bool] = {
-                "t1c_mri": True,
-                "flair_mri": True,
-                "rcbv_perfusion": True,
-                "clinical_history": True,
+                "mod_a": True,
+                "mod_b": True,
+                "mod_c": True,
+                "clinical": True,
             }
 
     class _FakeFusionAdapter:
@@ -894,8 +894,8 @@ def test_aud22_channel_ablation_clear_multimodal_sync_and_load_compat(tmp_path: 
         output_name="seg",
         output_kind="masks",
     )
-    fusion_a = _FakeFusionAdapter("brain_multimodal_fusion")
-    fusion_b = _FakeFusionAdapter("brain_multimodal_fusion")
+    fusion_a = _FakeFusionAdapter("multimodal_fusion_net")
+    fusion_b = _FakeFusionAdapter("multimodal_fusion_net")
     save_dir = tmp_path / "ct_only_sess"
     _single_case_session("CT_ONLY").save(save_dir)
 
@@ -915,35 +915,35 @@ def test_aud22_channel_ablation_clear_multimodal_sync_and_load_compat(tmp_path: 
     assert ov["adapter_switch"]["active_model_key"] == "single_fallback"
 
     # 3. compare_adapters enforces _require_multimodal_case_compatible
-    with pytest.raises(CapabilityError, match="zero compatible brain fusion"):
+    with pytest.raises(CapabilityError, match="zero compatible multimodal fusion"):
         ws_compat.compare_adapters("fusion_a", "fusion_b", case_id="CT_ONLY")
 
     # 4. compare_adapters syncs adapter_b branch gating on a compatible multimodal case
     mm_shape = (4, 8, 8)
     mm_img = _simple_image(shape=mm_shape, unit="intensity")
-    flair_ov = StudioOverlay(
-        label="FLAIR", image=_simple_image(shape=mm_shape, fill=2.0, unit="intensity")
+    mod_b_ov = StudioOverlay(
+        label="Mod B", image=_simple_image(shape=mm_shape, fill=2.0, unit="intensity")
     )
-    rcbv_ov = StudioOverlay(
-        label="rCBV", image=_simple_image(shape=mm_shape, fill=3.0, unit="intensity")
+    mod_c_ov = StudioOverlay(
+        label="Mod C", image=_simple_image(shape=mm_shape, fill=3.0, unit="intensity")
     )
     mm_case = StudioCaseBundle(
         case_id="MM_01",
         image=mm_img,
-        overlays={"flair_mri": flair_ov, "rcbv_perfusion": rcbv_ov},
+        overlays={"mod_b": mod_b_ov, "mod_c": mod_c_ov},
         modalities_present={
-            "t1c_mri": True,
-            "flair_mri": True,
-            "rcbv_perfusion": True,
-            "clinical_history": True,
+            "mod_a": True,
+            "mod_b": True,
+            "mod_c": True,
+            "clinical": True,
         },
     )
     # Intentionally drift fusion_b's active_branches before comparison
     fusion_b.module.active_branches = {
-        "t1c_mri": False,
-        "flair_mri": False,
-        "rcbv_perfusion": False,
-        "clinical_history": False,
+        "mod_a": False,
+        "mod_b": False,
+        "mod_c": False,
+        "clinical": False,
     }
     ws_mm = StudioWorkspace(
         StudioSession(title="MM Test", cases={"MM_01": mm_case}),
@@ -953,4 +953,4 @@ def test_aud22_channel_ablation_clear_multimodal_sync_and_load_compat(tmp_path: 
     )
     ws_mm.compare_adapters("fusion_a", "fusion_b", case_id="MM_01")
     assert fusion_b.module.active_branches == fusion_a.module.active_branches
-    assert fusion_b.module.active_branches["flair_mri"] is True
+    assert fusion_b.module.active_branches["mod_b"] is True

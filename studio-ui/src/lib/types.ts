@@ -1010,9 +1010,9 @@ export interface ExplorerMultimodalProbePayload {
   active_branches: Record<string, boolean>;
   branch_norms: Record<string, number>;
   fusion_l2_shift: number;
-  baseline_recurrence_prob: number | null;
-  intervened_recurrence_prob: number | null;
-  recurrence_prob_delta: number | null;
+  baseline_class1_prob: number | null;
+  intervened_class1_prob: number | null;
+  class1_prob_delta: number | null;
   baseline_mean_seg_prob: number | null;
   intervened_mean_seg_prob: number | null;
   seg_prob_delta: number | null;

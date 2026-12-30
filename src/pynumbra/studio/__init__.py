@@ -12,7 +12,7 @@ from pynumbra.studio.session import (
 )
 from pynumbra.studio.workspace import (
     StudioWorkspace,
-    build_brain_multimodal_session,
+    build_multimodal_demo_session,
 )
 
 __all__ = [
@@ -20,8 +20,8 @@ __all__ = [
     "StudioOverlay",
     "StudioSession",
     "StudioWorkspace",
-    "build_brain_multimodal_session",
     "build_demo_session",
+    "build_multimodal_demo_session",
     "create_studio_server",
     "serve_studio",
 ]

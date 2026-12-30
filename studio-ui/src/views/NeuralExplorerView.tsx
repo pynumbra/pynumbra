@@ -1179,11 +1179,11 @@ function NeuralExplorerCaseBody({
                   Fusion L2 shift:{" "}
                   <strong className="font-mono">{formatDecimal(mmResult.fusion_l2_shift, 4)}</strong>
                 </span>
-                {mmResult.recurrence_prob_delta != null ? (
+                {mmResult.class1_prob_delta != null ? (
                   <span>
-                    Δ Recurrence prob:{" "}
+                    Δ Class-1 prob:{" "}
                     <strong className="font-mono">
-                      {formatDecimal(mmResult.recurrence_prob_delta, 4)}
+                      {formatDecimal(mmResult.class1_prob_delta, 4)}
                     </strong>
                   </span>
                 ) : null}

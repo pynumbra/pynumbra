@@ -18,8 +18,8 @@ import pytest
 from pynumbra import (
     StudioSession,
     StudioWorkspace,
-    build_brain_multimodal_session,
     build_demo_session,
+    build_multimodal_demo_session,
     create_studio_server,
 )
 from pynumbra.cli.main import (
@@ -288,9 +288,9 @@ def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Pat
     ct_dir = tmp_path / "ct_study"
     write_synthetic_ct_series(ct_dir, spec=SyntheticCTSpec(shape=(6, 16, 16)))
 
-    brain = build_brain_multimodal_session()
-    assert "BRAIN_01" in brain.cases
-    assert brain.cases["BRAIN_01"].image.geometry.shape == (20, 64, 64)
+    mm = build_multimodal_demo_session()
+    assert "MM_01" in mm.cases
+    assert mm.cases["MM_01"].image.geometry.shape == (20, 64, 64)
 
     browse_root = tmp_path / "browse_root"
     sub_session = browse_root / "saved_sub"
@@ -345,34 +345,34 @@ def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Pat
         )
         assert code == 400
 
-        # Switch to Brain SRS Recurrence vs. Necrosis preset
-        code, _, raw = _http_post(f"{base}/api/workspace/preset", {"preset": "brain_rn_multimodal"})
+        # Switch to Multimodal Fusion Demo preset
+        code, _, raw = _http_post(f"{base}/api/workspace/preset", {"preset": "multimodal_demo"})
         assert code == 200
-        assert json.loads(raw.decode("utf-8"))["preset_key"] == "brain_rn_multimodal"
+        assert json.loads(raw.decode("utf-8"))["preset_key"] == "multimodal_demo"
 
         code, _, raw = _http_get(f"{base}/api/overview")
         assert code == 200
         ov_cases = [c["case_id"] for c in json.loads(raw.decode("utf-8"))["cases"]]
-        assert "BRAIN_01" in ov_cases
+        assert "MM_01" in ov_cases
 
         # Black-box adapter -> occlusion succeeds (200), layer hooks reject (422)
         code, _, raw = _http_post(
             f"{base}/api/workspace/run-model",
-            {"model_key": "hu_threshold_blackbox", "case_id": "BRAIN_01"},
+            {"model_key": "hu_threshold_blackbox", "case_id": "MM_01"},
         )
         assert code == 200
         assert json.loads(raw.decode("utf-8"))["model_key"] == "hu_threshold_blackbox"
 
         code, _, raw = _http_post(
             f"{base}/api/explorer/occlude",
-            {"case_id": "BRAIN_01", "s": 3, "r": 16, "c": 16, "radius": 3, "fill_value": -1000.0},
+            {"case_id": "MM_01", "s": 3, "r": 16, "c": 16, "radius": 3, "fill_value": -1000.0},
         )
         assert code == 200
         occ_payload = json.loads(raw.decode("utf-8"))
         assert "diff_slice" in occ_payload
         assert "baseline_prob_slice" in occ_payload
 
-        code, _, raw = _http_get(f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=enc1&slice=3")
+        code, _, raw = _http_get(f"{base}/api/explorer/layer?case_id=MM_01&layer=enc1&slice=3")
         assert code == 422
         assert "does not support" in json.loads(raw.decode("utf-8"))["error"].lower()
 
@@ -417,18 +417,16 @@ def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Pat
         assert code == 404
 
         if has_torch:
-            code, _, _ = _http_post(
-                f"{base}/api/workspace/preset", {"preset": "brain_rn_multimodal"}
-            )
+            code, _, _ = _http_post(f"{base}/api/workspace/preset", {"preset": "multimodal_demo"})
             assert code == 200
 
-            code, _, raw = _http_get(f"{base}/api/explorer/overview?case_id=BRAIN_01")
+            code, _, raw = _http_get(f"{base}/api/explorer/overview?case_id=MM_01")
             assert code == 200
             ex_ov = json.loads(raw.decode("utf-8"))
             assert len(ex_ov["layers"]) >= 3
 
             code, _, raw = _http_get(
-                f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=fusion_conv&slice=6"
+                f"{base}/api/explorer/layer?case_id=MM_01&layer=fusion_conv&slice=6"
             )
             assert code == 200
             layer_data = json.loads(raw.decode("utf-8"))
@@ -437,7 +435,7 @@ def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Pat
             code, _, raw = _http_post(
                 f"{base}/api/explorer/ablate-channels",
                 {
-                    "case_id": "BRAIN_01",
+                    "case_id": "MM_01",
                     "layer_name": "fusion_conv",
                     "channels": [0],
                     "mode": "zero",
@@ -452,25 +450,25 @@ def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Pat
             code, _, raw = _http_post(
                 f"{base}/api/explorer/multimodal-probe",
                 {
-                    "case_id": "BRAIN_01",
+                    "case_id": "MM_01",
                     "active_modalities": {
-                        "t1c_mri": True,
-                        "flair_mri": True,
-                        "rcbv_perfusion": False,
-                        "clinical_history": True,
+                        "mod_a": True,
+                        "mod_b": True,
+                        "mod_c": False,
+                        "clinical": True,
                     },
                 },
             )
             assert code == 200
             mm_data = json.loads(raw.decode("utf-8"))
-            assert mm_data["branch_norms"]["rcbv_perfusion"] == pytest.approx(0.0)
+            assert mm_data["branch_norms"]["mod_c"] == pytest.approx(0.0)
             assert mm_data["fusion_l2_shift"] > 0.0
 
             # Occlude multimodal numpy stack, inspect 2D cls_fc layer, then switch back to rt_demo
             code, _, raw = _http_post(
                 f"{base}/api/explorer/occlude",
                 {
-                    "case_id": "BRAIN_01",
+                    "case_id": "MM_01",
                     "s": 6,
                     "r": 16,
                     "c": 16,
@@ -482,12 +480,12 @@ def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Pat
             assert "diff_slice" in json.loads(raw.decode("utf-8"))
 
             code, _, raw = _http_get(
-                f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=t1c_enc&slice=6"
+                f"{base}/api/explorer/layer?case_id=MM_01&layer=mod_a_enc&slice=6"
             )
             assert code == 200
             assert len(json.loads(raw.decode("utf-8"))["channels"]) > 0
             code, _, _ = _http_get(
-                f"{base}/api/explorer/layer?case_id=BRAIN_01&layer=t1c_enc&slice=999"
+                f"{base}/api/explorer/layer?case_id=MM_01&layer=mod_a_enc&slice=999"
             )
             assert code == 400
 
@@ -511,7 +509,7 @@ def test_studio_workspace_presets_dicom_upload_and_neural_explorer(tmp_path: Pat
             # Single-modality model rejects multimodal branch probing with 422
             code, _, _ = _http_post(
                 f"{base}/api/explorer/multimodal-probe",
-                {"case_id": "DEMO_01", "active_modalities": {"t1c_mri": True}},
+                {"case_id": "DEMO_01", "active_modalities": {"mod_a": True}},
             )
             assert code == 422
     finally:
@@ -2375,41 +2373,41 @@ def test_studio_append_onto_reloaded_session_and_colon_roi_names(tmp_path: Path)
     assert set(reloaded_both.analytics_payload()["dvh_curves"]) == expected_keys
 
 
-def test_brain_fusion_rejects_non_four_channel_and_zero_branch_skips_t1c_enc() -> None:
-    """_BrainFusionSegClsNet rejects !=4 channels and avoids t1c_enc when all branches are off."""
+def test_multimodal_fusion_rejects_non_four_channel_and_zero_branch_skips_mod_a_enc() -> None:
+    """_MultimodalFusionSegClsNet rejects !=4 channels and avoids mod_a_enc when all off."""
     torch = pytest.importorskip("torch")
 
     from pynumbra.errors import ContractViolationError
-    from pynumbra.studio.workspace import _make_torch_brain_fusion_adapter
+    from pynumbra.studio.workspace import _make_torch_multimodal_fusion_adapter
 
-    adp = _make_torch_brain_fusion_adapter()
+    adp = _make_torch_multimodal_fusion_adapter()
     mod = adp.module
     for bad_ch in (1, 2, 3, 5):
         bad_x = torch.zeros((1, bad_ch, 4, 8, 8), dtype=torch.float32)
         with pytest.raises(ContractViolationError, match="4 explicit channels"):
             mod(bad_x)
 
-    # All-False branches must produce zero fusion vector without invoking t1c_enc.
-    called_t1c = False
+    # All-False branches must produce zero fusion vector without invoking mod_a_enc.
+    called_mod_a = False
 
-    def _spy_t1c(_m: Any, _inp: Any, _out: Any) -> None:
-        nonlocal called_t1c
-        called_t1c = True
+    def _spy_mod_a(_m: Any, _inp: Any, _out: Any) -> None:
+        nonlocal called_mod_a
+        called_mod_a = True
 
-    handle = mod.t1c_enc.register_forward_hook(_spy_t1c)
+    handle = mod.mod_a_enc.register_forward_hook(_spy_mod_a)
     try:
         mod.active_branches = {
-            "t1c_mri": False,
-            "flair_mri": False,
-            "rcbv_perfusion": False,
-            "clinical_history": False,
+            "mod_a": False,
+            "mod_b": False,
+            "mod_c": False,
+            "clinical": False,
         }
         x4 = torch.ones((1, 4, 4, 8, 8), dtype=torch.float32)
         out = mod(x4)
     finally:
         handle.remove()
 
-    assert called_t1c is False
+    assert called_mod_a is False
     assert out.shape == (1, 2, 4, 8, 8)
     assert mod.latest_fusion_vec == [0.0, 0.0, 0.0, 0.0]
     assert all(v == 0.0 for v in mod.latest_branch_norms.values())
@@ -2422,113 +2420,111 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
     from pynumbra.errors import CapabilityError, InputError
     from pynumbra.imaging import SyntheticCTSpec, write_synthetic_ct_series
 
-    brain_sess = build_brain_multimodal_session()
-    ws = StudioWorkspace(brain_sess, preset_key="brain_rn_multimodal")
+    mm_sess = build_multimodal_demo_session()
+    ws = StudioWorkspace(mm_sess, preset_key="multimodal_demo")
     adapter = ws.active_adapter
 
-    # BRAIN_03 lacks rcbv_perfusion: slot 2 must be all zeros, never a copy of t1c_mri.
-    b3 = brain_sess.cases["BRAIN_03"]
-    assert b3.modalities_present["rcbv_perfusion"] is False
-    model_in_b3, *_ = ws._model_input_with_slices(b3, adapter)
-    assert isinstance(model_in_b3, np.ndarray)
-    assert model_in_b3.shape[0] == 4
-    assert np.all(model_in_b3[2] == 0.0)
-    assert not np.array_equal(model_in_b3[2], b3.image.array)
-    # Present t1c_mri and flair_mri remain populated.
-    assert not np.all(model_in_b3[0] == 0.0)
-    assert not np.all(model_in_b3[1] == 0.0)
+    # MM_03 lacks mod_c: slot 2 must be all zeros, never a copy of mod_a.
+    m3 = mm_sess.cases["MM_03"]
+    assert m3.modalities_present["mod_c"] is False
+    model_in_m3, *_ = ws._model_input_with_slices(m3, adapter)
+    assert isinstance(model_in_m3, np.ndarray)
+    assert model_in_m3.shape[0] == 4
+    assert np.all(model_in_m3[2] == 0.0)
+    assert not np.array_equal(model_in_m3[2], m3.image.array)
+    # Present mod_a and mod_b remain populated.
+    assert not np.all(model_in_m3[0] == 0.0)
+    assert not np.all(model_in_m3[1] == 0.0)
 
-    ov_b3 = ws.explorer_overview(case_id="BRAIN_03")
-    assert ov_b3["compatible_with_case"] is True
-    assert ov_b3["branch_present"]["rcbv_perfusion"] is False
-    assert ov_b3["branch_provenance"]["rcbv_perfusion"] == "missing"
-    assert ov_b3["branch_provenance"]["clinical_history"] == "synthetic_broadcast_tensor"
-    assert ov_b3["branch_simulated"]["clinical_history"] is True
-    assert ov_b3["active_branches"]["rcbv_perfusion"] is False
-    assert ov_b3["branch_norms"]["rcbv_perfusion"] == 0.0
+    ov_m3 = ws.explorer_overview(case_id="MM_03")
+    assert ov_m3["compatible_with_case"] is True
+    assert ov_m3["branch_present"]["mod_c"] is False
+    assert ov_m3["branch_provenance"]["mod_c"] == "missing"
+    assert ov_m3["branch_provenance"]["clinical"] == "synthetic_broadcast_tensor"
+    assert ov_m3["branch_simulated"]["clinical"] is True
+    assert ov_m3["active_branches"]["mod_c"] is False
+    assert ov_m3["branch_norms"]["mod_c"] == 0.0
 
-    # BRAIN_03 baseline uses present-only modalities (not all-True).
+    # MM_03 baseline uses present-only modalities (not all-True).
     probe_same = ws.explorer_multimodal_probe(
-        "BRAIN_03",
+        "MM_03",
         active_modalities={
-            "t1c_mri": True,
-            "flair_mri": True,
-            "rcbv_perfusion": False,
-            "clinical_history": True,
+            "mod_a": True,
+            "mod_b": True,
+            "mod_c": False,
+            "clinical": True,
         },
     )
     assert probe_same["fusion_l2_shift"] == pytest.approx(0.0)
     assert probe_same["seg_prob_delta"] == pytest.approx(0.0)
-    assert probe_same["recurrence_prob_delta"] == pytest.approx(0.0)
-    assert probe_same["active_branches"]["rcbv_perfusion"] is False
-    assert probe_same["branch_norms"]["rcbv_perfusion"] == 0.0
+    assert probe_same["class1_prob_delta"] == pytest.approx(0.0)
+    assert probe_same["active_branches"]["mod_c"] is False
+    assert probe_same["branch_norms"]["mod_c"] == 0.0
 
     # Enabling an absent branch or passing unknown/non-bool values fails loudly.
     with pytest.raises(InputError, match="absent modality branch"):
-        ws.explorer_multimodal_probe("BRAIN_03", active_modalities={"rcbv_perfusion": True})
+        ws.explorer_multimodal_probe("MM_03", active_modalities={"mod_c": True})
     with pytest.raises(InputError, match="Unknown multimodal branch"):
-        ws.explorer_multimodal_probe("BRAIN_03", active_modalities={"pet_fdg": True})
+        ws.explorer_multimodal_probe("MM_03", active_modalities={"pet_fdg": True})
     for bad_val in ("false", 1, None):
         with pytest.raises(InputError, match="must be a bool"):
             ws.explorer_multimodal_probe(
-                "BRAIN_03",
-                active_modalities={"flair_mri": bad_val},  # type: ignore[dict-item]
+                "MM_03",
+                active_modalities={"mod_b": bad_val},  # type: ignore[dict-item]
             )
 
     # Baseline evaluate_active_model records effective active_modalities in RunManifest.
-    eval_base = ws.evaluate_active_model(case_ids=["BRAIN_03"])
+    eval_base = ws.evaluate_active_model(case_ids=["MM_03"])
     base_params = eval_base["manifest"]["parameters"]
-    assert base_params["active_modalities_by_case"]["BRAIN_03"] == {
-        "t1c_mri": True,
-        "flair_mri": True,
-        "rcbv_perfusion": False,
-        "clinical_history": True,
+    assert base_params["active_modalities_by_case"]["MM_03"] == {
+        "mod_a": True,
+        "mod_b": True,
+        "mod_c": False,
+        "clinical": True,
     }
     base_short_hash = eval_base["manifest"]["run_id"].rsplit("_", 1)[-1]
-    base_digest = eval_base["manifest"]["outputs"]["output_digests"][
-        "case:BRAIN_03:prediction_mask"
-    ]
+    base_digest = eval_base["manifest"]["outputs"]["output_digests"]["case:MM_03:prediction_mask"]
 
-    # Toggling flair_mri off persists across overview, layer maps, ablation, occlusion, evaluate.
-    probe_off = ws.explorer_multimodal_probe("BRAIN_03", active_modalities={"flair_mri": False})
+    # Toggling mod_b off persists across overview, layer maps, ablation, occlusion, evaluate.
+    probe_off = ws.explorer_multimodal_probe("MM_03", active_modalities={"mod_b": False})
     assert probe_off["fusion_l2_shift"] > 0.0
-    assert probe_off["active_branches"]["flair_mri"] is False
-    assert probe_off["branch_norms"]["flair_mri"] == 0.0
+    assert probe_off["active_branches"]["mod_b"] is False
+    assert probe_off["branch_norms"]["mod_b"] == 0.0
 
-    ov_after = ws.explorer_overview(case_id="BRAIN_03")
-    assert ov_after["active_branches"]["flair_mri"] is False
-    assert ov_after["branch_norms"]["flair_mri"] == 0.0
+    ov_after = ws.explorer_overview(case_id="MM_03")
+    assert ov_after["active_branches"]["mod_b"] is False
+    assert ov_after["branch_norms"]["mod_b"] == 0.0
 
-    ws.explorer_layer_maps("BRAIN_03", "fusion_conv", slice_index=10)
-    assert adapter.module.active_branches["flair_mri"] is False  # type: ignore[attr-defined]
-    ws.explorer_ablate_channels("BRAIN_03", layer_name="fusion_conv", channels=[0], slice_index=10)
-    assert adapter.module.active_branches["flair_mri"] is False  # type: ignore[attr-defined]
-    ws.explorer_occlude_region("BRAIN_03", s=10, r=20, c=20, radius=2, fill_value=0.0)
-    assert adapter.module.active_branches["flair_mri"] is False  # type: ignore[attr-defined]
-    eval_off = ws.evaluate_active_model(case_ids=["BRAIN_03"])
-    assert adapter.module.active_branches["flair_mri"] is False  # type: ignore[attr-defined]
+    ws.explorer_layer_maps("MM_03", "fusion_conv", slice_index=10)
+    assert adapter.module.active_branches["mod_b"] is False  # type: ignore[attr-defined]
+    ws.explorer_ablate_channels("MM_03", layer_name="fusion_conv", channels=[0], slice_index=10)
+    assert adapter.module.active_branches["mod_b"] is False  # type: ignore[attr-defined]
+    ws.explorer_occlude_region("MM_03", s=10, r=20, c=20, radius=2, fill_value=0.0)
+    assert adapter.module.active_branches["mod_b"] is False  # type: ignore[attr-defined]
+    eval_off = ws.evaluate_active_model(case_ids=["MM_03"])
+    assert adapter.module.active_branches["mod_b"] is False  # type: ignore[attr-defined]
     off_params = eval_off["manifest"]["parameters"]
-    assert off_params["active_modalities_by_case"]["BRAIN_03"] == {
-        "t1c_mri": True,
-        "flair_mri": False,
-        "rcbv_perfusion": False,
-        "clinical_history": True,
+    assert off_params["active_modalities_by_case"]["MM_03"] == {
+        "mod_a": True,
+        "mod_b": False,
+        "mod_c": False,
+        "clinical": True,
     }
     off_short_hash = eval_off["manifest"]["run_id"].rsplit("_", 1)[-1]
-    off_digest = eval_off["manifest"]["outputs"]["output_digests"]["case:BRAIN_03:prediction_mask"]
+    off_digest = eval_off["manifest"]["outputs"]["output_digests"]["case:MM_03:prediction_mask"]
     assert off_short_hash != base_short_hash
     assert off_digest != base_digest
     # Provenance flags stay preserved after explorer_overview and evaluate_active_model.
     assert ws.session.is_synthetic_demo is True
-    assert ws.session.interventions_payload()["modality_ablation_meta"]["case_id"] == "BRAIN_01"
+    assert ws.session.interventions_payload()["modality_ablation_meta"]["case_id"] == "MM_01"
 
     # Switching preset clears persisted per-case branch toggles.
-    ws.switch_preset("brain_rn_multimodal")
-    ov_reset = ws.explorer_overview(case_id="BRAIN_03")
-    assert ov_reset["active_branches"]["flair_mri"] is True
-    assert ov_reset["active_branches"]["rcbv_perfusion"] is False
+    ws.switch_preset("multimodal_demo")
+    ov_reset = ws.explorer_overview(case_id="MM_03")
+    assert ov_reset["active_branches"]["mod_b"] is True
+    assert ov_reset["active_branches"]["mod_c"] is False
 
-    # MR-only DICOM-style case mirroring DICOM_CASE_01 (no brain branch keys).
+    # MR-only DICOM-style case mirroring DICOM_CASE_01 (no multimodal branch keys).
     mr_geom = SpatialGeometry(
         shape=(6, 16, 16), affine=np.diag([2.0, 1.0, 1.0, 1.0]), coordinate_system="LPS"
     )
@@ -2559,7 +2555,7 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
     assert all(v == 0.0 for v in mr_ov["branch_norms"].values())
 
     with pytest.raises(CapabilityError):
-        ws_mr.explorer_multimodal_probe("DICOM_CASE_01", active_modalities={"t1c_mri": False})
+        ws_mr.explorer_multimodal_probe("DICOM_CASE_01", active_modalities={"mod_a": False})
     with pytest.raises(CapabilityError):
         ws_mr.evaluate_active_model(case_ids=["DICOM_CASE_01"])
 
@@ -2571,7 +2567,7 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
     try:
         code, _, _ = _http_post(
             f"{base}/api/explorer/multimodal-probe",
-            {"case_id": "DICOM_CASE_01", "active_modalities": {"t1c_mri": False}},
+            {"case_id": "DICOM_CASE_01", "active_modalities": {"mod_a": False}},
         )
         assert code == 422
         code, _, _ = _http_post(
@@ -2588,8 +2584,8 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
     ct_dir = tmp_path / "ct_clear_toggles"
     write_synthetic_ct_series(ct_dir, spec=SyntheticCTSpec(shape=(4, 16, 16)))
     ws_with_loader = StudioWorkspace(
-        brain_sess,
-        preset_key="brain_rn_multimodal",
+        mm_sess,
+        preset_key="multimodal_demo",
         dicom_scanner=_scan_dicom_for_studio,
         dicom_loader=_load_dicom_for_studio,
     )
@@ -2602,7 +2598,7 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
         for bad_val in ("false", 1, None):
             code, _, _ = _http_post(
                 f"{bool_base}/api/explorer/multimodal-probe",
-                {"case_id": "BRAIN_03", "active_modalities": {"flair_mri": bad_val}},
+                {"case_id": "MM_03", "active_modalities": {"mod_b": bad_val}},
             )
             assert code == 400
     finally:
@@ -2610,8 +2606,8 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
         srv_bool.server_close()
         bool_thread.join(timeout=2)
 
-    ws_with_loader.explorer_multimodal_probe("BRAIN_03", active_modalities={"flair_mri": False})
-    assert "BRAIN_03" in ws_with_loader._active_modalities_by_case
+    ws_with_loader.explorer_multimodal_probe("MM_03", active_modalities={"mod_b": False})
+    assert "MM_03" in ws_with_loader._active_modalities_by_case
     ov_load = ws_with_loader.load_dicom_directory(str(ct_dir), case_id="CT_NEW_01", recursive=False)
     assert ws_with_loader._active_modalities_by_case == {}
     assert ws_with_loader.session.is_synthetic_demo is False
@@ -2643,7 +2639,7 @@ def test_studio_multimodal_branch_gating_no_copy_persistence_and_422(tmp_path: P
     with pytest.raises(CapabilityError):
         ws_with_loader.explorer_occlude_region("CT_NEW_01", s=2, r=8, c=8, radius=2, fill_value=0.0)
     with pytest.raises(CapabilityError):
-        ws_with_loader.explorer_multimodal_probe("CT_NEW_01", active_modalities={"t1c_mri": False})
+        ws_with_loader.explorer_multimodal_probe("CT_NEW_01", active_modalities={"mod_a": False})
     with pytest.raises(CapabilityError):
         ws_with_loader.evaluate_active_model(case_ids=["CT_NEW_01"])
 
@@ -2656,7 +2652,7 @@ def test_studio_demo_metrics_realistic_provenance_roundtrip_and_ui_contract(
 
     for factory, expected_case in (
         (build_demo_session, "DEMO_01"),
-        (build_brain_multimodal_session, "BRAIN_01"),
+        (build_multimodal_demo_session, "MM_01"),
     ):
         s1 = factory()
         s2 = factory()
@@ -2756,7 +2752,7 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
 
     for label, builder in (
         ("rt_demo", build_demo_session),
-        ("brain_rn_multimodal", build_brain_multimodal_session),
+        ("multimodal_demo", build_multimodal_demo_session),
     ):
         sess = builder()
         assert sess.is_synthetic_demo is True
@@ -2853,9 +2849,9 @@ def test_studio_tab5_analytics_curves_roundtrip_workspace_and_ui_contract(
     from pynumbra.studio.session import _select_dvh_reference_roi, _summarize_km_at_risk
 
     rt_an = build_demo_session().analytics_payload()
-    br_an = build_brain_multimodal_session().analytics_payload()
+    mm_an = build_multimodal_demo_session().analytics_payload()
     assert rt_an["dvh_reference_roi"] == "PTV"
-    assert br_an["dvh_reference_roi"] == "SRS_Target"
+    assert mm_an["dvh_reference_roi"] == "Target_ROI"
     assert _select_dvh_reference_roi(["OAR_SpinalCord", "Brainstem_OAR"]) is None
     assert _select_dvh_reference_roi(["DEMO_01:OAR_Cord", "DEMO_01:PTV"]) == "DEMO_01:PTV"
     assert _select_dvh_reference_roi(["PTV_54", "PTV_60"]) is None
@@ -3273,7 +3269,7 @@ def test_studio_tabular_hnsc_tcga_cli_http_privacy_and_422_guards(tmp_path: Path
         for route, body in (
             ("/api/explorer/ablate-channels", {"layer_name": "relu", "channels": [0]}),
             ("/api/explorer/occlude", {"s": 0, "r": 0, "c": 0, "radius": 2}),
-            ("/api/explorer/multimodal-probe", {"active_modalities": {"t1c_mri": True}}),
+            ("/api/explorer/multimodal-probe", {"active_modalities": {"mod_a": True}}),
             ("/api/workspace/evaluate", {}),
             ("/api/workspace/export-slicer", {"case_id": "CASE_0000", "output_dir": str(tmp_path)}),
         ):

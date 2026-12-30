@@ -17,7 +17,11 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from pynumbra.core._metrics import point_set_nearest_distances
+from pynumbra.core._metrics import (
+    draw_bootstrap_indices,
+    point_set_nearest_distances,
+    prepare_bootstrap_clusters,
+)
 from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.image import SpatialImage
@@ -595,11 +599,24 @@ class CohortInstanceSegmentationResult:
     size_stratified: Mapping[str, SizeBinInstanceMetrics]
     n_cases: int
     findings: tuple[Finding, ...]
+    n_patients: int | None = None
+    f1_score_ci_low: float | None = None
+    f1_score_ci_high: float | None = None
+    mean_penalized_instance_dice_ci_low: float | None = None
+    mean_penalized_instance_dice_ci_high: float | None = None
 
     def __post_init__(self) -> None:
         """Validate cohort aggregates and freeze mappings and tuples."""
         if isinstance(self.n_cases, bool) or type(self.n_cases) is not int or self.n_cases < 1:
             raise ContractViolationError("CohortInstanceSegmentationResult.n_cases must be >= 1.")
+        if self.n_patients is not None and (
+            isinstance(self.n_patients, bool)
+            or type(self.n_patients) is not int
+            or self.n_patients < 1
+        ):
+            raise ContractViolationError(
+                "CohortInstanceSegmentationResult.n_patients must be >= 1 or None."
+            )
         for attr in ("precision", "recall", "f1_score", "mean_penalized_instance_dice"):
             val = float(getattr(self, attr))
             if not math.isfinite(val) or not (0.0 <= val <= 1.0):
@@ -607,6 +624,21 @@ class CohortInstanceSegmentationResult:
                     f"CohortInstanceSegmentationResult.{attr} must lie in [0, 1], got {val!r}."
                 )
             object.__setattr__(self, attr, val)
+        for attr in (
+            "f1_score_ci_low",
+            "f1_score_ci_high",
+            "mean_penalized_instance_dice_ci_low",
+            "mean_penalized_instance_dice_ci_high",
+        ):
+            opt_val = getattr(self, attr)
+            if opt_val is not None:
+                fval = float(opt_val)
+                if not math.isfinite(fval) or not (0.0 <= fval <= 1.0):
+                    raise ContractViolationError(
+                        f"CohortInstanceSegmentationResult.{attr} must lie in [0, 1] or be None, "
+                        f"got {opt_val!r}."
+                    )
+                object.__setattr__(self, attr, fval)
         for attr in (
             "mean_false_positives_per_case",
             "mean_abs_count_error",
@@ -648,6 +680,23 @@ class CohortInstanceSegmentationResult:
                 key: value.to_dict() for key, value in self.size_stratified.items()
             },
             "n_cases": int(self.n_cases),
+            "n_patients": int(self.n_patients) if self.n_patients is not None else None,
+            "f1_score_ci_low": (
+                float(self.f1_score_ci_low) if self.f1_score_ci_low is not None else None
+            ),
+            "f1_score_ci_high": (
+                float(self.f1_score_ci_high) if self.f1_score_ci_high is not None else None
+            ),
+            "mean_penalized_instance_dice_ci_low": (
+                float(self.mean_penalized_instance_dice_ci_low)
+                if self.mean_penalized_instance_dice_ci_low is not None
+                else None
+            ),
+            "mean_penalized_instance_dice_ci_high": (
+                float(self.mean_penalized_instance_dice_ci_high)
+                if self.mean_penalized_instance_dice_ci_high is not None
+                else None
+            ),
             "findings": [finding.to_dict() for finding in self.findings],
         }
 
@@ -1014,20 +1063,62 @@ def evaluate_instance_segmentation(
 
 def aggregate_cohort_instance_segmentation(
     case_results: Sequence[tuple[str, InstanceSegmentationResult]],
+    *,
+    patient_ids: Mapping[str, str] | Sequence[str] | None = None,
+    n_bootstrap: int | None = None,
+    ci_level: float = 0.95,
+    seed: int = 0,
 ) -> CohortInstanceSegmentationResult:
     """Pool per-case instance segmentation results into micro cohort summaries.
+
+    Optionally computes deterministic (patient-clustered when ``patient_ids`` is
+    supplied) bootstrap percentile confidence intervals for micro-pooled
+    ``f1_score`` and ``mean_penalized_instance_dice``.
 
     Parameters
     ----------
     case_results : Sequence[tuple[str, InstanceSegmentationResult]]
         Non-empty sequence of ``(case_id, result)`` pairs sharing identical
         ``size_bins_mm`` structure.
+    patient_ids : Mapping[str, str] | Sequence[str] | None, optional
+        Optional patient identifiers either as a mapping ``case_id -> patient_id``
+        or as a sequence aligned with ``case_results``. When provided, reports
+        ``n_patients`` and clusters bootstrap resampling by patient.
+    n_bootstrap : int | None, optional
+        Number of bootstrap replicates (``>= 10`` when specified). When ``None``,
+        skips bootstrap if ``patient_ids`` is ``None`` (backward-compatible), or
+        defaults to ``200`` patient-clustered replicates when ``patient_ids`` is
+        provided.
+    ci_level : float, optional
+        Two-sided bootstrap confidence level strictly in ``(0, 1)``.
+        Defaults to ``0.95``.
+    seed : int, optional
+        Non-negative deterministic PRNG seed for bootstrap resampling.
+        Defaults to ``0``.
 
     Returns
     -------
     CohortInstanceSegmentationResult
-        Micro-pooled precision/recall/F1, error summaries, pooled size bins, and findings.
+        Micro-pooled precision/recall/F1, error summaries, pooled size bins,
+        optional patient counts and bootstrap CIs, and findings.
     """
+    n_boot_eff: int | None = None
+    if n_bootstrap is not None:
+        if (
+            isinstance(n_bootstrap, bool | np.bool_)
+            or type(n_bootstrap) is not int
+            or n_bootstrap < 10
+        ):
+            raise ContractViolationError(
+                f"n_bootstrap must be an integer >= 10, got {n_bootstrap!r}."
+            )
+        n_boot_eff = n_bootstrap
+    if isinstance(seed, bool | np.bool_) or type(seed) is not int or seed < 0:
+        raise ContractViolationError(f"seed must be a non-negative integer, got {seed!r}.")
+    ci_val = _coerce_float(ci_level, "ci_level")
+    if not (0.0 < ci_val < 1.0):
+        raise ContractViolationError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
+
     items = list(case_results)
     if not items:
         raise InputError("case_results must contain at least one (case_id, result) pair.")
@@ -1048,6 +1139,42 @@ def aggregate_cohort_instance_segmentation(
             )
         parsed.append((case_id, result))
 
+    n_cases = len(parsed)
+    resolved_pids: list[str] | None = None
+    n_patients: int | None = None
+    if patient_ids is not None:
+        if isinstance(patient_ids, Mapping):
+            resolved_pids = []
+            for case_id, _result in parsed:
+                if case_id not in patient_ids:
+                    raise InputError(f"patient_ids mapping is missing entry for case {case_id!r}.")
+                pid = patient_ids[case_id]
+                if type(pid) is not str or not pid.strip():
+                    raise InputError(
+                        f"patient_ids[{case_id!r}] must be a non-empty string, got {pid!r}."
+                    )
+                resolved_pids.append(pid.strip())
+        elif isinstance(patient_ids, str | bytes | bytearray):
+            raise InputError(
+                "patient_ids must be a mapping or sequence of strings, not a scalar string/bytes."
+            )
+        elif isinstance(cast(Any, patient_ids), Sequence | np.ndarray):
+            pid_seq = patient_ids.tolist() if isinstance(patient_ids, np.ndarray) else patient_ids
+            if len(pid_seq) != n_cases:
+                raise InputError(
+                    f"patient_ids length ({len(pid_seq)}) must match case_results ({n_cases})."
+                )
+            resolved_pids = []
+            for idx, pid in enumerate(pid_seq):
+                if type(pid) is not str or not pid.strip():
+                    raise InputError(f"patient_ids[{idx}] must be a non-empty string, got {pid!r}.")
+                resolved_pids.append(pid.strip())
+        else:
+            raise InputError("patient_ids must be a Mapping[str, str], Sequence[str], or None.")
+        n_patients = len(set(resolved_pids))
+        if n_boot_eff is None:
+            n_boot_eff = 200
+
     first_bins = tuple(parsed[0][1].size_stratified.items())
     bin_structure = [(label, metrics.min_mm, metrics.max_mm) for label, metrics in first_bins]
     for _case_id, result in parsed[1:]:
@@ -1060,7 +1187,6 @@ def aggregate_cohort_instance_segmentation(
                 "All case results must share identical size_bins_mm structure for pooling."
             )
 
-    n_cases = len(parsed)
     total_tp = sum(result.true_positives for _case_id, result in parsed)
     total_fp = sum(result.false_positives for _case_id, result in parsed)
     total_fn = sum(result.false_negatives for _case_id, result in parsed)
@@ -1128,6 +1254,36 @@ def aggregate_cohort_instance_segmentation(
             )
         )
 
+    f1_ci_low: float | None = None
+    f1_ci_high: float | None = None
+    dice_ci_low: float | None = None
+    dice_ci_high: float | None = None
+    if n_boot_eff is not None:
+        cluster_indices, n_clusters, clustered = prepare_bootstrap_clusters(n_cases, resolved_pids)
+        if n_clusters >= 2:
+            tp_arr = np.array([r.true_positives for _c, r in parsed], dtype=np.float64)
+            fp_arr = np.array([r.false_positives for _c, r in parsed], dtype=np.float64)
+            fn_arr = np.array([r.false_negatives for _c, r in parsed], dtype=np.float64)
+            pdice_arr = np.array([r.penalized_instance_dice for _c, r in parsed], dtype=np.float64)
+            rng = np.random.default_rng(seed)
+            boot_f1 = np.empty(n_boot_eff, dtype=np.float64)
+            boot_pdice = np.empty(n_boot_eff, dtype=np.float64)
+            for b_idx in range(n_boot_eff):
+                idx = draw_bootstrap_indices(rng, cluster_indices, n_clusters, clustered)
+                b_tp = float(np.sum(tp_arr[idx]))
+                b_fp = float(np.sum(fp_arr[idx]))
+                b_fn = float(np.sum(fn_arr[idx]))
+                b_denom = 2.0 * b_tp + b_fp + b_fn
+                boot_f1[b_idx] = 1.0 if b_denom == 0.0 else (2.0 * b_tp / b_denom)
+                boot_pdice[b_idx] = float(np.mean(pdice_arr[idx]))
+            alpha = 1.0 - ci_val
+            low_pct = 100.0 * (alpha / 2.0)
+            high_pct = 100.0 * (1.0 - alpha / 2.0)
+            f1_ci_low = float(np.clip(np.percentile(boot_f1, low_pct), 0.0, 1.0))
+            f1_ci_high = float(np.clip(np.percentile(boot_f1, high_pct), 0.0, 1.0))
+            dice_ci_low = float(np.clip(np.percentile(boot_pdice, low_pct), 0.0, 1.0))
+            dice_ci_high = float(np.clip(np.percentile(boot_pdice, high_pct), 0.0, 1.0))
+
     return CohortInstanceSegmentationResult(
         precision=float(precision),
         recall=float(recall),
@@ -1149,4 +1305,9 @@ def aggregate_cohort_instance_segmentation(
         size_stratified=MappingProxyType(pooled_bins),
         n_cases=n_cases,
         findings=tuple(findings),
+        n_patients=n_patients,
+        f1_score_ci_low=f1_ci_low,
+        f1_score_ci_high=f1_ci_high,
+        mean_penalized_instance_dice_ci_low=dice_ci_low,
+        mean_penalized_instance_dice_ci_high=dice_ci_high,
     )

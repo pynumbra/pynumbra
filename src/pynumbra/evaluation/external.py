@@ -15,10 +15,13 @@ import numpy as np
 from pynumbra.core._metrics import (
     clip_probabilities,
     compute_binned_calibration,
+    draw_bootstrap_indices,
     fit_calibration_intercept,
     fit_logistic_recalibration_2d,
     logit,
+    prepare_bootstrap_clusters,
     tie_aware_auroc,
+    validate_nonempty_str_1d,
 )
 from pynumbra.core.findings import Finding
 from pynumbra.errors import ContractViolationError, InputError
@@ -57,6 +60,82 @@ def _clean_json_float(value: float | None) -> float | None:
     if value is None:
         return None
     return float(value) if math.isfinite(value) else None
+
+
+def _validate_allow_patient_overlap(allow_patient_overlap: Any) -> bool:
+    if type(allow_patient_overlap) is not bool:
+        raise ContractViolationError(
+            f"allow_patient_overlap must be a boolean, got {allow_patient_overlap!r}."
+        )
+    return allow_patient_overlap
+
+
+def _check_cross_site_patient_overlap(
+    site_patient_sets: Sequence[tuple[str, set[str]]],
+    *,
+    allow_patient_overlap: bool,
+) -> list[Finding]:
+    """Detect pairwise patient_id overlap across sites without leaking raw IDs."""
+    patient_site_counts: dict[str, int] = defaultdict(int)
+    for _site_name, pid_set in site_patient_sets:
+        for pid in pid_set:
+            patient_site_counts[pid] += 1
+    n_overlapping_patients = sum(1 for cnt in patient_site_counts.values() if cnt > 1)
+    if n_overlapping_patients == 0:
+        return []
+
+    n_overlapping_pairs = 0
+    for i in range(len(site_patient_sets)):
+        pids_i = site_patient_sets[i][1]
+        for j in range(i + 1, len(site_patient_sets)):
+            if pids_i & site_patient_sets[j][1]:
+                n_overlapping_pairs += 1
+
+    message = (
+        f"Cross-site patient_id overlap detected: {n_overlapping_patients} patient(s) "
+        f"shared across {n_overlapping_pairs} site pair(s)."
+    )
+    if not allow_patient_overlap:
+        raise ContractViolationError(
+            f"{message} Pass allow_patient_overlap=True to evaluate with overlap recorded."
+        )
+    return [
+        Finding(
+            code="cross_site_patient_overlap",
+            severity="error",
+            message=message,
+        )
+    ]
+
+
+def _bootstrap_auroc_ci(
+    y: np.ndarray,
+    scores: np.ndarray,
+    cluster_indices: list[np.ndarray],
+    n_clusters: int,
+    clustered: bool,
+    *,
+    n_bootstrap: int,
+    ci_level: float,
+    seed: int,
+) -> tuple[float | None, float | None]:
+    """Compute deterministic (optionally patient-clustered) percentile AUROC CIs."""
+    if y.size < 2 or n_clusters < 2 or np.unique(y).size < 2:
+        return None, None
+    rng = np.random.default_rng(seed)
+    values: list[float] = []
+    for _ in range(n_bootstrap):
+        idx = draw_bootstrap_indices(rng, cluster_indices, n_clusters, clustered)
+        yb = y[idx]
+        if np.unique(yb).size < 2:
+            continue
+        values.append(tie_aware_auroc(yb, scores[idx]))
+    if not values:
+        return None, None
+    alpha = 1.0 - ci_level
+    low = float(np.percentile(values, 100.0 * (alpha / 2.0)))
+    high = float(np.percentile(values, 100.0 * (1.0 - alpha / 2.0)))
+    return _clean_json_float(low), _clean_json_float(high)
 
 
 @dataclass(frozen=True)
@@ -139,11 +218,15 @@ def evaluate_external_validation(
     ci_level: float = 0.95,
     n_bootstrap: int = 500,
     seed: int = 0,
+    allow_patient_overlap: bool = False,
 ) -> ExternalValidationReport:
     """Compare one or more external cohorts against a reference cohort by metric.
 
     Uses independent patient-clustered bootstrap resampling on both cohorts to
     estimate a two-sample confidence interval for ``external_mean - reference_mean``.
+    By default, raises :class:`~pynumbra.errors.ContractViolationError` if any
+    ``patient_id`` appears in more than one site (reference vs. external or
+    external vs. external).
 
     Parameters
     ----------
@@ -162,6 +245,11 @@ def evaluate_external_validation(
         Number of patient-clustered bootstrap replicates (default ``500``).
     seed : int, optional
         Deterministic PRNG seed.
+    allow_patient_overlap : bool, optional
+        When ``False`` (default), cross-site ``patient_id`` overlap raises
+        :class:`~pynumbra.errors.ContractViolationError`. When ``True``, permits
+        execution and emits a ``cross_site_patient_overlap`` error finding with
+        aggregate overlap counts only (no raw patient IDs).
 
     Returns
     -------
@@ -179,6 +267,26 @@ def evaluate_external_validation(
         raise ContractViolationError(f"ci_level must lie in (0, 1), got {ci_level}.")
     if isinstance(n_bootstrap, bool) or n_bootstrap < 10:
         raise ContractViolationError(f"n_bootstrap must be >= 10, got {n_bootstrap}.")
+    allow_overlap = _validate_allow_patient_overlap(allow_patient_overlap)
+
+    ordered_external: list[tuple[str, list[CaseMetricRecord]]] = []
+    for site_name, site_recs in sorted(external_sites.items()):
+        if type(site_name) is not str or not site_name.strip():
+            raise ContractViolationError("External site names must be non-empty strings.")
+        site_list = list(site_recs)
+        if not site_list:
+            raise InputError(f"External site {site_name!r} has zero CaseMetricRecord entries.")
+        ordered_external.append((site_name, site_list))
+
+    site_patient_sets: list[tuple[str, set[str]]] = [
+        (reference_site_name, {rec.patient_id for rec in ref_list})
+    ]
+    for site_name, site_list in ordered_external:
+        site_patient_sets.append((site_name, {rec.patient_id for rec in site_list}))
+    findings: list[Finding] = _check_cross_site_patient_overlap(
+        site_patient_sets,
+        allow_patient_overlap=allow_overlap,
+    )
 
     dir_map = dict(lower_is_better) if lower_is_better is not None else {}
     ref_cohort = aggregate_cohort_metrics(
@@ -187,17 +295,11 @@ def evaluate_external_validation(
 
     ext_cohorts: dict[str, CohortResult] = {}
     comparisons: dict[str, Mapping[str, SiteMetricComparison]] = {}
-    findings: list[Finding] = []
     alpha = 1.0 - ci_level
     low_pct = 100.0 * (alpha / 2.0)
     high_pct = 100.0 * (1.0 - alpha / 2.0)
 
-    for site_idx, (site_name, site_recs) in enumerate(sorted(external_sites.items())):
-        if type(site_name) is not str or not site_name.strip():
-            raise ContractViolationError("External site names must be non-empty strings.")
-        site_list = list(site_recs)
-        if not site_list:
-            raise InputError(f"External site {site_name!r} has zero CaseMetricRecord entries.")
+    for site_idx, (site_name, site_list) in enumerate(ordered_external):
         site_cohort = aggregate_cohort_metrics(
             site_list,
             ci_level=ci_level,
@@ -287,6 +389,8 @@ class SiteClassificationSummary:
     oe_ratio: float | None
     calibration_intercept: float | None
     calibration_slope: float | None
+    auroc_ci_low: float | None = None
+    auroc_ci_high: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the per-site summary to a strict RFC-8259 JSON-safe dictionary."""
@@ -296,6 +400,8 @@ class SiteClassificationSummary:
             "n_positive": self.n_positive,
             "prevalence": _clean_json_float(self.prevalence),
             "auroc": _clean_json_float(self.auroc),
+            "auroc_ci_low": _clean_json_float(self.auroc_ci_low),
+            "auroc_ci_high": _clean_json_float(self.auroc_ci_high),
             "brier_score": _clean_json_float(self.brier_score),
             "ece": _clean_json_float(self.ece),
             "oe_ratio": _clean_json_float(self.oe_ratio),
@@ -320,6 +426,8 @@ class SiteGeneralizationReport:
     pooled_calibration_slope: float | None
     site_summaries: tuple[SiteClassificationSummary, ...]
     findings: tuple[Finding, ...]
+    pooled_auroc_ci_low: float | None = None
+    pooled_auroc_ci_high: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the multi-site generalization report to a strict JSON-safe dictionary."""
@@ -327,6 +435,8 @@ class SiteGeneralizationReport:
             "n_samples": self.n_samples,
             "n_sites": self.n_sites,
             "pooled_auroc": _clean_json_float(self.pooled_auroc),
+            "pooled_auroc_ci_low": _clean_json_float(self.pooled_auroc_ci_low),
+            "pooled_auroc_ci_high": _clean_json_float(self.pooled_auroc_ci_high),
             "weighted_within_site_auroc": _clean_json_float(self.weighted_within_site_auroc),
             "simpson_gap": _clean_json_float(self.simpson_gap),
             "pooled_brier_score": _clean_json_float(self.pooled_brier_score),
@@ -370,6 +480,11 @@ def evaluate_site_classification(
     y_score: Sequence[float] | np.ndarray,
     site_ids: Sequence[str] | np.ndarray,
     *,
+    patient_ids: Sequence[str] | np.ndarray | None = None,
+    allow_patient_overlap: bool = False,
+    n_bootstrap: int | None = None,
+    ci_level: float = 0.95,
+    seed: int = 0,
     probabilities_calibrated: bool = True,
     min_site_samples: int = 10,
     simpson_gap_threshold: float = 0.05,
@@ -380,7 +495,10 @@ def evaluate_site_classification(
 
     Uses the repository's canonical pure-NumPy primitives from
     :mod:`pynumbra.core._metrics` (``tie_aware_auroc``, ``compute_binned_calibration``,
-    ``fit_calibration_intercept``, and ``fit_logistic_recalibration_2d``).
+    ``fit_calibration_intercept``, and ``fit_logistic_recalibration_2d``). When
+    ``patient_ids`` is provided, checks for cross-site ``patient_id`` overlap and
+    clusters bootstrap AUROC CIs at the patient level using
+    ``_prepare_bootstrap_clusters`` / ``_draw_bootstrap_indices``.
 
     Parameters
     ----------
@@ -392,6 +510,27 @@ def evaluate_site_classification(
     site_ids : Sequence[str] | numpy.ndarray
         1D non-empty site identifiers aligned with ``y_true`` containing at least
         two distinct sites.
+    patient_ids : Sequence[str] | numpy.ndarray | None, optional
+        Optional 1D non-empty pseudonymous patient identifiers aligned with
+        ``y_true``. When provided, enforces zero cross-site overlap (unless
+        ``allow_patient_overlap=True``) and clusters bootstrap AUROC CIs by
+        patient.
+    allow_patient_overlap : bool, optional
+        When ``False`` (default), cross-site ``patient_id`` overlap raises
+        :class:`~pynumbra.errors.ContractViolationError`. When ``True``, permits
+        execution and emits a ``cross_site_patient_overlap`` error finding with
+        aggregate counts only (no raw patient IDs).
+    n_bootstrap : int | None, optional
+        Number of bootstrap replicates for pooled and per-site AUROC CIs
+        (``>= 10`` when specified). When ``None``, skips bootstrap if
+        ``patient_ids`` is ``None`` (backward-compatible), or defaults to ``200``
+        patient-clustered replicates when ``patient_ids`` is provided.
+    ci_level : float, optional
+        Two-sided bootstrap confidence level strictly in ``(0, 1)``.
+        Defaults to ``0.95``.
+    seed : int, optional
+        Non-negative deterministic PRNG seed for bootstrap resampling.
+        Defaults to ``0``.
     probabilities_calibrated : bool, optional
         When ``True``, computes pooled and per-site Brier score, ECE, O/E ratio,
         CITL intercept, and logistic calibration slope. Defaults to ``True``.
@@ -410,8 +549,34 @@ def evaluate_site_classification(
     Returns
     -------
     SiteGeneralizationReport
-        Pooled metrics, per-site breakdowns, Simpson gap, and diagnostic findings.
+        Pooled metrics, per-site breakdowns, Simpson gap, optional bootstrap
+        AUROC CIs, and diagnostic findings.
     """
+    allow_overlap = _validate_allow_patient_overlap(allow_patient_overlap)
+    n_boot_eff: int | None = None
+    if n_bootstrap is not None:
+        if (
+            isinstance(n_bootstrap, bool | np.bool_)
+            or type(n_bootstrap) is not int
+            or n_bootstrap < 10
+        ):
+            raise ContractViolationError(
+                f"n_bootstrap must be an integer >= 10, got {n_bootstrap!r}."
+            )
+        n_boot_eff = n_bootstrap
+    if isinstance(seed, bool | np.bool_) or type(seed) is not int or seed < 0:
+        raise ContractViolationError(f"seed must be a non-negative integer, got {seed!r}.")
+    raw_ci: Any = ci_level
+    if isinstance(raw_ci, bool | np.bool_) or not isinstance(
+        raw_ci, int | float | np.integer | np.floating
+    ):
+        raise ContractViolationError(
+            f"ci_level must be a finite real scalar in (0, 1), got {ci_level!r}."
+        )
+    ci_val = float(raw_ci.item() if isinstance(raw_ci, np.generic) else raw_ci)
+    if not math.isfinite(ci_val) or not (0.0 < ci_val < 1.0):
+        raise ContractViolationError(f"ci_level must lie strictly in (0, 1), got {ci_level!r}.")
+
     raw_min: Any = min_site_samples
     if isinstance(raw_min, bool | np.bool_) or not isinstance(raw_min, int | np.integer):
         raise InputError(f"min_site_samples must be an integer >= 2, got {min_site_samples!r}.")
@@ -483,7 +648,38 @@ def evaluate_site_classification(
     if len(unique_sites) < 2:
         raise InputError("evaluate_site_classification requires >= 2 distinct sites.")
 
+    findings: list[Finding] = []
+    pids_clean: np.ndarray | None = None
+    if patient_ids is not None:
+        pids_clean = validate_nonempty_str_1d(patient_ids, int(y.size), "patient_ids")
+        site_patient_sets: list[tuple[str, set[str]]] = [
+            (site, set(pids_clean[sites == site].tolist())) for site in unique_sites
+        ]
+        findings.extend(
+            _check_cross_site_patient_overlap(
+                site_patient_sets,
+                allow_patient_overlap=allow_overlap,
+            )
+        )
+        if n_boot_eff is None:
+            n_boot_eff = 200
+
     pooled_auc = tie_aware_auroc(y, scores)
+    pooled_auc_ci_low: float | None = None
+    pooled_auc_ci_high: float | None = None
+    if n_boot_eff is not None:
+        p_clusters, p_n_clusters, p_clustered = prepare_bootstrap_clusters(int(y.size), pids_clean)
+        pooled_auc_ci_low, pooled_auc_ci_high = _bootstrap_auroc_ci(
+            y,
+            scores,
+            p_clusters,
+            p_n_clusters,
+            p_clustered,
+            n_bootstrap=n_boot_eff,
+            ci_level=ci_val,
+            seed=seed,
+        )
+
     pooled_brier: float | None = None
     pooled_ece: float | None = None
     pooled_oe: float | None = None
@@ -497,9 +693,8 @@ def evaluate_site_classification(
     summaries: list[SiteClassificationSummary] = []
     ws_aucs: list[float] = []
     ws_ns: list[int] = []
-    findings: list[Finding] = []
 
-    for site in unique_sites:
+    for site_index, site in enumerate(unique_sites):
         mask = sites == site
         ys = y[mask]
         ss = scores[mask]
@@ -509,9 +704,24 @@ def evaluate_site_classification(
 
         can_rank = n_s >= min_n and np.unique(ys).size == 2
         auc_s = tie_aware_auroc(ys, ss) if can_rank else None
+        auc_s_ci_low: float | None = None
+        auc_s_ci_high: float | None = None
         if auc_s is not None:
             ws_aucs.append(auc_s)
             ws_ns.append(n_s)
+            if n_boot_eff is not None:
+                s_pids = pids_clean[mask] if pids_clean is not None else None
+                s_clusters, s_n_clusters, s_clustered = prepare_bootstrap_clusters(n_s, s_pids)
+                auc_s_ci_low, auc_s_ci_high = _bootstrap_auroc_ci(
+                    ys,
+                    ss,
+                    s_clusters,
+                    s_n_clusters,
+                    s_clustered,
+                    n_bootstrap=n_boot_eff,
+                    ci_level=ci_val,
+                    seed=seed + 1000 * (site_index + 1),
+                )
 
         brier_s: float | None = None
         ece_s: float | None = None
@@ -543,6 +753,8 @@ def evaluate_site_classification(
                 oe_ratio=oe_s,
                 calibration_intercept=citl_s,
                 calibration_slope=slope_s,
+                auroc_ci_low=auc_s_ci_low,
+                auroc_ci_high=auc_s_ci_high,
             )
         )
 
@@ -574,6 +786,8 @@ def evaluate_site_classification(
         pooled_calibration_slope=pooled_slope,
         site_summaries=tuple(summaries),
         findings=tuple(findings),
+        pooled_auroc_ci_low=pooled_auc_ci_low,
+        pooled_auroc_ci_high=pooled_auc_ci_high,
     )
 
 
@@ -793,6 +1007,7 @@ def evaluate_site_survival(
     site_ids: Sequence[str] | np.ndarray,
     *,
     patient_ids: Sequence[str] | np.ndarray | None = None,
+    allow_patient_overlap: bool = False,
     predicted_survival: Sequence[float] | np.ndarray | None = None,
     horizon_time: float | None = None,
     n_bootstrap: int = 200,
@@ -810,7 +1025,9 @@ def evaluate_site_survival(
     horizon IPCW time-dependent AUROC, Graf IPCW Brier score, and O/E event-risk
     ratio. When ``patient_ids`` is omitted, each row is treated as its own
     independent cluster for bootstrap resampling; when supplied, all rows from
-    the same patient are resampled together. When ``horizon_time`` is supplied,
+    the same patient are resampled together and cross-site overlap raises
+    :class:`~pynumbra.errors.ContractViolationError` unless
+    ``allow_patient_overlap=True``. When ``horizon_time`` is supplied,
     sites with zero known horizon outcomes report ``None`` for horizon AUROC,
     Brier, and O/E; any site whose maximum follow-up is below ``horizon_time``
     emits a ``site_insufficient_horizon_followup`` warning.
@@ -828,6 +1045,11 @@ def evaluate_site_survival(
     patient_ids : sequence of str | None, optional
         Optional 1D non-empty pseudonymous patient identifiers used to cluster
         bootstrap resamples; non-empty strings aligned with rows.
+    allow_patient_overlap : bool, optional
+        When ``False`` (default), cross-site ``patient_id`` overlap raises
+        :class:`~pynumbra.errors.ContractViolationError`. When ``True``, permits
+        execution and emits a ``cross_site_patient_overlap`` error finding with
+        aggregate counts only (no raw patient IDs).
     predicted_survival : array_like | None, optional
         1D predicted survival probabilities at ``horizon_time`` in ``[0, 1]``.
         Requires ``horizon_time``.
@@ -856,6 +1078,7 @@ def evaluate_site_survival(
     """
     if isinstance(n_bootstrap, bool | np.bool_) or type(n_bootstrap) is not int or n_bootstrap < 10:
         raise ContractViolationError(f"n_bootstrap must be an integer >= 10, got {n_bootstrap!r}.")
+    allow_overlap = _validate_allow_patient_overlap(allow_patient_overlap)
     if isinstance(seed, bool | np.bool_) or type(seed) is not int or seed < 0:
         raise ContractViolationError(f"seed must be a non-negative integer, got {seed!r}.")
     raw_ci: Any = ci_level
@@ -927,6 +1150,7 @@ def evaluate_site_survival(
     sites = np.asarray(site_strings, dtype=np.str_)
 
     cluster_ids: list[str]
+    findings: list[Finding] = []
     if patient_ids is None:
         cluster_ids = [f"__row_{index}" for index in range(n_samples)]
     else:
@@ -941,6 +1165,16 @@ def evaluate_site_survival(
             if type(entry) is not str or not entry.strip():
                 raise InputError("All entries in patient_ids must be non-empty strings.")
             cluster_ids.append(entry.strip())
+        cluster_arr = np.asarray(cluster_ids, dtype=np.str_)
+        site_patient_sets: list[tuple[str, set[str]]] = [
+            (site, set(cluster_arr[sites == site].tolist())) for site in unique_sites
+        ]
+        findings.extend(
+            _check_cross_site_patient_overlap(
+                site_patient_sets,
+                allow_patient_overlap=allow_overlap,
+            )
+        )
 
     tau: float | None = None
     predicted: np.ndarray | None = None
@@ -980,7 +1214,6 @@ def evaluate_site_survival(
         ) = _horizon_survival_metrics(times_arr, events_arr, risks, predicted, tau)
 
     summaries: list[SiteSurvivalSummary] = []
-    findings: list[Finding] = []
     for site_index, site in enumerate(unique_sites):
         mask = sites == site
         local_indices = np.nonzero(mask)[0].tolist()

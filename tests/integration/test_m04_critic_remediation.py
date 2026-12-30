@@ -98,7 +98,7 @@ def test_uc022_zero_branch_multimodal_guards_http_422_and_overview_short_circuit
     with pytest.raises(CapabilityError):
         ws.explorer_occlude_region("DICOM_CASE_01", s=2, r=8, c=8, radius=2, fill_value=0.0)
     with pytest.raises(CapabilityError):
-        ws.explorer_multimodal_probe("DICOM_CASE_01", active_modalities={"t1c_mri": False})
+        ws.explorer_multimodal_probe("DICOM_CASE_01", active_modalities={"mod_a": False})
 
     srv = create_studio_server(ws, host="127.0.0.1", port=0)
     base = f"http://127.0.0.1:{int(srv.server_address[1])}"
@@ -130,7 +130,7 @@ def test_uc022_zero_branch_multimodal_guards_http_422_and_overview_short_circuit
 
         st_mm, _ = _post_json(
             f"{base}/api/explorer/multimodal-probe",
-            {"case_id": "DICOM_CASE_01", "active_modalities": {"t1c_mri": False}},
+            {"case_id": "DICOM_CASE_01", "active_modalities": {"mod_a": False}},
         )
         assert st_mm == 422
 
@@ -171,7 +171,7 @@ def test_uc024_load_dicom_auto_switches_away_from_multimodal_fusion() -> None:
     # With torch available -> prefers pytorch_3d_cnn for both CT and MR.
     ws_torch = StudioWorkspace(
         build_demo_session(),
-        preset_key="brain_rn_multimodal",
+        preset_key="multimodal_demo",
         default_model_key="multimodal_fusion",
         dicom_loader=_loader,
     )
@@ -186,7 +186,7 @@ def test_uc024_load_dicom_auto_switches_away_from_multimodal_fusion() -> None:
     # Without pytorch_3d_cnn -> falls back to hu_threshold_blackbox with non-HU warning for MR.
     ws_no_pt = StudioWorkspace(
         build_demo_session(),
-        preset_key="brain_rn_multimodal",
+        preset_key="multimodal_demo",
         default_model_key="multimodal_fusion",
         dicom_loader=_loader,
     )
@@ -200,7 +200,7 @@ def test_uc024_load_dicom_auto_switches_away_from_multimodal_fusion() -> None:
     # Append mode does NOT silently overwrite active adapter selection.
     ws_append = StudioWorkspace(
         build_demo_session(),
-        preset_key="brain_rn_multimodal",
+        preset_key="multimodal_demo",
         default_model_key="multimodal_fusion",
         dicom_loader=_loader,
     )
@@ -289,7 +289,7 @@ def test_ur003_load_dicom_no_fallback_warning_branch() -> None:
 
     ws = StudioWorkspace(
         build_demo_session(),
-        preset_key="brain_rn_multimodal",
+        preset_key="multimodal_demo",
         default_model_key="multimodal_fusion",
         dicom_loader=_loader,
     )
@@ -306,11 +306,11 @@ def test_ur003_load_dicom_no_fallback_warning_branch() -> None:
 
 
 def test_ca001_ca002_ca003_studio_js_behavior_via_node() -> None:
-    """Backend brain-branch availability and adapter compatibility match Studio v2 contracts."""
-    from pynumbra.studio.workspace import _brain_branch_availability
+    """Backend multimodal branch availability and compatibility match Studio v2 contracts."""
+    from pynumbra.studio.workspace import _multimodal_branch_availability
 
     mr_sess = _make_single_modality_session("MR_ONLY_01", "mr", "mr")
-    avail, _norms = _brain_branch_availability(mr_sess.cases["MR_ONLY_01"])
+    avail, _norms = _multimodal_branch_availability(mr_sess.cases["MR_ONLY_01"])
     assert not any(avail.values())
 
     demo = build_demo_session()

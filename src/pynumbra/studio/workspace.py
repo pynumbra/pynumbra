@@ -90,7 +90,7 @@ __all__ = [
     "SlicerExportFn",
     "StudioWorkspace",
     "TabularLoadFn",
-    "build_brain_multimodal_session",
+    "build_multimodal_demo_session",
     "inspect_csv_header",
 ]
 
@@ -434,11 +434,11 @@ class TabularLoadFn(Protocol):
 
 _MAX_LIVE_VOXELS = 24 * 96 * 96
 _UNEVALUATED_ERROR_CODE = 255
-_BRAIN_FUSION_BRANCHES: tuple[str, ...] = (
-    "t1c_mri",
-    "flair_mri",
-    "rcbv_perfusion",
-    "clinical_history",
+_MULTIMODAL_FUSION_BRANCHES: tuple[str, ...] = (
+    "mod_a",
+    "mod_b",
+    "mod_c",
+    "clinical",
 )
 _DEMO_ADAPTER_WEIGHTS_STATUS: dict[str, str] = {
     "hu_threshold_blackbox": "rule_based_demo",
@@ -450,45 +450,41 @@ _DEMO_ADAPTER_WEIGHTS_STATUS: dict[str, str] = {
 _ExtractedSource = Literal["probabilities", "masks", "logits"]
 
 
-def _is_brain_fusion_adapter(adapter: ModelAdapter) -> bool:
-    """Return ``True`` when ``adapter`` wraps the 4-branch brain fusion network."""
+def _is_multimodal_fusion_adapter(adapter: ModelAdapter) -> bool:
+    """Return ``True`` when ``adapter`` wraps the 4-branch multimodal fusion network."""
     return (
-        adapter.spec.name == "brain_multimodal_fusion"
+        adapter.spec.name == "multimodal_fusion_net"
         and hasattr(adapter, "module")
         and hasattr(cast(Any, adapter).module, "active_branches")
     )
 
 
-def _brain_branch_availability(
+def _multimodal_branch_availability(
     bundle: StudioCaseBundle,
 ) -> tuple[dict[str, bool], dict[str, str]]:
-    """Compute strict branch presence and provenance for ``brain_multimodal_fusion``.
+    """Compute strict branch presence and provenance for ``multimodal_fusion_net``.
 
     Never defaults absent ``modalities_present`` keys to ``True`` and requires
-    matching overlay arrays for ``flair_mri`` and ``rcbv_perfusion``.
+    matching overlay arrays for ``mod_b`` and ``mod_c``.
     """
     present: dict[str, bool] = {}
     provenance: dict[str, str] = {}
 
-    has_t1c = bool(bundle.modalities_present.get("t1c_mri", False))
-    present["t1c_mri"] = has_t1c
-    provenance["t1c_mri"] = "primary_image" if has_t1c else "missing"
+    has_mod_a = bool(bundle.modalities_present.get("mod_a", False))
+    present["mod_a"] = has_mod_a
+    provenance["mod_a"] = "primary_image" if has_mod_a else "missing"
 
-    has_flair = bool(bundle.modalities_present.get("flair_mri", False)) and (
-        "flair_mri" in bundle.overlays
-    )
-    present["flair_mri"] = has_flair
-    provenance["flair_mri"] = "overlay" if has_flair else "missing"
+    has_mod_b = bool(bundle.modalities_present.get("mod_b", False)) and ("mod_b" in bundle.overlays)
+    present["mod_b"] = has_mod_b
+    provenance["mod_b"] = "overlay" if has_mod_b else "missing"
 
-    has_rcbv = bool(bundle.modalities_present.get("rcbv_perfusion", False)) and (
-        "rcbv_perfusion" in bundle.overlays
-    )
-    present["rcbv_perfusion"] = has_rcbv
-    provenance["rcbv_perfusion"] = "overlay" if has_rcbv else "missing"
+    has_mod_c = bool(bundle.modalities_present.get("mod_c", False)) and ("mod_c" in bundle.overlays)
+    present["mod_c"] = has_mod_c
+    provenance["mod_c"] = "overlay" if has_mod_c else "missing"
 
-    has_clin = bool(bundle.modalities_present.get("clinical_history", False))
-    present["clinical_history"] = has_clin
-    provenance["clinical_history"] = "synthetic_broadcast_tensor" if has_clin else "missing"
+    has_clin = bool(bundle.modalities_present.get("clinical", False))
+    present["clinical"] = has_clin
+    provenance["clinical"] = "synthetic_broadcast_tensor" if has_clin else "missing"
 
     return present, provenance
 
@@ -730,7 +726,7 @@ def _make_torch_seg_adapter(
     )
 
 
-def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> Any:
+def _make_torch_multimodal_fusion_adapter(name: str = "multimodal_fusion_net") -> Any:
     """Create a multi-branch PyTorch fusion model with first-class branch gating."""
     torch = importlib.import_module("torch")
     nn = importlib.import_module("torch.nn")
@@ -738,24 +734,24 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
 
     nn_base: type[Any] = nn.Module
 
-    class _BrainFusionSegClsNet(nn_base):
-        """Parallel imaging/clinical encoder streams -> fusion block -> seg + recurrence heads."""
+    class _MultimodalFusionSegClsNet(nn_base):
+        """Parallel imaging/clinical encoder streams -> fusion block -> seg + cls heads."""
 
         def __init__(self) -> None:
             super().__init__()  # pyright: ignore[reportUnknownMemberType]  # lazy torch.nn.Module base
-            self.t1c_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
-            self.flair_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
-            self.perfusion_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
+            self.mod_a_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
+            self.mod_b_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
+            self.mod_c_enc = nn.Conv3d(1, 3, kernel_size=3, padding=1)
             self.clinical_enc = nn.Conv3d(1, 3, kernel_size=1)
             self.fusion_relu = nn.ReLU()
             self.fusion_conv = nn.Conv3d(3, 4, kernel_size=3, padding=1)
             self.seg_head = nn.Conv3d(4, 2, kernel_size=1)
             self.cls_head = nn.Linear(4, 2)
             self.active_branches: dict[str, bool] = {
-                "t1c_mri": True,
-                "flair_mri": True,
-                "rcbv_perfusion": True,
-                "clinical_history": True,
+                "mod_a": True,
+                "mod_b": True,
+                "mod_c": True,
+                "clinical": True,
             }
             self.latest_branch_norms: dict[str, float] = {}
             self.latest_cls_probs: list[float] = [0.5, 0.5]
@@ -763,9 +759,9 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
 
             with torch.no_grad():
                 for enc, w_val, b_vec in (
-                    (self.t1c_enc, 0.06, [0.15, 0.25, -40.0]),
-                    (self.flair_enc, 0.05, [0.1, 0.2, 0.05]),
-                    (self.perfusion_enc, 0.14, [0.3, 0.2, 0.1]),
+                    (self.mod_a_enc, 0.06, [0.15, 0.25, -40.0]),
+                    (self.mod_b_enc, 0.05, [0.1, 0.2, 0.05]),
+                    (self.mod_c_enc, 0.14, [0.3, 0.2, 0.1]),
                     (self.clinical_enc, 0.04, [0.05, 0.1, 0.0]),
                 ):
                     enc.weight.fill_(w_val)
@@ -785,22 +781,22 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
         def forward(self, x: Any) -> Any:
             if x.ndim != 5 or x.shape[1] != 4:
                 raise ContractViolationError(
-                    "_BrainFusionSegClsNet expects a 5D tensor with exactly 4 explicit "
-                    f"channels (t1c_mri, flair_mri, rcbv_perfusion, clinical_history); "
+                    "_MultimodalFusionSegClsNet expects a 5D tensor with exactly 4 explicit "
+                    f"channels (mod_a, mod_b, mod_c, clinical); "
                     f"got shape {tuple(int(d) for d in x.shape)}."
                 )
-            ch_t1c = x[:, 0:1]
-            ch_flair = x[:, 1:2]
-            ch_rcbv = x[:, 2:3]
+            ch_a = x[:, 0:1]
+            ch_b = x[:, 1:2]
+            ch_c = x[:, 2:3]
             ch_clin = x[:, 3:4]
 
             streams: list[Any] = []
             norms: dict[str, float] = {}
             for key, mod, inp in (
-                ("t1c_mri", self.t1c_enc, ch_t1c),
-                ("flair_mri", self.flair_enc, ch_flair),
-                ("rcbv_perfusion", self.perfusion_enc, ch_rcbv),
-                ("clinical_history", self.clinical_enc, ch_clin),
+                ("mod_a", self.mod_a_enc, ch_a),
+                ("mod_b", self.mod_b_enc, ch_b),
+                ("mod_c", self.mod_c_enc, ch_c),
+                ("clinical", self.clinical_enc, ch_clin),
             ):
                 if bool(self.active_branches.get(key, False)):
                     feat = mod(inp)
@@ -810,7 +806,7 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
                     norms[key] = 0.0
 
             if not streams:
-                # Return a literal zero fusion tensor without invoking t1c_enc on absent inputs.
+                # Return a literal zero fusion tensor without invoking mod_a_enc on absent inputs.
                 fused = x.new_zeros(
                     (x.shape[0], self.fusion_conv.out_channels, x.shape[2], x.shape[3], x.shape[4])
                 )
@@ -827,18 +823,18 @@ def _make_torch_brain_fusion_adapter(name: str = "brain_multimodal_fusion") -> A
 
     torch.manual_seed(7)
     return PyTorchModelAdapter(
-        _BrainFusionSegClsNet(),
+        _MultimodalFusionSegClsNet(),
         name=name,
         task=ModelTask.SEGMENTATION,
         output_name="seg",
         input_axes=("batch", "channel", "slice", "row", "column"),
-        class_names=("necrosis_or_bg", "viable_tumor"),
+        class_names=("bg_or_class_0", "class_1"),
         apply_softmax=True,
     )
 
 
-def build_brain_multimodal_session() -> StudioSession:
-    """Build synthetic Brain SRS Recurrence vs. Radiation Necrosis multimodal demo."""
+def build_multimodal_demo_session() -> StudioSession:
+    """Build a synthetic domain-agnostic 4-branch multimodal fusion demo session."""
     rng = np.random.default_rng(707)
     shape = (20, 64, 64)
     affine = np.diag([2.5, 2.0, 2.0, 1.0])
@@ -852,11 +848,11 @@ def build_brain_multimodal_session() -> StudioSession:
 
     cases: dict[str, StudioCaseBundle] = {}
     cohort_recs: list[CaseMetricRecord] = []
-    # (cid, pid, site, rcbv_peak, has_rcbv, has_rna, recurrence_label, rad_pred, shift_x, note)
+    # (cid, pid, site, mod_c_peak, has_mod_c, has_omics, target_label, pred_r, shift_x, note)
     specs = [
         (
-            "BRAIN_01",
-            "bpat_01",
+            "MM_01",
+            "mpat_01",
             "cohort_int",
             3.6,
             True,
@@ -864,11 +860,11 @@ def build_brain_multimodal_session() -> StudioSession:
             1,
             4.2,
             0.0,
-            "Hypervascular rCBV=3.6 recurrence",
+            "High mod_c=3.6 positive phantom",
         ),
         (
-            "BRAIN_02",
-            "bpat_02",
+            "MM_02",
+            "mpat_02",
             "cohort_int",
             0.7,
             True,
@@ -876,11 +872,11 @@ def build_brain_multimodal_session() -> StudioSession:
             0,
             4.0,
             0.4,
-            "Hypovascular rCBV=0.7 radiation necrosis",
+            "Low mod_c=0.7 negative phantom",
         ),
         (
-            "BRAIN_03",
-            "bpat_03",
+            "MM_03",
+            "mpat_03",
             "cohort_ext",
             1.8,
             False,
@@ -888,11 +884,11 @@ def build_brain_multimodal_session() -> StudioSession:
             1,
             3.1,
             2.1,
-            "Missing DSC rCBV; uncertain ring enhancement",
+            "Missing mod_c; uncertain boundary signal",
         ),
         (
-            "BRAIN_04",
-            "bpat_04",
+            "MM_04",
+            "mpat_04",
             "cohort_int",
             3.2,
             True,
@@ -900,11 +896,11 @@ def build_brain_multimodal_session() -> StudioSession:
             1,
             4.1,
             0.3,
-            "Confirmed recurrence (RNA-seq missing)",
+            "Confirmed class 1 (omics missing)",
         ),
         (
-            "BRAIN_05",
-            "bpat_05",
+            "MM_05",
+            "mpat_05",
             "cohort_ext",
             0.65,
             True,
@@ -912,11 +908,11 @@ def build_brain_multimodal_session() -> StudioSession:
             0,
             2.9,
             2.3,
-            "Radiation necrosis + edema boundary mismatch",
+            "Class 0 + secondary halo boundary mismatch",
         ),
         (
-            "BRAIN_06",
-            "bpat_06",
+            "MM_06",
+            "mpat_06",
             "cohort_ext",
             2.1,
             True,
@@ -924,7 +920,7 @@ def build_brain_multimodal_session() -> StudioSession:
             1,
             3.8,
             0.6,
-            "Mixed lesion biology (ambiguous perfusion)",
+            "Mixed signal profile (ambiguous mod_c)",
         ),
     ]
 
@@ -939,92 +935,92 @@ def build_brain_multimodal_session() -> StudioSession:
     gt_0: SpatialImage | None = None
     oar_0: SpatialImage | None = None
 
-    for cid, pid, site, rcbv_peak, has_rcbv, has_rna, rec_lbl, pred_r, sx, note in specs:
+    for cid, pid, site, mod_c_peak, has_mod_c, has_omics, target_lbl, pred_r, sx, note in specs:
         z_norm = ((zz - 10.0) / 9.2) ** 2
-        skull_r2 = ((yy - 32.0) / (26.0 * np.sqrt(np.maximum(0.25, 1.0 - 0.65 * z_norm)))) ** 2 + (
+        shell_r2 = ((yy - 32.0) / (26.0 * np.sqrt(np.maximum(0.25, 1.0 - 0.65 * z_norm)))) ** 2 + (
             (xx - 32.0) / (21.5 * np.sqrt(np.maximum(0.25, 1.0 - 0.65 * z_norm)))
         ) ** 2
-        scalp_mask = skull_r2 <= 1.12
-        bone_mask = (skull_r2 <= 1.0) & (skull_r2 > 0.84)
-        parenchyma_mask = skull_r2 <= 0.84
-        gm_ribbon = (skull_r2 <= 0.84) & (skull_r2 > 0.68)
-        ventricle_mask = (
-            parenchyma_mask
+        outer_mask = shell_r2 <= 1.12
+        rim_mask = (shell_r2 <= 1.0) & (shell_r2 > 0.84)
+        body_mask = shell_r2 <= 0.84
+        cortex_band = (shell_r2 <= 0.84) & (shell_r2 > 0.68)
+        cavity_mask = (
+            body_mask
             & (np.abs(zz - 10.5) <= 3.0)
             & (((yy - 31.0) / 6.5) ** 2 + ((np.abs(xx - 32.0) - 3.2) / 2.2) ** 2 <= 1.0)
         )
-        midline = parenchyma_mask & (np.abs(xx - 32.0) <= 0.6) & (skull_r2 <= 0.78)
+        centerline = body_mask & (np.abs(xx - 32.0) <= 0.6) & (shell_r2 <= 0.78)
 
         dist2 = (zz - 10.0) ** 2 + (yy - 27.0) ** 2 + (xx - 23.0) ** 2
         gt_mask = dist2 <= 4.5**2
-        edema_mask = parenchyma_mask & (dist2 <= 7.5**2)
+        halo_mask = body_mask & (dist2 <= 7.5**2)
         oar_mask = ((zz - 10.0) ** 2 + (yy - 44.0) ** 2 + (xx - 32.0) ** 2) <= 3.0**2
 
-        t1c_arr = rng.normal(2.0, 0.8, size=shape).astype(np.float32)
-        t1c_arr[scalp_mask] = 62.0 + rng.normal(0.0, 3.0, size=shape)[scalp_mask]
-        t1c_arr[bone_mask] = 10.0 + rng.normal(0.0, 2.0, size=shape)[bone_mask]
-        t1c_arr[parenchyma_mask] = 56.0 + rng.normal(0.0, 3.5, size=shape)[parenchyma_mask]
-        t1c_arr[gm_ribbon] = 43.0 + rng.normal(0.0, 3.5, size=shape)[gm_ribbon]
-        t1c_arr[ventricle_mask] = 12.0 + rng.normal(0.0, 1.5, size=shape)[ventricle_mask]
-        t1c_arr[midline] = 74.0
-        t1c_arr[oar_mask] = 50.0 + rng.normal(0.0, 2.5, size=shape)[oar_mask]
-        t1c_arr = (t1c_arr + (85.0 * np.exp(-dist2 / 14.0)) * parenchyma_mask).astype(np.float32)
+        mod_a_arr = rng.normal(2.0, 0.8, size=shape).astype(np.float32)
+        mod_a_arr[outer_mask] = 62.0 + rng.normal(0.0, 3.0, size=shape)[outer_mask]
+        mod_a_arr[rim_mask] = 10.0 + rng.normal(0.0, 2.0, size=shape)[rim_mask]
+        mod_a_arr[body_mask] = 56.0 + rng.normal(0.0, 3.5, size=shape)[body_mask]
+        mod_a_arr[cortex_band] = 43.0 + rng.normal(0.0, 3.5, size=shape)[cortex_band]
+        mod_a_arr[cavity_mask] = 12.0 + rng.normal(0.0, 1.5, size=shape)[cavity_mask]
+        mod_a_arr[centerline] = 74.0
+        mod_a_arr[oar_mask] = 50.0 + rng.normal(0.0, 2.5, size=shape)[oar_mask]
+        mod_a_arr = (mod_a_arr + (85.0 * np.exp(-dist2 / 14.0)) * body_mask).astype(np.float32)
 
-        flair_arr = rng.normal(2.0, 0.8, size=shape).astype(np.float32)
-        flair_arr[parenchyma_mask] = 34.0 + rng.normal(0.0, 3.0, size=shape)[parenchyma_mask]
-        flair_arr[ventricle_mask] = 8.0
-        flair_arr[edema_mask] += 62.0
+        mod_b_arr = rng.normal(2.0, 0.8, size=shape).astype(np.float32)
+        mod_b_arr[body_mask] = 34.0 + rng.normal(0.0, 3.0, size=shape)[body_mask]
+        mod_b_arr[cavity_mask] = 8.0
+        mod_b_arr[halo_mask] += 62.0
 
-        rcbv_arr = rng.normal(0.2, 0.05, size=shape).astype(np.float32)
-        rcbv_arr[parenchyma_mask] = 1.0 + rng.normal(0.0, 0.12, size=shape)[parenchyma_mask]
-        rcbv_arr = (
-            rcbv_arr + ((rcbv_peak - 1.0) * np.exp(-dist2 / 10.0)) * parenchyma_mask
-        ).astype(np.float32)
+        mod_c_arr = rng.normal(0.2, 0.05, size=shape).astype(np.float32)
+        mod_c_arr[body_mask] = 1.0 + rng.normal(0.0, 0.12, size=shape)[body_mask]
+        mod_c_arr = (mod_c_arr + ((mod_c_peak - 1.0) * np.exp(-dist2 / 10.0)) * body_mask).astype(
+            np.float32
+        )
 
-        srs_dose = (20.0 * np.exp(-dist2 / 18.0)).astype(np.float32)
-        ref_srs = (20.2 * np.exp(-dist2 / 18.5)).astype(np.float32)
+        prior_dose = (20.0 * np.exp(-dist2 / 18.0)).astype(np.float32)
+        ref_dose = (20.2 * np.exp(-dist2 / 18.5)).astype(np.float32)
         unc_arr = (0.45 * np.exp(-((np.sqrt(dist2) - 4.5) ** 2) / 1.4)).astype(np.float32)
-        attr_arr = ((rcbv_arr - 1.0) * 0.4 + (t1c_arr - 45.0) / 120.0).astype(np.float32)
+        attr_arr = ((mod_c_arr - 1.0) * 0.4 + (mod_a_arr - 45.0) / 120.0).astype(np.float32)
 
         pred_mask = ((zz - 10.0) ** 2 + (yy - 27.0) ** 2 + (xx - (23.0 + sx)) ** 2) <= pred_r**2
-        t1c_img = SpatialImage(array=t1c_arr, geometry=geom, intensity_unit="norm_t1c")
-        flair_img = SpatialImage(array=flair_arr, geometry=geom, intensity_unit="norm_flair")
-        rcbv_img = SpatialImage(array=rcbv_arr, geometry=geom, intensity_unit="ml_100g")
-        srs_img = SpatialImage(array=srs_dose, geometry=geom, intensity_unit="Gy")
-        ref_srs_img = SpatialImage(array=ref_srs, geometry=geom, intensity_unit="Gy")
+        mod_a_img = SpatialImage(array=mod_a_arr, geometry=geom, intensity_unit="norm_mod_a")
+        mod_b_img = SpatialImage(array=mod_b_arr, geometry=geom, intensity_unit="norm_mod_b")
+        mod_c_img = SpatialImage(array=mod_c_arr, geometry=geom, intensity_unit="mod_c_unit")
+        dose_img = SpatialImage(array=prior_dose, geometry=geom, intensity_unit="Gy")
+        ref_dose_img = SpatialImage(array=ref_dose, geometry=geom, intensity_unit="Gy")
         unc_img = SpatialImage(array=unc_arr, geometry=geom, intensity_unit="nats")
         attr_img = SpatialImage(array=attr_arr, geometry=geom, intensity_unit="ig_unit")
         gt_img = SpatialImage(array=gt_mask, geometry=geom, intensity_unit="mask")
         pred_img = SpatialImage(array=pred_mask, geometry=geom, intensity_unit="mask")
         oar_img = SpatialImage(array=oar_mask, geometry=geom, intensity_unit="mask")
         err_img = build_error_map(pred_img, gt_img)
-        seg = evaluate_segmentation(pred_img, gt_img, structure_name="enhancing_lesion")
+        seg = evaluate_segmentation(pred_img, gt_img, structure_name="target_roi")
         dice_val = float(seg.dice or 0.0)
-        # Deterministic realistic overlap reflecting ambiguous ring enhancement / missing rCBV
-        # and pseudoprogression mimicry so demo AUROC and C-index stay strictly < 1.0.
-        rec_prob_offsets = {
-            "BRAIN_02": 0.22,
-            "BRAIN_03": -0.14,
-            "BRAIN_06": -0.06,
+        # Deterministic realistic overlap reflecting ambiguous signal / missing mod_c
+        # so demo AUROC and C-index stay strictly < 1.0.
+        class1_prob_offsets = {
+            "MM_02": 0.22,
+            "MM_03": -0.14,
+            "MM_06": -0.06,
         }
-        rec_prob = float(
-            np.clip(0.15 + 0.22 * rcbv_peak + rec_prob_offsets.get(cid, 0.0), 0.05, 0.96)
+        class1_prob = float(
+            np.clip(0.15 + 0.22 * mod_c_peak + class1_prob_offsets.get(cid, 0.0), 0.05, 0.96)
         )
 
         overlays: dict[str, StudioOverlay] = {
-            "flair_mri": StudioOverlay(
-                label="T2-FLAIR Edema",
-                image=flair_img,
+            "mod_b": StudioOverlay(
+                label="Modality B (Secondary)",
+                image=mod_b_img,
                 kind="generic",
                 colormap="viridis",
-                baseline_description="Co-registered FLAIR sequence",
+                baseline_description="Co-registered secondary structural sequence",
             ),
-            "srs_dose": StudioOverlay(
-                label="Prior SRS Dose (Gy)",
-                image=srs_img,
+            "prior_dose": StudioOverlay(
+                label="Prior Dose (Gy)",
+                image=dose_img,
                 kind="dose",
                 colormap="turbo",
-                baseline_description="20 Gy single-fraction stereotactic radiosurgery",
+                baseline_description="Synthetic 20 Gy reference field",
             ),
             "uncertainty": StudioOverlay(
                 label="BALD Mutual Info",
@@ -1038,63 +1034,63 @@ def build_brain_multimodal_session() -> StudioSession:
                 image=attr_img,
                 kind="attribution",
                 colormap="rdbu",
-                baseline_description="Zero-perfusion & air reference baseline",
+                baseline_description="Zero-signal reference baseline",
             ),
         }
-        if has_rcbv:
-            overlays["rcbv_perfusion"] = StudioOverlay(
-                label="DSC rCBV Perfusion",
-                image=rcbv_img,
+        if has_mod_c:
+            overlays["mod_c"] = StudioOverlay(
+                label="Modality C (Functional)",
+                image=mod_c_img,
                 kind="generic",
                 colormap="turbo",
-                baseline_description="Relative cerebral blood volume (vascularity)",
+                baseline_description="Co-registered functional intensity volume",
             )
 
         metrics = {
             "dice": dice_val,
             "surface_dice": float(seg.surface_dice or 0.0),
             "hd95_mm": float(seg.hd95_mm or 0.0),
-            "recurrence_prob": rec_prob,
+            "class1_prob": class1_prob,
         }
         cases[cid] = StudioCaseBundle(
             case_id=cid,
-            image=t1c_img,
+            image=mod_a_img,
             reference_mask=gt_img,
             prediction_mask=pred_img,
             error_map=err_img,
-            overlay_map=rcbv_img if has_rcbv else flair_img,
-            overlay_label="DSC rCBV Perfusion" if has_rcbv else "T2-FLAIR Edema",
+            overlay_map=mod_c_img if has_mod_c else mod_b_img,
+            overlay_label="Modality C (Functional)" if has_mod_c else "Modality B (Secondary)",
             subgroup=site,
             metrics=metrics,
             overlays=overlays,
             modalities_present={
-                "t1c_mri": True,
-                "flair_mri": True,
-                "rcbv_perfusion": has_rcbv,
-                "srs_dose": True,
-                "clinical_history": True,
-                "rna_seq": has_rna,
+                "mod_a": True,
+                "mod_b": True,
+                "mod_c": has_mod_c,
+                "prior_dose": True,
+                "clinical": True,
+                "omics": has_omics,
             },
-            timepoint="post_srs_6m",
+            timepoint="followup_t1",
             notes=note,
         )
         cohort_recs.append(
             CaseMetricRecord(
-                case_ref=CaseRef(case_id=cid, timepoint="post_srs_6m"),
+                case_ref=CaseRef(case_id=cid, timepoint="followup_t1"),
                 patient_id=pid,
                 metrics=metrics,
                 subgroup=site,
             )
         )
-        emb_rows.append([rcbv_peak, float(sx), float(dice_val), 1.0 if has_rcbv else 0.0])
+        emb_rows.append([mod_c_peak, float(sx), float(dice_val), 1.0 if has_mod_c else 0.0])
         err_scores.append(1.0 - dice_val)
-        cls_labels.append(rec_lbl)
-        cls_probs.append(rec_prob)
+        cls_labels.append(target_lbl)
+        cls_probs.append(class1_prob)
         sites.append(site)
         pids.append(pid)
-        if cid == "BRAIN_01":
-            ref_dose_0 = ref_srs_img
-            pred_dose_0 = srs_img
+        if cid == "MM_01":
+            ref_dose_0 = ref_dose_img
+            pred_dose_0 = dose_img
             gt_0 = gt_img
             oar_0 = oar_img
 
@@ -1117,14 +1113,14 @@ def build_brain_multimodal_session() -> StudioSession:
         1.0 - np.abs(np.asarray(cls_probs) - 0.5) * 2.0,
         ((np.asarray(cls_probs) >= 0.5) != (np.asarray(cls_labels) == 1)).astype(np.float64),
     )
-    dvh_ptv = compute_dvh(pred_dose_0, gt_0, roi_name="SRS_Target", bin_width_gy=0.5)
-    dvh_bs = compute_dvh(pred_dose_0, oar_0, roi_name="Brainstem_OAR", bin_width_gy=0.5)
+    dvh_ptv = compute_dvh(pred_dose_0, gt_0, roi_name="Target_ROI", bin_width_gy=0.5)
+    dvh_oar = compute_dvh(pred_dose_0, oar_0, roi_name="Ref_Region_OAR", bin_width_gy=0.5)
     dose_eval = evaluate_dose_prediction(
         pred_dose_0,
         ref_dose_0,
-        rois={"SRS_Target": gt_0, "Brainstem_OAR": oar_0},
+        rois={"Target_ROI": gt_0, "Ref_Region_OAR": oar_0},
         bin_width_gy=0.5,
-        case_ref=CaseRef(case_id="BRAIN_01", timepoint="post_srs_6m"),
+        case_ref=CaseRef(case_id="MM_01", timepoint="followup_t1"),
     )
     cls_eval = evaluate_classification(cls_labels, cls_probs, threshold=0.5)
     cls_curves = compute_classification_curves(cls_labels, cls_probs, threshold=0.5)
@@ -1132,21 +1128,19 @@ def build_brain_multimodal_session() -> StudioSession:
         cls_labels, cls_probs, n_bootstrap=500, ci_level=0.95, seed=7
     )
     dca = decision_curve_analysis(cls_labels, cls_probs)
-    brain_surv_times = [5.0, 12.0, 7.0, 9.0, 15.0, 11.0]
-    brain_surv_events = [1, 0, 1, 1, 0, 1]
+    mm_surv_times = [5.0, 12.0, 7.0, 9.0, 15.0, 11.0]
+    mm_surv_events = [1, 0, 1, 1, 0, 1]
     surv_eval = evaluate_survival(
-        brain_surv_times,
-        brain_surv_events,
+        mm_surv_times,
+        mm_surv_events,
         cls_probs,
     )
-    km_res = compute_kaplan_meier(
-        brain_surv_times, brain_surv_events, time_unit="months", ci_level=0.95
-    )
-    # event_types: 0=censored, 1=local progression/recurrence, 2=competing non-progression event
-    brain_cr_types = [1, 0, 2, 1, 0, 1]
+    km_res = compute_kaplan_meier(mm_surv_times, mm_surv_events, time_unit="months", ci_level=0.95)
+    # event_types: 0=censored, 1=primary event, 2=competing event
+    mm_cr_types = [1, 0, 2, 1, 0, 1]
     competing_res = evaluate_competing_risks(
-        brain_surv_times,
-        brain_cr_types,
+        mm_surv_times,
+        mm_cr_types,
         target_event=1,
         risk_scores=cls_probs,
         horizons=[6.0, 12.0],
@@ -1154,46 +1148,46 @@ def build_brain_multimodal_session() -> StudioSession:
 
     clin_tbl = FeatureTable(
         values=np.array([[20.0, 6.0]]),
-        feature_names=("srs_dose_gy", "months_since_srs"),
-        sample_ids=("BRAIN_01",),
-        patient_ids=("bpat_01",),
-        modality="clinical_history",
+        feature_names=("prior_dose_gy", "followup_months"),
+        sample_ids=("MM_01",),
+        patient_ids=("mpat_01",),
+        modality="clinical",
     )
     mm_case = MultimodalCase(
-        case=CaseRef(case_id="BRAIN_01", timepoint="post_srs_6m"),
-        expected_modalities=("t1c_mri", "flair_mri", "rcbv_perfusion", "clinical_history"),
+        case=CaseRef(case_id="MM_01", timepoint="followup_t1"),
+        expected_modalities=("mod_a", "mod_b", "mod_c", "clinical"),
         images={
-            "t1c_mri": cases["BRAIN_01"].image,
-            "flair_mri": cases["BRAIN_01"].overlays["flair_mri"].image,
-            "rcbv_perfusion": cases["BRAIN_01"].overlays["rcbv_perfusion"].image,
+            "mod_a": cases["MM_01"].image,
+            "mod_b": cases["MM_01"].overlays["mod_b"].image,
+            "mod_c": cases["MM_01"].overlays["mod_c"].image,
         },
-        tables={"clinical_history": clin_tbl},
+        tables={"clinical": clin_tbl},
     )
 
-    def _recurrence_score(mc: MultimodalCase) -> float:
+    def _fusion_class1_score(mc: MultimodalCase) -> float:
         s = 0.10
-        if "t1c_mri" in mc.images:
+        if "mod_a" in mc.images:
             s += 0.25
-        if "flair_mri" in mc.images:
+        if "mod_b" in mc.images:
             s += 0.12
-        if "rcbv_perfusion" in mc.images:
+        if "mod_c" in mc.images:
             s += 0.38
-        if "clinical_history" in mc.tables:
+        if "clinical" in mc.tables:
             s += 0.08
         return s
 
-    mod_ablation = run_modality_ablation(mm_case, _recurrence_score, target_name="P(Recurrence)")
+    mod_ablation = run_modality_ablation(mm_case, _fusion_class1_score, target_name="P(Class=1)")
     mod_ablation_meta: dict[str, Any] = {
         "scope": "single_case",
-        "case_id": "BRAIN_01",
-        "target_name": "P(Recurrence)",
+        "case_id": "MM_01",
+        "target_name": "P(Class=1)",
         "target_unit": "probability (unitless, [0, 1])",
         "baseline_score": float(mod_ablation.baseline_score),
         "source": "synthetic_demo_heuristic",
         "is_heuristic": True,
         "is_synthetic_demo": True,
         "note": (
-            "Single-case additive heuristic formula evaluated on synthetic BRAIN_01; "
+            "Single-case additive heuristic formula evaluated on synthetic MM_01; "
             "not a trained cohort model."
         ),
     }
@@ -1223,41 +1217,41 @@ def build_brain_multimodal_session() -> StudioSession:
         seed=7,
     )
     note_text = (
-        "MRI Brain 6mo post-SRS: nodular T1c enhancement with elevated rCBV 3.6 favors "
-        "tumor recurrence."
+        "Follow-up synthetic report: focal enhancement in mod_a with elevated mod_c 3.6 "
+        "favors positive class."
     )
-    span_start = note_text.index("tumor recurrence")
+    span_start = note_text.index("positive class")
     doc = ClinicalDocument(
-        doc_id="BRAIN_NOTE_01",
+        doc_id="MM_NOTE_01",
         text=note_text,
-        case=CaseRef(case_id="BRAIN_01"),
-        document_type="neuroradiology_report",
+        case=CaseRef(case_id="MM_01"),
+        document_type="synthetic_report",
     )
     nlp_audit = evaluate_structured_extraction(
         predictions=[
             ExtractionRecord(
-                case=CaseRef(case_id="BRAIN_01"),
+                case=CaseRef(case_id="MM_01"),
                 claims=(
                     ExtractedClaim(
                         field_name="impression",
-                        value="tumor recurrence",
+                        value="positive class",
                         evidence=(
                             EvidenceSpan(
-                                doc_id="BRAIN_NOTE_01",
+                                doc_id="MM_NOTE_01",
                                 start=span_start,
-                                end=span_start + len("tumor recurrence"),
-                                quoted_text="tumor recurrence",
+                                end=span_start + len("positive class"),
+                                quoted_text="positive class",
                             ),
                         ),
                         confidence=0.93,
-                        rationale_unverified="Elevated rCBV 3.6 cited in impression.",
+                        rationale_unverified="Elevated mod_c 3.6 cited in impression.",
                     ),
                 ),
-                model_name="brain_nlp_extractor",
+                model_name="multimodal_nlp_extractor",
             )
         ],
-        references={"BRAIN_01": {"impression": "tumor recurrence"}},
-        documents={"BRAIN_NOTE_01": doc},
+        references={"MM_01": {"impression": "positive class"}},
+        documents={"MM_NOTE_01": doc},
     )
 
     executed_graph = None
@@ -1265,16 +1259,16 @@ def build_brain_multimodal_session() -> StudioSession:
     ch_abl = None
     comparison = None
     if importlib.util.find_spec("torch") is not None:
-        adp = _make_torch_brain_fusion_adapter()
-        adp_b = _make_torch_brain_fusion_adapter(name="brain_fusion_no_rcbv")
-        adp_b.module.active_branches["rcbv_perfusion"] = False
-        b1 = cases["BRAIN_01"]
+        adp = _make_torch_multimodal_fusion_adapter()
+        adp_b = _make_torch_multimodal_fusion_adapter(name="multimodal_fusion_no_mod_c")
+        adp_b.module.active_branches["mod_c"] = False
+        m1 = cases["MM_01"]
         stacked = np.stack(
             [
-                b1.image.array,
-                b1.overlays["flair_mri"].image.array,
-                b1.overlays["rcbv_perfusion"].image.array,
-                np.ones_like(b1.image.array) * 0.5,
+                m1.image.array,
+                m1.overlays["mod_b"].image.array,
+                m1.overlays["mod_c"].image.array,
+                np.ones_like(m1.image.array) * 0.5,
             ],
             axis=0,
         )
@@ -1298,35 +1292,35 @@ def build_brain_multimodal_session() -> StudioSession:
     else:
         b_a = CallableModelAdapter(
             lambda a: a > 60.0,
-            name="brain_thresh_a",
+            name="mm_thresh_a",
             task=ModelTask.SEGMENTATION,
             output_name="seg",
             output_kind="masks",
         )
         b_b = CallableModelAdapter(
             lambda a: a > 80.0,
-            name="brain_thresh_b",
+            name="mm_thresh_b",
             task=ModelTask.SEGMENTATION,
             output_name="seg",
             output_kind="masks",
         )
         model_spec = b_a.spec
-        comparison = compare_model_adapters(b_a, b_b, cases["BRAIN_01"].image, output_name="seg")
+        comparison = compare_model_adapters(b_a, b_b, cases["MM_01"].image, output_name="seg")
 
     manifest = build_run_manifest(
-        run_id="studio_brain_multimodal_01",
-        workflow="studio.brain_rn_multimodal",
+        run_id="studio_multimodal_demo_01",
+        workflow="studio.multimodal_demo",
         status="completed",
         seed=7,
         model=model_spec.to_dict(),
-        parameters={"n_cases": len(cases), "task": "lesion_seg_plus_recurrence_vs_necrosis"},
+        parameters={"n_cases": len(cases), "task": "roi_seg_plus_binary_classification"},
         outputs={
             "mean_dice": cohort.overall["dice"].mean,
             "auroc": cls_eval.auroc,
         },
     )
     return StudioSession(
-        title="PyNumbra Studio — Brain SRS Recurrence vs. Necrosis (Synthetic Phantom)",
+        title="PyNumbra Studio — Multimodal Fusion Demo (Synthetic Phantom)",
         cases=cases,
         cohort=cohort,
         model_spec=model_spec,
@@ -1337,7 +1331,7 @@ def build_brain_multimodal_session() -> StudioSession:
         manifests=(manifest,),
         calibration=calibration,
         risk_coverage=risk_cov,
-        dvh_curves={"SRS_Target": dvh_ptv, "Brainstem_OAR": dvh_bs},
+        dvh_curves={"Target_ROI": dvh_ptv, "Ref_Region_OAR": dvh_oar},
         dose_evaluation=dose_eval,
         classification=cls_eval,
         classification_curves=cls_curves,
@@ -1410,7 +1404,7 @@ class StudioWorkspace:
                     f"available keys: {sorted(self._adapters)}."
                 )
             self._active_model_key = default_model_key
-        elif preset_key == "brain_rn_multimodal" and "multimodal_fusion" in self._adapters:
+        elif preset_key == "multimodal_demo" and "multimodal_fusion" in self._adapters:
             self._active_model_key = "multimodal_fusion"
         elif adapters and not include_demo_adapters:
             self._active_model_key = next(iter(adapters))
@@ -1448,7 +1442,7 @@ class StudioWorkspace:
                 True,
                 _DEMO_ADAPTER_WEIGHTS_STATUS["pytorch_3d_cnn_ckpt_05"],
             )
-            self._adapters["multimodal_fusion"] = _make_torch_brain_fusion_adapter()
+            self._adapters["multimodal_fusion"] = _make_torch_multimodal_fusion_adapter()
             self._adapter_meta["multimodal_fusion"] = (
                 True,
                 _DEMO_ADAPTER_WEIGHTS_STATUS["multimodal_fusion"],
@@ -1702,9 +1696,9 @@ class StudioWorkspace:
                         ),
                     },
                     {
-                        "key": "brain_rn_multimodal",
-                        "label": "Brain SRS Multimodal Phantom (Synthetic)",
-                        "description": "Synthetic T1c/FLAIR/rCBV/Clinical fusion + dual heads",
+                        "key": "multimodal_demo",
+                        "label": "Multimodal Phantom (Synthetic)",
+                        "description": "Synthetic 4-branch multi-modality fusion + dual heads",
                     },
                 ],
                 "active_model_key": self._active_model_key if has_imaging else None,
@@ -1718,7 +1712,7 @@ class StudioWorkspace:
                         "is_demo_adapter": meta[0],
                         "weights_status": meta[1],
                         "checkpoint_sha256": adp.spec.checkpoint_sha256,
-                        "is_multimodal": _is_brain_fusion_adapter(adp),
+                        "is_multimodal": _is_multimodal_fusion_adapter(adp),
                         "compatible_with_session": has_imaging,
                         "output_names": list(adp.spec.output_names),
                     }
@@ -1747,9 +1741,9 @@ class StudioWorkspace:
                 self._sync_patient_ids(self._session, reset=True)
                 if "pytorch_3d_cnn" in self._adapters:
                     self._active_model_key = "pytorch_3d_cnn"
-            elif preset_key == "brain_rn_multimodal":
-                self._set_session(build_brain_multimodal_session())
-                self._preset_key = "brain_rn_multimodal"
+            elif preset_key == "multimodal_demo":
+                self._set_session(build_multimodal_demo_session())
+                self._preset_key = "multimodal_demo"
                 self._active_modalities_by_case.clear()
                 self._sync_patient_ids(self._session, reset=True)
                 if "multimodal_fusion" in self._adapters:
@@ -1773,12 +1767,12 @@ class StudioWorkspace:
         new_sess: StudioSession,
         overview: dict[str, Any],
     ) -> dict[str, Any]:
-        """Auto-switch away from brain fusion adapter when replacing with non-brain DICOM."""
+        """Auto-switch away from multimodal fusion adapter on incompatible DICOM."""
         active_adp = self._adapters[self._active_model_key]
-        if not _is_brain_fusion_adapter(active_adp):
+        if not _is_multimodal_fusion_adapter(active_adp):
             return overview
         all_incompat = bool(new_sess.cases) and all(
-            not any(_brain_branch_availability(b)[0].values()) for b in new_sess.cases.values()
+            not any(_multimodal_branch_availability(b)[0].values()) for b in new_sess.cases.values()
         )
         if not all_incompat:
             return overview
@@ -1795,7 +1789,7 @@ class StudioWorkspace:
             fallback_key = "hu_threshold_blackbox"
         else:
             for cand_key in sorted(self._adapters):
-                if not _is_brain_fusion_adapter(self._adapters[cand_key]):
+                if not _is_multimodal_fusion_adapter(self._adapters[cand_key]):
                     fallback_key = cand_key
                     break
         mod_desc = ", ".join(m.upper() for m in mods_present) or (
@@ -1810,7 +1804,7 @@ class StudioWorkspace:
                 else ""
             )
             reason = (
-                f"Active adapter {prev_key!r} requires brain fusion branches "
+                f"Active adapter {prev_key!r} requires multimodal fusion branches "
                 f"absent on {mod_desc} DICOM study; switched automatically to "
                 f"{fallback_key!r}.{hu_note}"
             )
@@ -1830,7 +1824,7 @@ class StudioWorkspace:
             ]
         else:
             warn_msg = (
-                f"Active adapter {prev_key!r} requires brain fusion branches "
+                f"Active adapter {prev_key!r} requires multimodal fusion branches "
                 f"absent on {mod_desc} DICOM study, and no compatible "
                 "single-modality adapter is registered."
             )
@@ -2750,15 +2744,15 @@ class StudioWorkspace:
         adapter: ModelAdapter,
     ) -> dict[str, bool] | None:
         """Raise :class:`CapabilityError` when a fusion adapter has zero present branches."""
-        if not _is_brain_fusion_adapter(adapter):
+        if not _is_multimodal_fusion_adapter(adapter):
             return None
-        branch_present, _ = _brain_branch_availability(bundle)
+        branch_present, _ = _multimodal_branch_availability(bundle)
         if not any(branch_present.values()):
             raise CapabilityError(
                 "multimodal_branches",
                 adapter.spec.name,
-                f"Case {case_id!r} has zero compatible brain fusion modalities present "
-                f"({list(_BRAIN_FUSION_BRANCHES)}); switch to a compatible single-modality "
+                f"Case {case_id!r} has zero compatible multimodal fusion branches present "
+                f"({list(_MULTIMODAL_FUSION_BRANCHES)}); switch to a compatible single-modality "
                 "adapter to run inference or probing.",
             )
         return branch_present
@@ -2767,11 +2761,13 @@ class StudioWorkspace:
         self, case_id: str, bundle: StudioCaseBundle
     ) -> dict[str, bool]:
         """Return persisted user-toggled branches clamped to strictly present modalities."""
-        branch_present, _ = _brain_branch_availability(bundle)
+        branch_present, _ = _multimodal_branch_availability(bundle)
         stored = self._active_modalities_by_case.get(case_id)
         if stored is None:
             return dict(branch_present)
-        return {k: bool(branch_present[k] and stored.get(k, False)) for k in _BRAIN_FUSION_BRANCHES}
+        return {
+            k: bool(branch_present[k] and stored.get(k, False)) for k in _MULTIMODAL_FUSION_BRANCHES
+        }
 
     def _model_input_with_slices(
         self,
@@ -2803,13 +2799,13 @@ class StudioWorkspace:
                     intensity_unit=override_img.intensity_unit,
                 )
             )
-        if _is_brain_fusion_adapter(adapter):
+        if _is_multimodal_fusion_adapter(adapter):
             mod = cast(Any, adapter).module
-            branch_present, _ = _brain_branch_availability(bundle)
+            branch_present, _ = _multimodal_branch_availability(bundle)
             if active_modalities is not None:
                 mod.active_branches = {
                     k: bool(branch_present[k] and active_modalities.get(k, False))
-                    for k in _BRAIN_FUSION_BRANCHES
+                    for k in _MULTIMODAL_FUSION_BRANCHES
                 }
             else:
                 mod.active_branches = self._effective_active_modalities(bundle.case_id, bundle)
@@ -2824,21 +2820,21 @@ class StudioWorkspace:
                     full = full[crop_slices[0], crop_slices[1], crop_slices[2]]
                 return np.asarray(full, dtype=np.float32)
 
-            t1c_slot = (
+            mod_a_slot = (
                 np.asarray(crop_img.array, dtype=np.float32)
-                if branch_present["t1c_mri"]
+                if branch_present["mod_a"]
                 else zero_slot
             )
             clin_slot = (
                 np.ones_like(crop_img.array, dtype=np.float32) * 0.5
-                if branch_present["clinical_history"]
+                if branch_present["clinical"]
                 else np.zeros_like(crop_img.array, dtype=np.float32)
             )
             stacked = np.stack(
                 [
-                    t1c_slot,
-                    _ov_arr("flair_mri"),
-                    _ov_arr("rcbv_perfusion"),
+                    mod_a_slot,
+                    _ov_arr("mod_b"),
+                    _ov_arr("mod_c"),
                     clin_slot,
                 ],
                 axis=0,
@@ -3016,7 +3012,7 @@ class StudioWorkspace:
                 if self._require_multimodal_case_compatible(cid, bundle, adapter) is not None:
                     eff_mods = self._effective_active_modalities(cid, bundle)
                     effective_modalities_by_case[cid] = {
-                        k: eff_mods[k] for k in _BRAIN_FUSION_BRANCHES
+                        k: eff_mods[k] for k in _MULTIMODAL_FUSION_BRANCHES
                     }
                 model_in, crop_geom, ref_crop, crop_slices, _mid_s, was_cropped, crop_shape = (
                     self._model_input_with_slices(bundle, adapter, active_modalities=eff_mods)
@@ -3353,8 +3349,8 @@ class StudioWorkspace:
             bundle = self._session.cases[cid]
             adapter_a = self._adapters[model_a_key]
             adapter_b = self._adapters[model_b_key]
-            is_mm_a = _is_brain_fusion_adapter(adapter_a)
-            is_mm_b = _is_brain_fusion_adapter(adapter_b)
+            is_mm_a = _is_multimodal_fusion_adapter(adapter_a)
+            is_mm_b = _is_multimodal_fusion_adapter(adapter_b)
             if is_mm_a != is_mm_b:
                 raise CapabilityError(
                     "compatible_model_input",
@@ -3376,7 +3372,7 @@ class StudioWorkspace:
             if is_mm_b and branch_present is not None:
                 cast(Any, adapter_b).module.active_branches = {
                     k: bool(branch_present[k] and eff_mods.get(k, False))
-                    for k in _BRAIN_FUSION_BRANCHES
+                    for k in _MULTIMODAL_FUSION_BRANCHES
                 }
 
             def _safe_predict(adp: ModelAdapter, key: str) -> PredictionBundle:
@@ -3538,8 +3534,8 @@ class StudioWorkspace:
             cid = self._require_imaging_case(case_id)
             bundle = self._session.cases[cid]
             adapter = self.active_adapter
-            is_mm = _is_brain_fusion_adapter(adapter)
-            branch_present, branch_provenance = _brain_branch_availability(bundle)
+            is_mm = _is_multimodal_fusion_adapter(adapter)
+            branch_present, branch_provenance = _multimodal_branch_availability(bundle)
             compatible = any(branch_present.values()) if is_mm else True
             if is_mm and not compatible:
                 crop_img, _ref, _crop_slices, mid_s = _extract_model_crop(bundle)
@@ -3561,11 +3557,11 @@ class StudioWorkspace:
                     "branch_provenance": branch_provenance,
                     "branch_simulated": {
                         k: branch_provenance[k] == "synthetic_broadcast_tensor"
-                        for k in _BRAIN_FUSION_BRANCHES
+                        for k in _MULTIMODAL_FUSION_BRANCHES
                     },
                     "compatible_with_case": False,
-                    "active_branches": {k: False for k in _BRAIN_FUSION_BRANCHES},
-                    "branch_norms": {k: 0.0 for k in _BRAIN_FUSION_BRANCHES},
+                    "active_branches": {k: False for k in _MULTIMODAL_FUSION_BRANCHES},
+                    "branch_norms": {k: 0.0 for k in _MULTIMODAL_FUSION_BRANCHES},
                     "cls_probs": None,
                     "crop_shape": list(crop_shape),
                     "was_cropped": was_cropped,
@@ -3660,7 +3656,7 @@ class StudioWorkspace:
                 "branch_simulated": (
                     {
                         k: branch_provenance[k] == "synthetic_broadcast_tensor"
-                        for k in _BRAIN_FUSION_BRANCHES
+                        for k in _MULTIMODAL_FUSION_BRANCHES
                     }
                     if is_mm
                     else None
@@ -3987,16 +3983,16 @@ class StudioWorkspace:
                         f"active_modalities[{raw_k!r}] must be a bool, got {type(raw_v).__name__}."
                     )
 
-            unknown_branches = sorted(set(active_modalities) - set(_BRAIN_FUSION_BRANCHES))
+            unknown_branches = sorted(set(active_modalities) - set(_MULTIMODAL_FUSION_BRANCHES))
             if unknown_branches:
                 raise InputError(
                     f"Unknown multimodal branch(es) {unknown_branches}; expected subset of "
-                    f"{list(_BRAIN_FUSION_BRANCHES)}."
+                    f"{list(_MULTIMODAL_FUSION_BRANCHES)}."
                 )
 
             current = self._effective_active_modalities(case_id, bundle)
             requested: dict[str, bool] = {}
-            for k in _BRAIN_FUSION_BRANCHES:
+            for k in _MULTIMODAL_FUSION_BRANCHES:
                 if k in active_modalities:
                     want_on = active_modalities[k]
                     if want_on and not branch_present[k]:
@@ -4036,9 +4032,9 @@ class StudioWorkspace:
                 "active_branches": dict(mod.active_branches),
                 "branch_norms": sub_norms,
                 "fusion_l2_shift": float(np.linalg.norm(sub_vec - full_vec)),
-                "baseline_recurrence_prob": float(full_cls[1]),
-                "intervened_recurrence_prob": float(sub_cls[1]),
-                "recurrence_prob_delta": float(sub_cls[1] - full_cls[1]),
+                "baseline_class1_prob": float(full_cls[1]),
+                "intervened_class1_prob": float(sub_cls[1]),
+                "class1_prob_delta": float(sub_cls[1] - full_cls[1]),
                 "baseline_mean_seg_prob": float(np.mean(full_prob)),
                 "intervened_mean_seg_prob": float(np.mean(sub_prob)),
                 "seg_prob_delta": float(np.mean(diff_vol)),

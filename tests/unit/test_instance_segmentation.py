@@ -858,3 +858,108 @@ def test_match_record_type_exports() -> None:
     )
     assert record.to_dict()["surface_dice_mm"] == {"1 mm": 0.9}
     assert isinstance(record.surface_dice_mm, type(res.mean_matched_surface_dice_mm))
+
+
+def test_aggregate_cohort_instance_segmentation_patient_clustered_bootstrap() -> None:
+    shape = (8, 8, 8)
+    perfect = evaluate_instance_segmentation(
+        _mask(_block((1, 1, 1, 2, 2, 2), shape)),
+        _mask(_block((1, 1, 1, 2, 2, 2), shape)),
+    )
+    partial_ref = np.zeros(shape, dtype=np.bool_)
+    _place(partial_ref, (1, 1, 1, 2, 2, 2))
+    _place(partial_ref, (5, 5, 5, 2, 2, 2))
+    partial_pred = _block((1, 1, 1, 2, 2, 2), shape)
+    partial = evaluate_instance_segmentation(_mask(partial_pred), _mask(partial_ref))
+    missed = evaluate_instance_segmentation(
+        _mask(np.zeros(shape, dtype=np.bool_)),
+        _mask(_block((1, 1, 1, 2, 2, 2), shape)),
+    )
+
+    # Backward compatibility: patient_ids=None, n_bootstrap=None -> no CIs, n_patients=None.
+    plain = aggregate_cohort_instance_segmentation([("c0", perfect), ("c1", missed)])
+    assert plain.n_patients is None
+    assert plain.f1_score_ci_low is None
+    assert plain.f1_score_ci_high is None
+    assert plain.mean_penalized_instance_dice_ci_low is None
+    assert plain.mean_penalized_instance_dice_ci_high is None
+    assert plain.to_dict()["n_patients"] is None
+
+    # 20 patients x 5 duplicated rows = 100 cases.
+    pattern = [perfect, partial, missed]
+    case_results: list[tuple[str, InstanceSegmentationResult]] = []
+    pid_map: dict[str, str] = {}
+    pid_seq: list[str] = []
+    for p_idx in range(20):
+        res_p = pattern[p_idx % 3]
+        pid = f"PAT_{p_idx:02d}"
+        for r_idx in range(5):
+            cid = f"CASE_{p_idx:02d}_{r_idx}"
+            case_results.append((cid, res_p))
+            pid_map[cid] = pid
+            pid_seq.append(pid)
+
+    unclustered = aggregate_cohort_instance_segmentation(
+        case_results, n_bootstrap=500, ci_level=0.95, seed=7
+    )
+    clustered_map = aggregate_cohort_instance_segmentation(
+        case_results, patient_ids=pid_map, n_bootstrap=500, ci_level=0.95, seed=7
+    )
+    clustered_seq = aggregate_cohort_instance_segmentation(
+        case_results, patient_ids=pid_seq, n_bootstrap=500, ci_level=0.95, seed=7
+    )
+    assert clustered_map == clustered_seq
+    assert clustered_map.n_cases == 100
+    assert clustered_map.n_patients == 20
+    assert clustered_map.f1_score == pytest.approx(unclustered.f1_score)
+    assert clustered_map.mean_penalized_instance_dice == pytest.approx(
+        unclustered.mean_penalized_instance_dice
+    )
+    assert clustered_map.f1_score_ci_low is not None
+    assert clustered_map.f1_score_ci_high is not None
+    assert unclustered.f1_score_ci_low is not None
+    assert unclustered.f1_score_ci_high is not None
+    assert (clustered_map.f1_score_ci_high - clustered_map.f1_score_ci_low) > (
+        unclustered.f1_score_ci_high - unclustered.f1_score_ci_low
+    )
+    assert clustered_map.mean_penalized_instance_dice_ci_low is not None
+    assert clustered_map.mean_penalized_instance_dice_ci_high is not None
+    assert unclustered.mean_penalized_instance_dice_ci_low is not None
+    assert unclustered.mean_penalized_instance_dice_ci_high is not None
+    assert (
+        clustered_map.mean_penalized_instance_dice_ci_high
+        - clustered_map.mean_penalized_instance_dice_ci_low
+    ) > (
+        unclustered.mean_penalized_instance_dice_ci_high
+        - unclustered.mean_penalized_instance_dice_ci_low
+    )
+    decoded = json.loads(json.dumps(clustered_map.to_dict(), allow_nan=False))
+    assert decoded["n_patients"] == 20
+
+    # Single patient cluster leaves CIs None cleanly.
+    single_pat = aggregate_cohort_instance_segmentation(
+        [("c0", perfect), ("c1", partial)], patient_ids={"c0": "P0", "c1": "P0"}
+    )
+    assert single_pat.n_patients == 1
+    assert single_pat.f1_score_ci_low is None
+
+    # Validation guards.
+    with pytest.raises(InputError, match="missing entry"):
+        aggregate_cohort_instance_segmentation([("c0", perfect)], patient_ids={"other": "P0"})
+    with pytest.raises(InputError, match="length"):
+        aggregate_cohort_instance_segmentation([("c0", perfect)], patient_ids=["P0", "P1"])
+    with pytest.raises(InputError, match="scalar string"):
+        aggregate_cohort_instance_segmentation([("c0", perfect)], patient_ids="P0")
+    with pytest.raises(InputError, match="non-empty string"):
+        aggregate_cohort_instance_segmentation([("c0", perfect)], patient_ids=["  "])
+    with pytest.raises(InputError, match="Mapping"):
+        aggregate_cohort_instance_segmentation(
+            [("c0", perfect)],
+            patient_ids=123,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ContractViolationError, match="n_bootstrap"):
+        aggregate_cohort_instance_segmentation([("c0", perfect)], n_bootstrap=5)
+    with pytest.raises(ContractViolationError, match="seed"):
+        aggregate_cohort_instance_segmentation([("c0", perfect)], seed=-1)
+    with pytest.raises(ContractViolationError, match="ci_level"):
+        aggregate_cohort_instance_segmentation([("c0", perfect)], ci_level=1.0)

@@ -282,6 +282,72 @@ def test_compute_classification_curves_and_bootstrap_ci_analytical() -> None:
     with pytest.raises(ContractViolationError, match="seed"):
         bootstrap_classification_ci(y_boot, s_boot, seed=True)
 
+    # Backward compatibility when patient_ids=None
+    assert ci_a.clustered is False
+    assert ci_a.n_clusters is None
+
+    # 20-patient x 5-row duplicated cohort: clustered CIs must be strictly wider than unclustered.
+    base_y = np.array([0] * 10 + [1] * 10, dtype=np.int64)
+    base_s = np.array(
+        [
+            0.10,
+            0.18,
+            0.25,
+            0.35,
+            0.42,
+            0.48,
+            0.55,
+            0.60,
+            0.30,
+            0.22,
+            0.38,
+            0.45,
+            0.52,
+            0.58,
+            0.65,
+            0.72,
+            0.78,
+            0.84,
+            0.88,
+            0.93,
+        ],
+        dtype=np.float64,
+    )
+    dup_y = np.repeat(base_y, 5)
+    dup_s = np.repeat(base_s, 5)
+    dup_pids = np.repeat([f"PAT_{i:02d}" for i in range(20)], 5)
+
+    ci_unclustered = bootstrap_classification_ci(dup_y, dup_s, n_bootstrap=500, seed=42)
+    ci_clustered = bootstrap_classification_ci(
+        dup_y, dup_s, patient_ids=dup_pids, n_bootstrap=500, seed=42
+    )
+    ci_clustered_2 = bootstrap_classification_ci(
+        dup_y, dup_s, patient_ids=dup_pids, n_bootstrap=500, seed=42
+    )
+    assert ci_clustered == ci_clustered_2
+    assert ci_clustered.clustered is True
+    assert ci_clustered.n_clusters == 20
+    assert ci_clustered.auroc == pytest.approx(ci_unclustered.auroc or 0.0)
+    assert ci_clustered.auroc_ci_low is not None
+    assert ci_clustered.auroc_ci_high is not None
+    assert ci_unclustered.auroc_ci_low is not None
+    assert ci_unclustered.auroc_ci_high is not None
+    assert (ci_clustered.auroc_ci_high - ci_clustered.auroc_ci_low) > (
+        unclustered_auroc_w := (ci_unclustered.auroc_ci_high - ci_unclustered.auroc_ci_low)
+    )
+    assert unclustered_auroc_w >= 0.0
+    assert ci_clustered.auprc_ci_low is not None
+    assert ci_clustered.auprc_ci_high is not None
+    assert ci_unclustered.auprc_ci_low is not None
+    assert ci_unclustered.auprc_ci_high is not None
+    assert (ci_clustered.auprc_ci_high - ci_clustered.auprc_ci_low) > (
+        ci_unclustered.auprc_ci_high - ci_unclustered.auprc_ci_low
+    )
+
+    # Single-class cohort still validates patient_ids strictly.
+    with pytest.raises(InputError, match="patient_ids"):
+        bootstrap_classification_ci([1, 1, 1], [0.2, 0.4, 0.9], patient_ids=["P1"])
+
 
 def test_compute_kaplan_meier_analytical_ties_greenwood_and_edges() -> None:
     import json

@@ -38,8 +38,8 @@ function contrastRatio(hexA: string, hexB: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const BRAIN_OVERVIEW: OverviewPayload = {
-  title: "Brain SRS Multimodal (Synthetic)",
+const MM_OVERVIEW: OverviewPayload = {
+  title: "Multimodal Phantom (Synthetic)",
   is_synthetic_demo: true,
   session_mode: "imaging",
   has_imaging: true,
@@ -48,11 +48,11 @@ const BRAIN_OVERVIEW: OverviewPayload = {
   n_tabular_samples: 0,
   cases: [
     {
-      case_id: "BRAIN_01",
+      case_id: "MM_01",
       shape: [8, 16, 16],
       spacing_mm: [1.5, 1.0, 1.0],
       coordinate_system: "LPS",
-      intensity_unit: "norm_t1c",
+      intensity_unit: "norm_mod_a",
       available_reference_masks: ["gtv"],
       default_reference_mask_key: "gtv",
       has_prediction_mask: true,
@@ -60,7 +60,7 @@ const BRAIN_OVERVIEW: OverviewPayload = {
       available_overlays: {},
     },
   ],
-  model_spec: { name: "brain_multimodal_fusion", framework: "pytorch", task: "multitask" },
+  model_spec: { name: "multimodal_fusion_net", framework: "pytorch", task: "multitask" },
   has_cohort: true,
   has_graph: true,
   has_channels: true,
@@ -74,7 +74,7 @@ const BRAIN_OVERVIEW: OverviewPayload = {
 };
 
 const DICOM_OVERVIEW: OverviewPayload = {
-  ...BRAIN_OVERVIEW,
+  ...MM_OVERVIEW,
   title: "External DICOM Study",
   is_synthetic_demo: false,
   cases: [
@@ -94,7 +94,7 @@ const DICOM_OVERVIEW: OverviewPayload = {
 };
 
 const STATUS: WorkspaceStatusPayload = {
-  preset_key: "brain_rn_multimodal",
+  preset_key: "multimodal_demo",
   session_mode: "imaging",
   has_imaging: true,
   available_presets: [],
@@ -103,7 +103,7 @@ const STATUS: WorkspaceStatusPayload = {
   available_models: [
     {
       key: "multimodal_fusion",
-      name: "brain_multimodal_fusion",
+      name: "multimodal_fusion_net",
       framework: "pytorch",
       capabilities: ["predict", "activations", "probabilities"],
       is_demo_adapter: true,
@@ -142,28 +142,28 @@ function makeExplorerPayload(caseId: string, modelKey: string): ExplorerOverview
     model_spec: { name: modelKey, framework: "pytorch", task: "segmentation" },
     is_multimodal: isMultimodal,
     modalities_present: isMultimodal
-      ? { t1c_mri: true, flair_mri: true, rcbv_perfusion: false, clinical_history: true }
+      ? { mod_a: true, mod_b: true, mod_c: false, clinical: true }
       : { ct: true },
     branch_present: isMultimodal
-      ? { t1c_mri: true, flair_mri: true, rcbv_perfusion: false, clinical_history: true }
+      ? { mod_a: true, mod_b: true, mod_c: false, clinical: true }
       : null,
     branch_provenance: isMultimodal
       ? {
-          t1c_mri: "primary_image",
-          flair_mri: "overlay",
-          rcbv_perfusion: "missing",
-          clinical_history: "synthetic_broadcast_tensor",
+          mod_a: "primary_image",
+          mod_b: "overlay",
+          mod_c: "missing",
+          clinical: "synthetic_broadcast_tensor",
         }
       : null,
     branch_simulated: isMultimodal
-      ? { t1c_mri: false, flair_mri: false, rcbv_perfusion: false, clinical_history: true }
+      ? { mod_a: false, mod_b: false, mod_c: false, clinical: true }
       : null,
     compatible_with_case: true,
     active_branches: isMultimodal
-      ? { t1c_mri: true, flair_mri: true, rcbv_perfusion: false, clinical_history: true }
+      ? { mod_a: true, mod_b: true, mod_c: false, clinical: true }
       : null,
     branch_norms: isMultimodal
-      ? { t1c_mri: 2.5, flair_mri: 1.8, rcbv_perfusion: 0.0, clinical_history: 0.5 }
+      ? { mod_a: 2.5, mod_b: 1.8, mod_c: 0.0, clinical: 0.5 }
       : null,
     cls_probs: isMultimodal ? [0.62, 0.38] : null,
     crop_shape: [4, 8, 8],
@@ -189,13 +189,13 @@ function makeExplorerPayload(caseId: string, modelKey: string): ExplorerOverview
 }
 
 describe("m04 pre-merge polish regressions", () => {
-  it("computes effectiveCaseId synchronously so replacing BRAIN_01 with DICOM_CASE_01 emits zero requests for stale BRAIN_01 (UC-021 / UI-022)", async () => {
+  it("computes effectiveCaseId synchronously so replacing MM_01 with DICOM_CASE_01 emits zero requests for stale MM_01 (UC-021 / UI-022)", async () => {
     const requestedUrls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       requestedUrls.push(url);
-      if (url.includes("case_id=BRAIN_01")) {
-        return new Response(JSON.stringify(makeExplorerPayload("BRAIN_01", "multimodal_fusion")), {
+      if (url.includes("case_id=MM_01")) {
+        return new Response(JSON.stringify(makeExplorerPayload("MM_01", "multimodal_fusion")), {
           status: 200,
         });
       }
@@ -210,7 +210,7 @@ describe("m04 pre-merge polish regressions", () => {
 
     const { rerender } = render(
       <NeuralExplorerView
-        overview={BRAIN_OVERVIEW}
+        overview={MM_OVERVIEW}
         status={STATUS}
         hasImaging={true}
         datasetReloadToken={0}
@@ -219,7 +219,7 @@ describe("m04 pre-merge polish regressions", () => {
     );
 
     await waitFor(() => {
-      expect(requestedUrls).toContain("/api/explorer/overview?case_id=BRAIN_01");
+      expect(requestedUrls).toContain("/api/explorer/overview?case_id=MM_01");
     });
 
     // Clear recorded URLs and switch dataset to DICOM_CASE_01 while NeuralExplorerView stays mounted
@@ -238,7 +238,7 @@ describe("m04 pre-merge polish regressions", () => {
       expect(requestedUrls).toContain("/api/explorer/overview?case_id=DICOM_CASE_01");
     });
 
-    expect(requestedUrls.filter((u) => u.includes("BRAIN_01"))).toHaveLength(0);
+    expect(requestedUrls.filter((u) => u.includes("MM_01"))).toHaveLength(0);
     expect(screen.getByLabelText("Select imaging case")).toHaveValue("DICOM_CASE_01");
   });
 
@@ -247,28 +247,28 @@ describe("m04 pre-merge polish regressions", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.startsWith("/api/explorer/overview")) {
-        return new Response(JSON.stringify(makeExplorerPayload("BRAIN_01", "multimodal_fusion")), {
+        return new Response(JSON.stringify(makeExplorerPayload("MM_01", "multimodal_fusion")), {
           status: 200,
         });
       }
       if (url === "/api/explorer/multimodal-probe") {
         return new Response(
           JSON.stringify({
-            case_id: "BRAIN_01",
+            case_id: "MM_01",
             active_branches: {
-              t1c_mri: true,
-              flair_mri: false,
-              rcbv_perfusion: false,
-              clinical_history: true,
+              mod_a: true,
+              mod_b: false,
+              mod_c: false,
+              clinical: true,
             },
             branch_norms: {
-              t1c_mri: 2.5,
-              flair_mri: 0.0,
-              rcbv_perfusion: 0.0,
-              clinical_history: 0.5,
+              mod_a: 2.5,
+              mod_b: 0.0,
+              mod_c: 0.0,
+              clinical: 0.5,
             },
             fusion_l2_shift: 1.8,
-            recurrence_prob_delta: -0.05,
+            class1_prob_delta: -0.05,
             seg_prob_delta: -0.02,
           }),
           { status: 200 },
@@ -279,7 +279,7 @@ describe("m04 pre-merge polish regressions", () => {
 
     render(
       <NeuralExplorerView
-        overview={BRAIN_OVERVIEW}
+        overview={MM_OVERVIEW}
         status={STATUS}
         hasImaging={true}
         onOpenLoadData={vi.fn()}
@@ -287,24 +287,24 @@ describe("m04 pre-merge polish regressions", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("branch-status-badge-flair_mri")).toHaveTextContent("PRESENT");
-      expect(screen.getByTestId("branch-status-badge-rcbv_perfusion")).toHaveTextContent(
+      expect(screen.getByTestId("branch-status-badge-mod_b")).toHaveTextContent("PRESENT");
+      expect(screen.getByTestId("branch-status-badge-mod_c")).toHaveTextContent(
         "MISSING/UNAVAILABLE",
       );
     });
 
-    const flairCheckbox = screen.getByRole("checkbox", { name: /flair_mri/i });
-    expect(flairCheckbox).toBeChecked();
-    await user.click(flairCheckbox);
+    const modBCheckbox = screen.getByRole("checkbox", { name: /mod_b/i });
+    expect(modBCheckbox).toBeChecked();
+    await user.click(modBCheckbox);
 
     await waitFor(() => {
-      const flairBadge = screen.getByTestId("branch-status-badge-flair_mri");
-      expect(flairBadge).toHaveTextContent("GATED OFF");
-      expect(flairBadge.className).toContain("border-dashed");
-      expect(flairBadge.closest("div")).toHaveTextContent("L2 norm: 0.000");
+      const modBBadge = screen.getByTestId("branch-status-badge-mod_b");
+      expect(modBBadge).toHaveTextContent("GATED OFF");
+      expect(modBBadge.className).toContain("border-dashed");
+      expect(modBBadge.closest("div")).toHaveTextContent("L2 norm: 0.000");
       // Other checked branch remains PRESENT; absent branch remains MISSING/UNAVAILABLE
-      expect(screen.getByTestId("branch-status-badge-t1c_mri")).toHaveTextContent("PRESENT");
-      expect(screen.getByTestId("branch-status-badge-rcbv_perfusion")).toHaveTextContent(
+      expect(screen.getByTestId("branch-status-badge-mod_a")).toHaveTextContent("PRESENT");
+      expect(screen.getByTestId("branch-status-badge-mod_c")).toHaveTextContent(
         "MISSING/UNAVAILABLE",
       );
     });

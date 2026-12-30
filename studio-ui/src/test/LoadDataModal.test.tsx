@@ -10,7 +10,7 @@ const BASE_STATUS: WorkspaceStatusPayload = {
   has_imaging: true,
   available_presets: [
     { key: "rt_demo", label: "RT Thoracic Phantom", description: "Synthetic CT" },
-    { key: "brain_rn_multimodal", label: "Brain SRS Multimodal", description: "Synthetic MR" },
+    { key: "multimodal_demo", label: "Multimodal Phantom", description: "Synthetic multimodal" },
   ],
   active_model_key: "pytorch_3d_cnn",
   active_model_compatible: true,

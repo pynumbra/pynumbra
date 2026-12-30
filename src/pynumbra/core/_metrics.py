@@ -21,6 +21,7 @@ __all__ = [
     "brier_score",
     "clip_probabilities",
     "compute_binned_calibration",
+    "draw_bootstrap_indices",
     "find_exact_duplicate_columns",
     "fit_calibration_intercept",
     "fit_logistic_recalibration_2d",
@@ -34,11 +35,13 @@ __all__ = [
     "paired_bootstrap_auroc_diff",
     "paired_bootstrap_brier_diff",
     "point_set_nearest_distances",
+    "prepare_bootstrap_clusters",
     "sigmoid",
     "spearman_rank_correlation",
     "step_auprc",
     "stratified_mann_whitney_pvalue",
     "tie_aware_auroc",
+    "validate_nonempty_str_1d",
 ]
 
 
@@ -1394,6 +1397,78 @@ def _prepare_bootstrap_clusters(
         np.flatnonzero(pids == pid).astype(np.int64, copy=False) for pid in unique_pids
     ]
     return cluster_indices, len(cluster_indices), True
+
+
+def validate_nonempty_str_1d(values: Any, expected_len: int, name: str) -> NDArray[np.str_]:
+    """Validate a 1D array of non-empty strings matching ``expected_len``.
+
+    Parameters
+    ----------
+    values : array_like
+        1D sequence or array of non-empty string values.
+    expected_len : int
+        Required length along axis 0.
+    name : str
+        Argument name used in error messages.
+
+    Returns
+    -------
+    numpy.ndarray
+        1D stripped Unicode string array of length ``expected_len``.
+    """
+    return _validate_nonempty_str_1d(values, expected_len, name)
+
+
+def prepare_bootstrap_clusters(
+    n_samples: int,
+    patient_ids: NDArray[Any] | Sequence[str] | None,
+) -> tuple[list[NDArray[np.int64]], int, bool]:
+    """Canonicalize optional patient IDs into sorted cluster row-index arrays.
+
+    Delegates directly to :func:`_prepare_bootstrap_clusters`.
+
+    Parameters
+    ----------
+    n_samples : int
+        Total number of aligned observations.
+    patient_ids : Sequence[str] | numpy.ndarray | None
+        Optional 1D non-empty patient identifiers aligned with observations.
+
+    Returns
+    -------
+    tuple[list[numpy.ndarray], int, bool]
+        ``(cluster_indices, n_clusters, clustered)``.
+    """
+    return _prepare_bootstrap_clusters(n_samples, patient_ids)
+
+
+def draw_bootstrap_indices(
+    rng: np.random.Generator,
+    cluster_indices: list[NDArray[np.int64]],
+    n_clusters: int,
+    clustered: bool,
+) -> NDArray[np.int64]:
+    """Draw one bootstrap replicate of row indices (cluster-level when enabled).
+
+    Delegates directly to :func:`_draw_bootstrap_indices`.
+
+    Parameters
+    ----------
+    rng : numpy.random.Generator
+        Deterministic random number generator.
+    cluster_indices : list[numpy.ndarray]
+        Row-index arrays per unique patient cluster.
+    n_clusters : int
+        Number of clusters (or samples when ``clustered=False``).
+    clustered : bool
+        Whether to resample at the patient cluster level.
+
+    Returns
+    -------
+    numpy.ndarray
+        1D ``int64`` index array for one bootstrap replicate.
+    """
+    return _draw_bootstrap_indices(rng, cluster_indices, n_clusters, clustered)
 
 
 def _draw_bootstrap_indices(
