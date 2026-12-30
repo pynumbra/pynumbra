@@ -10,7 +10,7 @@ By the end of this walkthrough you will have:
 4. Evaluated candidate segmentations by physical target size (`evaluate_instance_segmentation`).
 5. Stress-tested `±2.0 mm` isotropic contour sensitivity on an anisotropic grid (`perturb_mask_mm`).
 
-> **Research Use Only (`0.1.0.dev0`):** All volumes and masks in this tutorial are synthetic geometric test objects.
+> **Research Use Only (`0.1.0`):** All volumes and masks in this tutorial are synthetic geometric test objects.
 
 ## Step 1 — Generate and Validate a Synthetic CT via CLI
 

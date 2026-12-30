@@ -56,7 +56,7 @@ Output:
 
 ```text
 file_sha256[:12]: fcc7c69132d9 combined[:12]: f509270186b1
-env python: 3.11.18 pynumbra: 0.1.0.dev0
+env python: 3.11.18 pynumbra: 0.1.0
 ```
 
 ## 2. Build and Atomically Write Deterministic `RunManifest` Artifacts

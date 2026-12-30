@@ -1,6 +1,6 @@
 # Release Process
 
-> **Current status:** PyNumbra (`0.1.0.dev0`) is **NOT** approved for publication and has **NOT** been published to PyPI or TestPyPI.
+> **Current status:** PyNumbra `0.1.0` release preparation is underway on `release/v0.1.0-prep`. It has **NOT** yet been published to PyPI or TestPyPI and awaits TestPyPI verification and owner publication.
 
 ## Versioning Policy
 
@@ -8,12 +8,8 @@ PyNumbra follows **PEP 440** for development/pre-release tags and **pre-1.0 Sema
 
 | Version Stage | Scope & Stability | Trigger Criteria |
 | --- | --- | --- |
-| `0.1.0.dev0` → `0.1.0` | **Initial Release Candidate** — Core spatial contracts, DICOM CT/RT ingestion, resampling, Slicer/NIfTI interchange, TCIA discovery, CLI, and `CaseManifest`. | Owner review complete, pre-release checklist green, TestPyPI smoke install verified. |
-| `0.2.0` | **Segmentation, Introspection & Attribution** — Grouped splits, `ModelSpec`/capability negotiation, PyTorch hooks/gradients, 3D segmentation metrics, cohort clustered CIs, Integrated Gradients, controlled occlusion, uncertainty/calibration, `RunManifest`, and public DICOM corpus hardening. | Public DICOM edge-case fixes and `MONAI` / `nnU-Net v2` inference parity spikes validated. |
-| `0.3.0` | **Tabular, Radiomics, Genomics / Multi-Omics & Fusion** — `FeatureTable`, `MultimodalCase` (first-class missing modalities), `scikit-learn`/`XGBoost`/`PyRadiomics`/`SHAP` adapters, classification & survival metrics, multi-head models. | Cross-modal & multi-omic benchmarks pass leakage and missing-modality checks. |
-| `0.4.0` | **Dose Prediction & Longitudinal / Adaptive RT** — Regional dose contracts, DVH endpoint error metrics, multi-timepoint case graphs, deformation/registration QC. | Analytical/public dose & longitudinal registration benchmarks pass. |
-| `0.5.0` | **Clinical NLP Evidence Auditing & Failure Discovery** — Extraction schemas, retrieval/evidence-span tracing, representation analysis (PCA/UMAP/CKA), stability-checked failure discovery. | Evidence-grounding and synthetic extraction benchmarks pass. |
-| `0.6.0` | **Deep Model Exploration & PyNumbra Studio (implemented on `main`)** — Executed computation graph tracing (`torch.fx`/hooks), channel diagnostics, checkpoint comparison, and the local browser workbench over the Python engine (including Track A/B cohort audit and survival views under `schema_version: "2.0"`). | Zero-reimplementation parity between Python CLI/API and Studio UI verified. |
+| `0.1.0` | **Initial Public PyPI Release (Alpha)** — Ships the implemented `v0.1`–`v0.6` and ADR-0021–0029 foundations on `main`: core spatial/tabular/multi-omic contracts, DICOM CT/RT/MR/PET/CBCT/SEG ingestion, NIfTI/3D Slicer interchange, TCIA discovery, model adapters & introspection, evaluation & survival/DCA/recalibration auditing, `AuditReport`/`RunManifest`/`CaseManifest`, CLI, and offline PyNumbra Studio. | Owner review complete, pre-release checklist green, TestPyPI smoke install verified, GitHub Release published. |
+| `0.2.x` – `0.6.x` | **Subsequent Minor Milestones** — Hardening against eclectic public DICOM/RT collections, native `nnU-Net v2` preprocessing parity benchmarks, additional optional adapters (`XGBoost`, `PyRadiomics`, `SHAP`, `Transformers`/LLMs), `DICOM REG`, multi-timepoint adaptive RT benchmarks, and Studio workflow extensions. | Feature benchmarks pass leakage, parity, and provenance checks. |
 | `1.0.0` | **Stable Research Framework** — Frozen public v1 API contracts, community plugin conformance suite, multi-modality benchmarks. | Sustained multi-project stability and external reproduction. |
 
 Patch versions (`0.x.y`) are reserved for backwards-compatible bug fixes and documentation corrections within a minor milestone. See the [Roadmap](https://github.com/pynumbra/pynumbra/blob/main/ROADMAP.md) for detailed scope and fallback principles.
@@ -21,11 +17,16 @@ Patch versions (`0.x.y`) are reserved for backwards-compatible bug fixes and doc
 ## Pre-Release Checklist (Owner Approval Required)
 
 - [x] Ownership, institutional IP separation policy, personal author email (`pyproject.toml`), and Apache-2.0 license clearance completed (`docs/project/ip-and-boundaries.md`).
+- [x] Bundled `studio-ui` third-party notices documented in `THIRD_PARTY_NOTICES.md` and included in `pyproject.toml` `license-files`.
+- [x] Sdist exclusions hardened (`docs/_build`, `docs/_generated`, `.ipynb_checkpoints`, gitignored local tooling) and verified by `scripts/check_dist.py`.
+- [x] GitHub Actions in `.github/workflows/release.yml` pinned to full commit SHAs.
+- [x] Version bumped to `0.1.0` in `pyproject.toml`, `uv.lock` refreshed, `CITATION.cff` updated, and `[0.1.0] - 2026-12-30` cut in `CHANGELOG.md`.
 - [x] All CI checks pass on `main` (Ruff, Pyright strict, Python 3.11–3.15 matrix, >= 90% branch coverage, SimpleITK reference parity, min-versions, clean wheel install).
 - [x] Documentation site live at `https://docs.pynumbra.org/` with HTTPS enforced via GitHub Pages.
-- [ ] Owner reviews full code diff, architecture docs, completes the Notebook 01 learning exercise (`examples/notebooks/01_dicom_ct_geometry.ipynb`), and approves `0.1.0` release.
-- [ ] Bump version in `pyproject.toml` from `0.1.0.dev0` to `0.1.0`, update `uv.lock` (`uv lock`), and move `[Unreleased]` entries in `CHANGELOG.md` into `[0.1.0] - YYYY-MM-DD`.
-- [ ] Verify clean build locally: `rm -rf dist && uv build && uv run twine check --strict dist/* && uv run python scripts/check_dist.py dist && python3 scripts/verify_wheel.py --dist dist --python 3.11`.
+- [ ] Owner reviews `release/v0.1.0-prep`, merges to `main`, and approves `0.1.0` release.
+- [ ] Verify clean build & isolated wheel install: `rm -rf /tmp/pynumbra_release_check && uv build --no-sources --out-dir /tmp/pynumbra_release_check && uv run twine check --strict /tmp/pynumbra_release_check/* && uv run python scripts/check_dist.py /tmp/pynumbra_release_check && uv run python scripts/verify_wheel.py --dist /tmp/pynumbra_release_check --python 3.11`.
+- [ ] TestPyPI dry run via `workflow_dispatch` (`target: testpypi`) verified in a fresh venv.
+- [ ] Tag `v0.1.0` pushed and GitHub Release published to trigger Trusted Publishing to PyPI.
 
 ## GitHub & PyPI Trusted Publishing Setup (One-Time Manual Owner Steps)
 

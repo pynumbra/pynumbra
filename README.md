@@ -1,25 +1,21 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/_static/logo-light.svg">
-  <img alt="PyNumbra" src="docs/_static/logo-light.svg" width="280">
-</picture>
+<img alt="PyNumbra" src="https://raw.githubusercontent.com/pynumbra/pynumbra/v0.1.0/docs/_static/logo-light.svg" width="280">
 
 [![CI](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml/badge.svg)](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-docs.pynumbra.org-0A7EA4?logo=readthedocs&logoColor=white)](https://docs.pynumbra.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0.dev0%20(pre--release)-orange)](CHANGELOG.md)
-[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](pyproject.toml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
-[Licences and notices](docs/architecture/dependency-strategy.md)
+[![Version](https://img.shields.io/badge/version-0.1.0-blue)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/LICENSE)
+[Licenses and notices](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/architecture/dependency-strategy.md)
 
 **Model-agnostic scientific software infrastructure for biomedical AI research.**
 
-> **Research Use Only — Pre-Alpha (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, and is **not** validated for clinical use. It has not yet been published to PyPI.
+> **Research Use Only — Alpha (`0.1.0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, and is **not** validated for clinical use.
 
 ## Scientific Purpose & Scope
 
 PyNumbra separates framework-independent spatial data contracts, validated medical image ingestion, capability-negotiated model execution, controlled scientific interventions, cohort evaluation, and reproducible provenance manifests from downstream ML frameworks and viewers. Its design philosophy emphasizes mathematical correctness, explicit coordinate conventions, failing loudly on invalid/unsupported geometry or capabilities, and privacy-conscious artifact tracking.
 
-### Currently Implemented (`0.1.0.dev0`)
+### Currently Implemented (`0.1.0`)
 
 - **Core contracts (`pynumbra.core`):** `SpatialGeometry`, `GeometryTolerance`, `SpatialImage`, `ProcessingStep`, `CaseRef`, `Finding` (severities incl. `error`/`critical`), `CaseRecord` (with `lesion_id`, `site_id` / `patient_stratify_labels`), `SplitAssignment`, patient-grouped & nested splits (`group_split_cases`, `group_kfold_cases`, `leave_site_out_splits`, `nested_splits`, `NestedSplitPlan`, `NestedSplitFold`), affine-preserving preprocessing (`normalize_intensity`, `compute_mask_bounding_box_mm`, `crop_spatial_image`, `crop_to_mask_mm`), multi-instance morphometry (`label_connected_components_3d`, `analyze_mask_instances`), cohort integrity auditing (`CohortRow`, `audit_cohort_integrity`), `sanitize_identifiers`, `FeatureTable` (incl. `combat_harmonize` / `CombatParameters`, out-of-sample `apply_combat`, `deduplicate_features`), `MultimodalCase`, `TimepointRecord`, `LongitudinalSeries`, `ClinicalDocument`, `EvidenceSpan`, `ExtractedClaim`, `ExtractionRecord`, `compute_displacement_jacobian`, `evaluate_registration_qc`, `lps_to_ras_points`, `compute_dvh` / `DVHResult`, `AffineTransform`, `resample_image`, `warp_image_dvf`, radiobiology (`compute_bed`, `compute_eqd2`, `accumulate_eqd2_doses`, `DoseConstraint`, `evaluate_dose_constraints`), AAPM TG-263 ROI auditing (`audit_tg263_names`, `map_roi_names`), and IBSI-aligned 3D/multimodal radiomics (`extract_radiomics_features`, `extract_multimodal_radiomics`, `build_radiomics_feature_table`, `RadiomicsResult`) with explicit `("slice", "row", "column")` axis order and DICOM LPS coordinates (mm).
 - **Artifact provenance (`pynumbra.artifacts`):** Canonical SHA-256 file and array hashing, runtime environment capture, deterministic identifier-free `CaseManifest` and `RunManifest` (`cache_key()`, status tracking) JSON export with atomic writes, and `AuditReport` compilation (`build_audit_report`, `write_audit_report_json`, `write_audit_report_markdown`, `write_audit_report_csv_dir`) with four-state reporting-checklist provenance across TRIPOD+AI, CLAIM, FUTURE-AI, and PROBAST+AI (`ADR-0028`).
@@ -31,7 +27,7 @@ PyNumbra separates framework-independent spatial data contracts, validated medic
 
 ### Long-Term Scope & Planned Ecosystem (Roadmap Highlights)
 
-While radiation oncology and volumetric CT/RT represent the first implemented vertical, PyNumbra is architected to support biomedical AI research broadly (see [Roadmap](ROADMAP.md) and [Requirements](docs/architecture/requirements.md)):
+While radiation oncology and volumetric CT/RT represent the first implemented vertical, PyNumbra is architected to support biomedical AI research broadly (see [Roadmap](https://github.com/pynumbra/pynumbra/blob/v0.1.0/ROADMAP.md) and [Requirements](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/architecture/requirements.md)):
 
 - **Additional Modalities & Multi-Omics (*Planned*):** DICOM `REG` registration objects, full 4D/longitudinal DICOM ingestion pipelines, expanded radiomics/multi-omics benchmark suites (`PyRadiomics` optional adapter, IBSI stability benchmarks), and future digital pathology (WSI) and physiological time series (EEG/ECG) with first-class missing modalities (core MR/PET/CBCT/SEG loaders, IBSI-aligned 3D/multimodal radiomics, out-of-sample ComBat harmonization, `MultimodalCase`/`FeatureTable`/`load_cbioportal_study_json`/`load_cohort_csv`, and pre-modeling cohort integrity auditing are implemented).
 - **Multi-Family & Multi-Axis Models (*Planned*):** Native `nnU-Net v2` preprocessing parity benchmarks, `XGBoost`, `SHAP`, survival frameworks, `Transformers`/LLMs, `ONNX`/remote callables, and multi-head / multi-omic fusion adapters (complementing existing `PyTorchModelAdapter`, `ScikitLearnModelAdapter`, `MonaiSlidingWindowAdapter`, `NNUNetV2Adapter`, and `MonaiBundleAdapter`).
@@ -42,9 +38,20 @@ While radiation oncology and volumetric CT/RT represent the first implemented ve
 - **Supported:** Conventional single-frame CT Image Storage (`1.2.840.10008.5.1.4.1.1.2`), `MONOCHROME2`, 16-bit integer pixels, uncompressed little-endian or RLE Lossless transfer syntaxes, uniform collinear stacks of `>= 2` slices, linear `RescaleSlope`/`RescaleIntercept` with `RescaleType` absent or `"HU"`.
 - **Rejected explicitly:** Enhanced/multiframe CT, compressed JPEG/JPEG2000 syntaxes, non-HU `RescaleType`, `ModalityLUTSequence`, gantry-tilt shear, irregular/duplicate slice positions, inconsistent dimensions/orientation/spacing/FrameOfReference, single-slice stacks, and mixed ambiguous CT series.
 
-## Installation (From Source)
+## Installation
 
-PyNumbra targets Python 3.11+ and is managed with [`uv`](https://docs.astral.sh/uv/) (PyPI release pending):
+PyNumbra targets Python 3.11+ and can be installed from PyPI with `pip` or [`uv`](https://docs.astral.sh/uv/):
+
+```sh
+pip install pynumbra
+# or with uv:
+uv add pynumbra
+
+# Include optional extras as needed:
+pip install "pynumbra[torch,nifti]"
+```
+
+### Development / From Source
 
 ```sh
 git clone https://github.com/pynumbra/pynumbra.git
@@ -160,7 +167,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write_manifest(manifest, Path(tmp) / "case.manifest.json")
 ```
 
-See [`examples/inspect_synthetic_ct.py`](examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](examples/README.md) to run the self-paced curriculum Jupyter notebooks (`01`–`14`).
+See [`examples/inspect_synthetic_ct.py`](https://github.com/pynumbra/pynumbra/blob/v0.1.0/examples/inspect_synthetic_ct.py) for a standalone script, or browse the [Examples & Interactive Notebooks Guide](https://github.com/pynumbra/pynumbra/blob/v0.1.0/examples/README.md) to run the self-paced curriculum Jupyter notebooks (`01`–`14`).
 
 ## Architecture Overview
 
@@ -184,7 +191,7 @@ imaging (core + artifacts + pydicom)     models (core + artifacts + lazy ML)
                    cli (argparse presentation layer)
 ```
 
-`core`, `artifacts`, `models`, `evaluation`, `analysis`, `viz`, and `studio` never import `pydicom` or `imaging/`. Heavyweight ML, NIfTI, TCIA, and plotting frameworks are loaded lazily only inside optional extras. See [Architecture Overview](docs/architecture/overview.md), [Coordinate Conventions](docs/architecture/coordinate-conventions.md), and [ADRs](docs/adr/README.md).
+`core`, `artifacts`, `models`, `evaluation`, `analysis`, `viz`, and `studio` never import `pydicom` or `imaging/`. Heavyweight ML, NIfTI, TCIA, and plotting frameworks are loaded lazily only inside optional extras. See [Architecture Overview](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/architecture/overview.md), [Coordinate Conventions](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/architecture/coordinate-conventions.md), and [ADRs](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/adr/README.md).
 
 ## Development & Checks
 
@@ -199,11 +206,11 @@ PYNUMBRA_REQUIRE_REFERENCE=1 uv run pytest tests/reference
 ## Documentation & Contributing
 
 - [Documentation Site (Sphinx)](https://docs.pynumbra.org/)
-- [Documentation Index](docs/README.md)
-- [Examples & Interactive Notebooks](examples/README.md)
-- [Roadmap](ROADMAP.md)
-- [Contributing Guidelines](CONTRIBUTING.md)
-- [Security Policy](SECURITY.md)
-- [Citation Metadata](CITATION.cff)
+- [Documentation Index](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/README.md)
+- [Examples & Interactive Notebooks](https://github.com/pynumbra/pynumbra/blob/v0.1.0/examples/README.md)
+- [Roadmap](https://github.com/pynumbra/pynumbra/blob/v0.1.0/ROADMAP.md)
+- [Contributing Guidelines](https://github.com/pynumbra/pynumbra/blob/v0.1.0/CONTRIBUTING.md)
+- [Security Policy](https://github.com/pynumbra/pynumbra/blob/v0.1.0/SECURITY.md)
+- [Citation Metadata](https://github.com/pynumbra/pynumbra/blob/v0.1.0/CITATION.cff)
 
-Licensed under [Apache-2.0](LICENSE) (see [IP & Institutional Boundaries](docs/project/ip-and-boundaries.md)).
+Licensed under [Apache-2.0](https://github.com/pynumbra/pynumbra/blob/v0.1.0/LICENSE) (see [Third-Party Notices](https://github.com/pynumbra/pynumbra/blob/v0.1.0/THIRD_PARTY_NOTICES.md) and [IP & Institutional Boundaries](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/project/ip-and-boundaries.md)).

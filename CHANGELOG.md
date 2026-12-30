@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-30
+
 ### Changed
 
 - Hardened cross-site patient-overlap guards, added patient-clustered bootstrap confidence intervals across classification, site evaluation, and instance-segmentation aggregation, and made the Studio multimodal demo preset domain-agnostic:
@@ -26,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `src/pynumbra/evaluation/dose.py`: `_validate_dose_pair` checks `np.isfinite` in native dtype, and `compute_gamma_index` processes in 16-slice chunks using contiguous shifted slice views and distance-sorted early stopping.
   - `src/pynumbra/artifacts/hashing.py`, `src/pynumbra/core/image.py`, `src/pynumbra/imaging/rt.py`, & `src/pynumbra/core/radiomics.py`: zero-copy `memoryview(canonical).cast("B")` hashing (guarded for empty arrays), guarded in-place `float32` normalization in `normalize_intensity` (with chunked `float64` fallback for wider dtypes or ill-conditioned affine ranges) and axis-any bbox extraction, frame-wise `float32` RTDOSE rescaling, and `np.bincount` GLCM accumulation with bit-exact IBSI-1 parity.
   - Added regression, fallback, numerical-parity, and `tracemalloc`/runtime tests in `tests/unit/test_3d_memory_and_scaling.py`.
+
+- Refreshed user-facing documentation (`README.md`, `docs/index.md`, `docs/README.md`, `docs/api.md`, architecture pages, `ROADMAP.md`, and scientific method cards) to cover ADR-0022–ADR-0027, multi-instance morphometry, cohort integrity and decision-flip auditing, external segmentation adapters, survival recalibration/site survival/survival DCA, Track A/B Studio views (`schema_version: "2.0"`), notebook 14, and current CLI flags (`--site-col`, `--survival-horizon`); added `docs/methods/signal-audit-cohort-integrity-and-decision-stability.md` and corrected stale "read-only Studio" descriptions.
+- Reconciled the `reference` dependency group, CI reference job, and `PYNUMBRA_REQUIRE_REFERENCE=1` pre-flight gate: added `lifelines>=0.30`, `nibabel>=5.0`, and `scikit-learn>=1.5` alongside `simpleitk>=2.5` in `[dependency-groups].reference`, updated the `reference` marker description, and made `tests/conftest.py` fail loudly when any required reference library is missing so no `tests/reference/` check can silently skip. Runtime dependencies remain `numpy>=2.0` and `pydicom>=3.0` only.
+- Aligned authoritative documentation, method cards, ADR-0020, and `AGENTS.md` with the implemented `m01`–`m04` and ADR-0021 codebase state:
+  - Updated `docs/methods/executed-graph-channel-ablation-and-studio.md` with complete `pynumbra studio` and `pynumbra rt export-slicer` CLI options, accurate Tab 4 name (`4. Cohort & Triage`), `m01`–`m04` API/contract details (`load_torch_state_dict`, `PyTorchModelAdapter.from_state_dict`, `StudioWorkspace.register_adapter`, `evaluate_active_model`, DICOM `SEG` selection & `reference_masks`/`mask_key`, multi-case `append`/`patient_id`, `SlicerExportFn`/`export_for_slicer(..., extra_maps=...)`), and the localhost-only security model (replacing the stale "omits write endpoints" claim).
+  - Updated `README.md`, `ROADMAP.md`, `AGENTS.md` (§1), and `docs/architecture/overview.md` to include `viz/` and `studio/`, ADR-0021 multi-modality/radiobiology/QA modules, `m01`–`m04` Studio & Slicer capabilities, and updated CLI quickstarts while keeping unimplemented items (`nnU-Net v2`, `PyRadiomics`, `XGBoost`, `SHAP`, `Transformers`/LLMs, `DICOM REG`, WSI, EEG/ECG) explicitly marked as planned.
+  - Appended `## Amendments (2026-12-18)` to `docs/adr/0020-executed-graph-channel-ablation-and-studio.md` preserving historical decisions while recording localhost write endpoints, security hardening, multi-mask switching, external adapters, live evaluation, and multi-case appending.
+- Hardened `scripts/check_dist.py` to explicitly verify that `pynumbra/studio/_static/index.html` is bundled inside the built wheel and verified clean-wheel installation on Python 3.11.
+
+- Prepared `0.1.0` PyPI release metadata and packaging hygiene: added `THIRD_PARTY_NOTICES.md` for the compiled offline `studio-ui` assets (included via `license-files`), excluded local `docs/_build/`, `docs/_generated/`, `.ipynb_checkpoints/`, and gitignored local tooling files from sdists in `pyproject.toml` and `scripts/check_dist.py`, pinned GitHub Actions in `.github/workflows/release.yml` to full commit SHAs, bumped `pyproject.toml` to `0.1.0` (`Development Status :: 3 - Alpha`), updated `CITATION.cff`, converted `README.md` links/logo to absolute HTTPS URLs with PyPI install instructions, and synced active `0.1.0` doc references.
 
 ### Added
 
@@ -183,16 +195,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Architecture Decision Records (`docs/adr/`), requirements and dependency-strategy documentation (`docs/architecture/`), method documentation (`docs/methods/`), and self-paced interactive notebooks (`01`–`08`).
 - Expanded documentation (`ROADMAP.md`, `docs/architecture/requirements.md`, `docs/architecture/overview.md`, `README.md`) to reflect the complete multi-modal, genomics/multi-omics, multi-axis fusion, and planned PyNumbra Studio interactive model-exploration roadmap; recorded owner IP/license clearance and HTTPS docs enforcement (`docs/project/ip-and-boundaries.md`, `docs/project/release-process.md`).
 - Added reproducible local public-data validation harness (`scripts/fetch_and_validate_public_corpus.py`, `docs/architecture/public-validation-corpus.md`) covering public TCIA CT/RT/MR/SEG collections and cBioPortal TCGA clinical/genomic tables.
-
-### Changed
-
-- Refreshed user-facing documentation (`README.md`, `docs/index.md`, `docs/README.md`, `docs/api.md`, architecture pages, `ROADMAP.md`, and scientific method cards) to cover ADR-0022–ADR-0027, multi-instance morphometry, cohort integrity and decision-flip auditing, external segmentation adapters, survival recalibration/site survival/survival DCA, Track A/B Studio views (`schema_version: "2.0"`), notebook 14, and current CLI flags (`--site-col`, `--survival-horizon`); added `docs/methods/signal-audit-cohort-integrity-and-decision-stability.md` and corrected stale "read-only Studio" descriptions.
-- Reconciled the `reference` dependency group, CI reference job, and `PYNUMBRA_REQUIRE_REFERENCE=1` pre-flight gate: added `lifelines>=0.30`, `nibabel>=5.0`, and `scikit-learn>=1.5` alongside `simpleitk>=2.5` in `[dependency-groups].reference`, updated the `reference` marker description, and made `tests/conftest.py` fail loudly when any required reference library is missing so no `tests/reference/` check can silently skip. Runtime dependencies remain `numpy>=2.0` and `pydicom>=3.0` only.
-- Aligned authoritative documentation, method cards, ADR-0020, and `AGENTS.md` with the implemented `m01`–`m04` and ADR-0021 codebase state:
-  - Updated `docs/methods/executed-graph-channel-ablation-and-studio.md` with complete `pynumbra studio` and `pynumbra rt export-slicer` CLI options, accurate Tab 4 name (`4. Cohort & Triage`), `m01`–`m04` API/contract details (`load_torch_state_dict`, `PyTorchModelAdapter.from_state_dict`, `StudioWorkspace.register_adapter`, `evaluate_active_model`, DICOM `SEG` selection & `reference_masks`/`mask_key`, multi-case `append`/`patient_id`, `SlicerExportFn`/`export_for_slicer(..., extra_maps=...)`), and the localhost-only security model (replacing the stale "omits write endpoints" claim).
-  - Updated `README.md`, `ROADMAP.md`, `AGENTS.md` (§1), and `docs/architecture/overview.md` to include `viz/` and `studio/`, ADR-0021 multi-modality/radiobiology/QA modules, `m01`–`m04` Studio & Slicer capabilities, and updated CLI quickstarts while keeping unimplemented items (`nnU-Net v2`, `PyRadiomics`, `XGBoost`, `SHAP`, `Transformers`/LLMs, `DICOM REG`, WSI, EEG/ECG) explicitly marked as planned.
-  - Appended `## Amendments (2026-12-18)` to `docs/adr/0020-executed-graph-channel-ablation-and-studio.md` preserving historical decisions while recording localhost write endpoints, security hardening, multi-mask switching, external adapters, live evaluation, and multi-case appending.
-- Hardened `scripts/check_dist.py` to explicitly verify that `pynumbra/studio/_static/index.html` is bundled inside the built wheel and verified clean-wheel installation on Python 3.11.
 
 ### Fixed
 

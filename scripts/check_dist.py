@@ -21,6 +21,10 @@ def _check_wheel(wheel_path: Path) -> None:
         )
     if not any(n.endswith(".dist-info/licenses/LICENSE") for n in names):
         raise AssertionError(f"Wheel missing .dist-info/licenses/LICENSE: {wheel_path.name}")
+    if not any(n.endswith(".dist-info/licenses/THIRD_PARTY_NOTICES.md") for n in names):
+        raise AssertionError(
+            f"Wheel missing .dist-info/licenses/THIRD_PARTY_NOTICES.md: {wheel_path.name}"
+        )
     ep_files = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
     if not ep_files:
         raise AssertionError(f"Wheel missing .dist-info/entry_points.txt: {wheel_path.name}")
@@ -41,6 +45,7 @@ def _check_sdist(sdist_path: Path) -> None:
         "/src/pynumbra/__init__.py",
         "/tests/conftest.py",
         "/LICENSE",
+        "/THIRD_PARTY_NOTICES.md",
         "/README.md",
     ):
         if not any(n.endswith(required_suffix) for n in names):
@@ -54,6 +59,10 @@ def _check_sdist(sdist_path: Path) -> None:
         ".dcm",
         "node_modules",
         ".DS_Store",
+        "docs/_build",
+        "docs/_generated",
+        ".ipynb_checkpoints",
+        "test_agent_workflow_orchestrator.py",
     ):
         bad = [n for n in names if forbidden in n]
         if bad:

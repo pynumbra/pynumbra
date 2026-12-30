@@ -31,7 +31,7 @@
 ## Limitations
 
 - Cannot detect missing *end* slices from geometry alone when `InstanceNumber` is absent or also truncated.
-- Gantry-tilt scans, variable-slice-spacing CTs (e.g., mixed axial slabs), Enhanced CT, and compressed transfer syntaxes are not supported in `0.1.0.dev0`.
+- Gantry-tilt scans, variable-slice-spacing CTs (e.g., mixed axial slabs), Enhanced CT, and compressed transfer syntaxes are not supported in `0.1.0`.
 
 ## Validation Evidence & References
 

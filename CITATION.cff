@@ -9,6 +9,9 @@ abstract: >-
 authors:
   - given-names: "Amir"
     family-names: "Mina"
+version: "0.1.0"
+date-released: "2026-12-30"
+url: "https://docs.pynumbra.org/"
 license: Apache-2.0
 repository-code: "https://github.com/pynumbra/pynumbra"
 keywords:

@@ -18,4 +18,4 @@ PyNumbra processes external medical imaging files and constructs local research 
 
 ## Supported Versions
 
-PyNumbra is currently pre-alpha (`0.1.0.dev0`) and has not yet published a formal PyPI release. Security fixes target the `main` branch.
+PyNumbra is in its initial `0.1.x` alpha release series (`0.1.0`). Security fixes target the `main` branch and are included in subsequent `0.1.x` patch releases.

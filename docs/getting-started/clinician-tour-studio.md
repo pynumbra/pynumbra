@@ -4,7 +4,7 @@ Explore PyNumbra interactively in your web browser without writing code, prepari
 
 > **Offline-First & Localhost-Only Privacy:** PyNumbra Studio runs strictly on your own computer using Python's built-in HTTP server bound to `127.0.0.1:8765` by default (`--host`, `--port`). All web assets are bundled locally—there are **no** external CDN requests, **no** telemetry, **no** cloud LLM calls, and **no** external PHI egress. Every survival calculation, cohort audit, and slice view executes in local Python; the browser only displays pre-computed results. Saved sessions enforce pseudonymous identifiers, reject pickled uploads (no HTTP model-upload route exists), and validate file paths on reload (`allow_pickle=False`).
 
-> **Research Use Only (`0.1.0.dev0`):** PyNumbra Studio is research software, not a medical device or treatment planning system.
+> **Research Use Only (`0.1.0`):** PyNumbra Studio is research software, not a medical device or treatment planning system.
 
 ## Step 1 — Launch Studio Locally
 

@@ -74,9 +74,9 @@ To support interactive exploration of deep and multi-modal models without coupli
 | **Extend the library** | Adding a second task/modality without rewriting `core/` | Published plugin conformance suite and community adapters |
 | **Interactive workflow** | Notebooks, CLI, and 3D Slicer file interchange | Optional PyNumbra Studio with identical Python engine results |
 
-## Data Contracts Status (`0.1.0.dev0`)
+## Data Contracts Status (`0.1.0`)
 
-| Contract | Status (`0.1.0.dev0`) | Location / Notes |
+| Contract | Status (`0.1.0`) | Location / Notes |
 | --- | --- | --- |
 | `CaseRef` / `CaseRecord` / `SplitAssignment` | **Implemented** | `pynumbra.core.identity`, `pynumbra.core.splits` (pseudonymous IDs & leakage-free splits) |
 | `SpatialGeometry` / `SpatialImage` | **Implemented** | `pynumbra.core.geometry`, `pynumbra.core.image` (3D array + affine + lineage) |

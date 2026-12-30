@@ -6,9 +6,9 @@ PyNumbra is developed incrementally as an open-source, Python-first, model-agnos
 
 ## Versioning Policy
 
-PyNumbra follows **PEP 440** for development/pre-release labels (`0.1.0.dev0`) and **pre-1.0 Semantic Versioning** for public releases:
+PyNumbra follows **PEP 440** for development/pre-release labels and **pre-1.0 Semantic Versioning** for public releases:
 
-- **`0.1.x`** — Initial core spatial contracts, DICOM CT/RT ingestion, resampling, Slicer/NIfTI interchange, TCIA/IDC downloads, CLI, and `CaseManifest`.
+- **`0.1.0`** — Initial public PyPI alpha release shipping the implemented `v0.1`–`v0.6` and ADR-0021–0029 foundations on `main` (core spatial/tabular/multi-omic contracts, DICOM CT/RT/MR/PET/CBCT/SEG ingestion, NIfTI/3D Slicer interchange, TCIA discovery, model adapters & introspection, evaluation & survival/DCA/recalibration auditing, `AuditReport`/`RunManifest`/`CaseManifest`, CLI, and offline PyNumbra Studio).
 - **`0.2.x` – `0.6.x`** — Minor releases introducing new scientific subsystems (segmentation/introspection/attribution, multi-omic/tabular fusion, dose & longitudinal analytics, clinical NLP evidence auditing, and deep model exploration / optional PyNumbra Studio).
 - **`0.x.y`** — Patch releases for bug fixes and documentation updates without breaking public APIs inside a minor milestone.
 - **`1.0.0`** — Frozen public v1 contracts backed by multi-modality/multi-omic benchmarks and a community plugin conformance suite.
@@ -19,7 +19,7 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 
 ### Data Modalities
 
-| Modality / Source | Status (`0.1.0.dev0`) | Scope & Design Semantics |
+| Modality / Source | Status (`0.1.0`) | Scope & Design Semantics |
 | --- | --- | --- |
 | **Volumetric CT & DICOM-RT** (`CT`, `RTSTRUCT`, `RTDOSE`, `RTPLAN`) | **Implemented** | Physical LPS/RAS geometry (mm), HU rescaling, XOR even-odd contour rasterization, analytical DVHs |
 | **Interchange & Manifests** (`NIfTI-1`, `3D Slicer`, `.tcia`/IDC manifests) | **Implemented** | Lazy `nifti` & `tcia` extras, aligned export bundles, identifier-free `CaseManifest` |
@@ -32,7 +32,7 @@ See [Release Process](docs/project/release-process.md) for pre-release gates and
 
 ### Model Families & Tasks
 
-- **Implemented (`0.1.0.dev0`):** `CallableModelAdapter` (pure-Python prediction-only), optional lazy `PyTorchModelAdapter` (`[torch]`) with selective forward hooks and target gradients, optional lazy `ScikitLearnModelAdapter` (`[sklearn]`) for tabular/`FeatureTable` estimators, optional lazy `MonaiSlidingWindowAdapter` (`[monai]`) for tiled 3D segmentation, and safe thin optional `NNUNetV2Adapter` / `MonaiBundleAdapter` (`load_monai_bundle_adapter`) adapters with pre-parse config scanning, explicit `trust_bundle_code`/`allow_unsafe_pickle` opt-ins, and SHA-256 provenance (`ADR-0025`).
+- **Implemented (`0.1.0`):** `CallableModelAdapter` (pure-Python prediction-only), optional lazy `PyTorchModelAdapter` (`[torch]`) with selective forward hooks and target gradients, optional lazy `ScikitLearnModelAdapter` (`[sklearn]`) for tabular/`FeatureTable` estimators, optional lazy `MonaiSlidingWindowAdapter` (`[monai]`) for tiled 3D segmentation, and safe thin optional `NNUNetV2Adapter` / `MonaiBundleAdapter` (`load_monai_bundle_adapter`) adapters with pre-parse config scanning, explicit `trust_bundle_code`/`allow_unsafe_pickle` opt-ins, and SHA-256 provenance (`ADR-0025`).
 - **Planned:** `nnU-Net v2` native preprocessing parity benchmarks, `XGBoost`, survival adapters (`PyCox`, optional isolated `scikit-survival`), `Transformers`/LLMs, `ONNX`/remote callables, and **multi-head / multi-modal / multi-omic fusion models** supporting first-class missing modalities (no silent zero imputation).
 
 ## Detailed Milestones

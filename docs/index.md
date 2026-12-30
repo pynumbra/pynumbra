@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml/badge.svg)](https://github.com/pynumbra/pynumbra/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-docs.pynumbra.org-0A7EA4?logo=readthedocs&logoColor=white)](https://docs.pynumbra.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0.dev0%20(pre--release)-orange)](https://github.com/pynumbra/pynumbra/blob/main/CHANGELOG.md)
-[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://github.com/pynumbra/pynumbra/blob/main/pyproject.toml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/pynumbra/pynumbra/blob/main/LICENSE)
-[Licences and notices](architecture/dependency-strategy.md)
+[![Version](https://img.shields.io/badge/version-0.1.0-blue)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/LICENSE)
+[Licenses and notices](architecture/dependency-strategy.md)
 
 **Python-first, model-agnostic, imaging-optional biomedical AI research and auditing framework.**
 
-> **Research Use Only — Pre-Alpha (`0.1.0.dev0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, is **not** validated for clinical use, and has **not** been published to PyPI.
+> **Research Use Only — Alpha (`0.1.0`):** PyNumbra is **not** a medical device, clinical diagnostic tool, or treatment planning system, and is **not** validated for clinical use.
 
 ## Overview
 

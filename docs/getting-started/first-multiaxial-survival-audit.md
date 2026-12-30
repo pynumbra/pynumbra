@@ -10,7 +10,7 @@ By the end of this walkthrough you will have:
 4. Recalibrated a drifted survival model out of sample (`fit_survival_recalibrator`).
 5. Evaluated patient-clustered multi-site survival (`evaluate_site_survival`) and clinical net benefit (`survival_decision_curve_analysis`).
 
-> **Research Use Only (`0.1.0.dev0`):** All data in this tutorial are deterministic synthetic examples.
+> **Research Use Only (`0.1.0`):** All data in this tutorial are deterministic synthetic examples.
 
 ## Step 1 — Build a Multiaxial Feature Table and Audit Rows
 

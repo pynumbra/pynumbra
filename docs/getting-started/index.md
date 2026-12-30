@@ -2,7 +2,7 @@
 
 Step-by-step, offline-runnable walkthroughs built on deterministic synthetic data. Tutorials require no prior familiarity with PyNumbra internals and cover **both** imaging-optional multiaxial research and optional medical imaging / radiotherapy workflows.
 
-> **Research Use Only (`0.1.0.dev0`):** PyNumbra is research software, not a clinical device or treatment planning system.
+> **Research Use Only (`0.1.0`):** PyNumbra is research software, not a clinical device or treatment planning system.
 
 ## Tutorials
 

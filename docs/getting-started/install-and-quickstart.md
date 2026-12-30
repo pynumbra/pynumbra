@@ -1,20 +1,27 @@
 # Install and Quickstart
 
-In about two minutes you will install PyNumbra from source, confirm the command-line tool works, inspect a synthetic CT phantom, and run a 10-line imaging-optional Python check.
+In about two minutes you will install PyNumbra, confirm the command-line tool works, inspect a synthetic CT phantom, and run a 10-line imaging-optional Python check.
 
-> **Research Use Only (`0.1.0.dev0`):** PyNumbra is pre-alpha research software. It is **not** a medical device, clinical diagnostic tool, or treatment planning system, and it has **not** yet been published to PyPI.
+> **Research Use Only (`0.1.0`):** PyNumbra is alpha research software. It is **not** a medical device, clinical diagnostic tool, or treatment planning system.
 
 ## Prerequisites
 
 - **Python 3.11 or newer** (tested on Python 3.11–3.15).
-- **Git** to clone the repository.
-- Either **[`uv`](https://docs.astral.sh/uv/)** (recommended) or standard **`pip`**.
+- **`pip`** or **[`uv`](https://docs.astral.sh/uv/)** (recommended). (Git is only needed if installing from source.)
 
 ## Step 1 — Install Core PyNumbra
 
 PyNumbra's core runtime depends on only two packages: `numpy>=2.0` and `pydicom>=3.0`. **PyNumbra Studio** (the local browser workbench) is also included in the core install and runs with zero extra web-framework dependencies via Python's built-in HTTP server.
 
-### Option A: Using `uv` (Recommended)
+### Option A: From PyPI (Recommended)
+
+```sh
+pip install pynumbra
+# or with uv:
+uv add pynumbra
+```
+
+### Option B: From Source Using `uv`
 
 ```sh
 git clone https://github.com/pynumbra/pynumbra.git
@@ -24,7 +31,7 @@ uv sync --no-dev
 
 *(If you plan to run tests or linters as well, run `uv sync` without `--no-dev`.)*
 
-### Option B: Using `pip`
+### Option C: From Source Using `pip`
 
 ```sh
 git clone https://github.com/pynumbra/pynumbra.git
@@ -72,7 +79,7 @@ uv run pynumbra --version
 Expected output:
 
 ```text
-pynumbra 0.1.0.dev0
+pynumbra 0.1.0
 ```
 
 ### 2. Run a Synthetic Phantom CLI Check
@@ -131,7 +138,7 @@ print("Missing fractions:", table.missing_fraction_by_feature())
 Expected output:
 
 ```text
-PyNumbra 0.1.0.dev0 | shape=(3, 2)
+PyNumbra 0.1.0 | shape=(3, 2)
 Missing fractions: {'age_years': 0.0, 'circulating_protein_a': 0.3333333333333333}
 ```
 

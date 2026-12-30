@@ -1,10 +1,10 @@
 [project]
 name = "pynumbra"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Model-agnostic scientific infrastructure for biomedical AI research (research use only)."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [
     { name = "Amir Mina", email = "amirminaa@gmail.com" },
 ]
@@ -18,7 +18,7 @@ keywords = [
     "reproducibility",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3 :: Only",
@@ -114,6 +114,10 @@ source-exclude = [
     "studio-ui/.vite/**",
     "studio-ui/coverage/**",
     "studio-ui/*.tsbuildinfo",
+    "docs/_build/**",
+    "docs/_generated/**",
+    "**/.ipynb_checkpoints/**",
+    "tests/unit/test_agent_workflow_orchestrator.py",
 ]
 
 [tool.ruff]
