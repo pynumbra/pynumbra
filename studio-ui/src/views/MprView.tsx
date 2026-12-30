@@ -122,6 +122,13 @@ const ZERO_PAN: Record<PlaneName, { x: number; y: number }> = {
   sagittal: { x: 0, y: 0 },
 };
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 function overlayEntriesFromCase(c: CaseSummary | undefined): Array<[string, OverlayMeta]> {
   if (!c || !c.available_overlays) return [];
   if (Array.isArray(c.available_overlays)) {
@@ -264,8 +271,17 @@ function MprCaseViewer({
   const [voxel, setVoxel] = useState<VoxelPayload | null>(null);
   const [voxelLoading, setVoxelLoading] = useState(false);
   const [voxelError, setVoxelError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [planeLoading, setPlaneLoading] = useState<Record<PlaneName, boolean>>({
+    axial: false,
+    coronal: false,
+    sagittal: false,
+  });
+  const [planeErrors, setPlaneErrors] = useState<Record<PlaneName, string | null>>({
+    axial: null,
+    coronal: null,
+    sagittal: null,
+  });
+  const errorMsg = planeErrors.axial ?? planeErrors.coronal ?? planeErrors.sagittal;
 
   // Slicer export state
   const [slicerOutDir, setSlicerOutDir] = useState("");
@@ -279,7 +295,14 @@ function MprCaseViewer({
     coronal: null,
     sagittal: null,
   });
+  const viewportRefs = useRef<Record<PlaneName, HTMLDivElement | null>>({
+    axial: null,
+    coronal: null,
+    sagittal: null,
+  });
   const draggingPlaneRef = useRef<PlaneName | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragRef = useRef<{ plane: PlaneName; clientX: number; clientY: number } | null>(null);
   const panDragRef = useRef<{
     plane: PlaneName;
     startX: number;
@@ -335,23 +358,21 @@ function MprCaseViewer({
 
   const [curS, curR, curC] = crosshair;
 
-  // Fetch all 3 orthogonal planes from backend (single initial load per case)
+  // Independent per-plane slice fetches with AbortController cleanup so dragging
+  // within one plane never refetches that same plane and superseded requests abort.
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setErrorMsg(null);
-    const opts = {
+    const controller = new AbortController();
+    setPlaneLoading((prev) => (prev.axial ? prev : { ...prev, axial: true }));
+    setPlaneErrors((prev) => (prev.axial === null ? prev : { ...prev, axial: null }));
+    fetchSlice(selectedCaseId, "axial", {
+      index: curS,
       overlay: selectedOverlay || "none",
       mask: selectedMask || undefined,
-    };
-    Promise.all([
-      fetchSlice(selectedCaseId, "axial", { ...opts, index: curS }),
-      fetchSlice(selectedCaseId, "coronal", { ...opts, index: curR }),
-      fetchSlice(selectedCaseId, "sagittal", { ...opts, index: curC }),
-    ])
-      .then(([ax, co, sa]) => {
-        if (cancelled) return;
-        setSlices({ axial: ax, coronal: co, sagittal: sa });
+      signal: controller.signal,
+    })
+      .then((ax) => {
+        if (controller.signal.aborted) return;
+        setSlices((prev) => ({ ...prev, axial: ax }));
         if (!windowInitializedRef.current) {
           windowInitializedRef.current = true;
           const unit = (ax.intensity_unit ?? "").toUpperCase();
@@ -365,38 +386,97 @@ function MprCaseViewer({
             setWinWidth(Math.max(1e-3, Number((hi - lo).toFixed(2))));
           }
         }
-        setLoading(false);
+        setPlaneLoading((prev) => ({ ...prev, axial: false }));
       })
       .catch((err) => {
-        if (cancelled) return;
-        setErrorMsg(err instanceof Error ? err.message : "Failed to load MPR slice payloads.");
-        setLoading(false);
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setPlaneErrors((prev) => ({
+          ...prev,
+          axial: err instanceof Error ? err.message : "Failed to load axial slice payload.",
+        }));
+        setPlaneLoading((prev) => ({ ...prev, axial: false }));
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [selectedCaseId, curS, curR, curC, selectedOverlay, selectedMask]);
+  }, [selectedCaseId, curS, selectedOverlay, selectedMask]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setPlaneLoading((prev) => (prev.coronal ? prev : { ...prev, coronal: true }));
+    setPlaneErrors((prev) => (prev.coronal === null ? prev : { ...prev, coronal: null }));
+    fetchSlice(selectedCaseId, "coronal", {
+      index: curR,
+      overlay: selectedOverlay || "none",
+      mask: selectedMask || undefined,
+      signal: controller.signal,
+    })
+      .then((co) => {
+        if (controller.signal.aborted) return;
+        setSlices((prev) => ({ ...prev, coronal: co }));
+        setPlaneLoading((prev) => ({ ...prev, coronal: false }));
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setPlaneErrors((prev) => ({
+          ...prev,
+          coronal: err instanceof Error ? err.message : "Failed to load coronal slice payload.",
+        }));
+        setPlaneLoading((prev) => ({ ...prev, coronal: false }));
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [selectedCaseId, curR, selectedOverlay, selectedMask]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setPlaneLoading((prev) => (prev.sagittal ? prev : { ...prev, sagittal: true }));
+    setPlaneErrors((prev) => (prev.sagittal === null ? prev : { ...prev, sagittal: null }));
+    fetchSlice(selectedCaseId, "sagittal", {
+      index: curC,
+      overlay: selectedOverlay || "none",
+      mask: selectedMask || undefined,
+      signal: controller.signal,
+    })
+      .then((sa) => {
+        if (controller.signal.aborted) return;
+        setSlices((prev) => ({ ...prev, sagittal: sa }));
+        setPlaneLoading((prev) => ({ ...prev, sagittal: false }));
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setPlaneErrors((prev) => ({
+          ...prev,
+          sagittal: err instanceof Error ? err.message : "Failed to load sagittal slice payload.",
+        }));
+        setPlaneLoading((prev) => ({ ...prev, sagittal: false }));
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [selectedCaseId, curC, selectedOverlay, selectedMask]);
 
   // Fetch backend LPS voxel readout for active crosshair
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     setVoxelLoading(true);
     setVoxelError(null);
     setVoxel(null);
-    fetchVoxel(selectedCaseId, curS, curR, curC, selectedMask || undefined)
+    fetchVoxel(selectedCaseId, curS, curR, curC, selectedMask || undefined, controller.signal)
       .then((res) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setVoxel(res);
         setVoxelLoading(false);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (controller.signal.aborted || isAbortError(err)) return;
         setVoxel(null);
         setVoxelError(err instanceof Error ? err.message : "Failed to load voxel readout.");
         setVoxelLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [selectedCaseId, curS, curR, curC, selectedMask]);
 
@@ -479,18 +559,65 @@ function MprCaseViewer({
       const fullRow = srcRow * Math.max(1, payload.stride_r);
       const fullCol = srcCol * Math.max(1, payload.stride_c);
 
-      setCrosshair(([prevS, prevR, prevC]) => {
+      setCrosshair((prev) => {
+        const [prevS, prevR, prevC] = prev;
+        let nextS = prevS;
+        let nextR = prevR;
+        let nextC = prevC;
         if (plane === "axial") {
-          return [prevS, Math.min(maxR, fullRow), Math.min(maxC, fullCol)];
+          nextR = Math.min(maxR, fullRow);
+          nextC = Math.min(maxC, fullCol);
+        } else if (plane === "coronal") {
+          nextS = Math.min(maxS, fullRow);
+          nextC = Math.min(maxC, fullCol);
+        } else {
+          nextS = Math.min(maxS, fullRow);
+          nextR = Math.min(maxR, fullCol);
         }
-        if (plane === "coronal") {
-          return [Math.min(maxS, fullRow), prevR, Math.min(maxC, fullCol)];
-        }
-        return [Math.min(maxS, fullRow), Math.min(maxR, fullCol), prevC];
+        if (nextS === prevS && nextR === prevR && nextC === prevC) return prev;
+        return [nextS, nextR, nextC];
       });
     },
     [slices],
   );
+
+  const flushPendingDrag = useCallback(() => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    const pending = pendingDragRef.current;
+    pendingDragRef.current = null;
+    if (pending) {
+      updateCrosshairFromCanvas(pending.plane, pending.clientX, pending.clientY);
+    }
+  }, [updateCrosshairFromCanvas]);
+
+  const scheduleCrosshairDrag = useCallback(
+    (plane: PlaneName, clientX: number, clientY: number) => {
+      pendingDragRef.current = { plane, clientX, clientY };
+      if (dragRafRef.current !== null) return;
+      dragRafRef.current = window.requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        const pending = pendingDragRef.current;
+        pendingDragRef.current = null;
+        if (pending) {
+          updateCrosshairFromCanvas(pending.plane, pending.clientX, pending.clientY);
+        }
+      });
+    },
+    [updateCrosshairFromCanvas],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingDragRef.current = null;
+    };
+  }, []);
 
   const handleAutoWindow = () => {
     const ax = slices.axial;
@@ -541,6 +668,39 @@ function MprCaseViewer({
   const maxS = Math.max(0, (activeCase.shape[0] ?? 1) - 1);
   const maxR = Math.max(0, (activeCase.shape[1] ?? 1) - 1);
   const maxC = Math.max(0, (activeCase.shape[2] ?? 1) - 1);
+
+  // Attach native non-passive wheel listeners so e.preventDefault() reliably blocks page scroll.
+  useEffect(() => {
+    const planes: PlaneName[] =
+      layoutMode === "single" ? [maximizedPlane] : ["axial", "coronal", "sagittal"];
+    const cleanups: Array<() => void> = [];
+    for (const plane of planes) {
+      const el = viewportRefs.current[plane];
+      if (!el) continue;
+      const handleWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        const delta = e.deltaY > 0 ? 1 : -1;
+        setCrosshair((prev) => {
+          const [s, r, c] = prev;
+          if (plane === "axial") {
+            const nextS = Math.max(0, Math.min(maxS, s + delta));
+            return nextS === s ? prev : [nextS, r, c];
+          }
+          if (plane === "coronal") {
+            const nextR = Math.max(0, Math.min(maxR, r + delta));
+            return nextR === r ? prev : [s, nextR, c];
+          }
+          const nextC = Math.max(0, Math.min(maxC, c + delta));
+          return nextC === c ? prev : [s, r, nextC];
+        });
+      };
+      el.addEventListener("wheel", handleWheel, { passive: false });
+      cleanups.push(() => el.removeEventListener("wheel", handleWheel));
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [layoutMode, maximizedPlane, maxS, maxR, maxC]);
   const isHu = (activeCase.intensity_unit ?? "").toUpperCase() === "HU";
   const canExportSlicer = status?.can_export_slicer ?? false;
   const activeCaseIdx = Math.max(
@@ -905,7 +1065,9 @@ function MprCaseViewer({
                     />
                   </span>
                   <CardTitle>{meta.label}</CardTitle>
-                  {loading ? <Loader2 className="h-3 w-3 animate-spin text-[var(--text-muted)]" /> : null}
+                  {planeLoading[plane] ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-[var(--text-muted)]" />
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
@@ -944,18 +1106,12 @@ function MprCaseViewer({
               </CardHeader>
               <CardContent className="space-y-2 p-2.5">
                 <div
+                  ref={(el) => {
+                    viewportRefs.current[plane] = el;
+                  }}
                   data-testid={`mpr-viewport-${plane}`}
                   style={{ containerType: "size" }}
                   className={`relative flex ${paneHeightClass} w-full items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-black select-none`}
-                  onWheel={(e) => {
-                    e.preventDefault();
-                    const delta = e.deltaY > 0 ? 1 : -1;
-                    setCrosshair(([s, r, c]) => {
-                      if (plane === "axial") return [Math.max(0, Math.min(maxS, s + delta)), r, c];
-                      if (plane === "coronal") return [s, Math.max(0, Math.min(maxR, r + delta)), c];
-                      return [s, r, Math.max(0, Math.min(maxC, c + delta))];
-                    });
-                  }}
                 >
                   {/* Anatomical orientation markers */}
                   <span
@@ -1037,14 +1193,20 @@ function MprCaseViewer({
                         return;
                       }
                       if (draggingPlaneRef.current === plane) {
-                        updateCrosshairFromCanvas(plane, e.clientX, e.clientY);
+                        scheduleCrosshairDrag(plane, e.clientX, e.clientY);
                       }
                     }}
                     onMouseUp={() => {
+                      if (draggingPlaneRef.current === plane) {
+                        flushPendingDrag();
+                      }
                       draggingPlaneRef.current = null;
                       panDragRef.current = null;
                     }}
                     onMouseLeave={() => {
+                      if (draggingPlaneRef.current === plane) {
+                        flushPendingDrag();
+                      }
                       draggingPlaneRef.current = null;
                       panDragRef.current = null;
                     }}

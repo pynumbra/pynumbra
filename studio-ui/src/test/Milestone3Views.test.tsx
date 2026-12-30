@@ -563,10 +563,10 @@ describe("NeuralExplorerView (UC-002)", () => {
 
   it("renders branching multimodal executed graph edges strictly from graph.edges (CA-001)", async () => {
     const branchingEdges = [
-      { source: "input", target: "t1c_enc#0", tensor_shape: [1, 1, 4, 4, 4], dtype: "float32" },
-      { source: "input", target: "flair_enc#0", tensor_shape: [1, 1, 4, 4, 4], dtype: "float32" },
-      { source: "t1c_enc#0", target: "fusion_conv#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
-      { source: "flair_enc#0", target: "fusion_conv#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
+      { source: "input", target: "mod_a_enc#0", tensor_shape: [1, 1, 4, 4, 4], dtype: "float32" },
+      { source: "input", target: "mod_b_enc#0", tensor_shape: [1, 1, 4, 4, 4], dtype: "float32" },
+      { source: "mod_a_enc#0", target: "fusion_conv#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
+      { source: "mod_b_enc#0", target: "fusion_conv#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
       { source: "fusion_conv#0", target: "fusion_relu#0", tensor_shape: [1, 4, 4, 4, 4], dtype: "float32" },
       { source: "fusion_relu#0", target: "cls_head#0", tensor_shape: [1, 2], dtype: "float32" },
       { source: "fusion_relu#0", target: "seg_head#0", tensor_shape: [1, 2, 4, 4, 4], dtype: "float32" },
@@ -595,12 +595,12 @@ describe("NeuralExplorerView (UC-002)", () => {
           baseline_prob_slice: [[0.5]],
           baseline_mean_prob: 0.5,
           executed_graph: {
-            model_name: "brain_multimodal_fusion",
+            model_name: "multimodal_fusion_net",
             trace_method: "runtime_hooks",
             fx_traceable: false,
             nodes: [
-              { node_id: "t1c_enc#0", module_name: "t1c_enc", module_type: "Conv3d", call_index: 0, execution_order: 0, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 1, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
-              { node_id: "flair_enc#0", module_name: "flair_enc", module_type: "Conv3d", call_index: 0, execution_order: 1, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 1, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
+              { node_id: "mod_a_enc#0", module_name: "mod_a_enc", module_type: "Conv3d", call_index: 0, execution_order: 0, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 1, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
+              { node_id: "mod_b_enc#0", module_name: "mod_b_enc", module_type: "Conv3d", call_index: 0, execution_order: 1, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 1, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
               { node_id: "fusion_conv#0", module_name: "fusion_conv", module_type: "Conv3d", call_index: 0, execution_order: 2, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 8, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
               { node_id: "fusion_relu#0", module_name: "fusion_relu", module_type: "ReLU", call_index: 0, execution_order: 3, parent_path: null, depth: 1, is_leaf: true, param_count: 0, input_shapes: [[1, 4, 4, 4, 4]], output_shapes: [[1, 4, 4, 4, 4]], dtype: "float32" },
               { node_id: "cls_head#0", module_name: "cls_head", module_type: "Linear", call_index: 0, execution_order: 4, parent_path: null, depth: 1, is_leaf: true, param_count: 10, input_shapes: [[1, 4]], output_shapes: [[1, 2]], dtype: "float32" },
@@ -632,12 +632,12 @@ describe("NeuralExplorerView (UC-002)", () => {
       const renderedPairs = edgeEls.map(
         (el) => `${el.getAttribute("data-edge-source")}->${el.getAttribute("data-edge-target")}`,
       );
-      expect(renderedPairs).not.toContain("t1c_enc#0->flair_enc#0");
+      expect(renderedPairs).not.toContain("mod_a_enc#0->mod_b_enc#0");
       expect(renderedPairs).not.toContain("cls_head#0->seg_head#0");
       expect(renderedPairs).toContain("fusion_relu#0->cls_head#0");
       expect(renderedPairs).toContain("fusion_relu#0->seg_head#0");
-      expect(renderedPairs).toContain("t1c_enc#0->fusion_conv#0");
-      expect(renderedPairs).toContain("flair_enc#0->fusion_conv#0");
+      expect(renderedPairs).toContain("mod_a_enc#0->fusion_conv#0");
+      expect(renderedPairs).toContain("mod_b_enc#0->fusion_conv#0");
     });
   });
 });

@@ -410,7 +410,7 @@ describe("m04 pre-merge polish regressions", () => {
 
   it("truncates/clips overflowing ExecutedGraphSvg node labels with full title tooltip and displays ScalarCanvas vmin/vmax colorbars (UI-026)", async () => {
     const user = userEvent.setup();
-    const longModuleName = "rcbv_perfusion_residual_encoder_block";
+    const longModuleName = "secondary_modality_residual_encoder_block";
     const longShape = [1, 32, 128, 128, 128];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

@@ -641,6 +641,7 @@ function NeuralExplorerCaseBody({
   const [layerError, setLayerError] = useState<string | null>(null);
   const [layerBusy, setLayerBusy] = useState(false);
   const layerReqSeqRef = useRef(0);
+  const modelReqSeqRef = useRef(0);
 
   // Channel ablation
   const [ablateChannel, setAblateChannel] = useState<number>(0);
@@ -701,7 +702,7 @@ function NeuralExplorerCaseBody({
   };
 
   useEffect(() => {
-    let cancelled = false;
+    const seq = ++modelReqSeqRef.current;
     setLoading(true);
     setExplorer(null);
     setExplorerError(null);
@@ -717,35 +718,41 @@ function NeuralExplorerCaseBody({
     layerReqSeqRef.current += 1;
     fetchExplorerOverview(effectiveCaseId)
       .then((res) => {
-        if (cancelled) return;
+        if (seq !== modelReqSeqRef.current) return;
         applyExplorerPayload(res);
         setLoading(false);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (seq !== modelReqSeqRef.current) return;
         setExplorer(null);
         setExplorerError(err instanceof Error ? err.message : "Failed to load Neural Explorer.");
         setLoading(false);
       });
     return () => {
-      cancelled = true;
+      modelReqSeqRef.current += 1;
     };
   }, [effectiveCaseId, datasetReloadToken]);
 
   const handleSwitchModel = async (modelKey: string) => {
     if (!effectiveCaseId || !modelKey) return;
+    const seq = ++modelReqSeqRef.current;
+    setSelectedModelKey(modelKey);
     setLoading(true);
     setExplorerError(null);
     try {
       const res = await runModelOnCase(modelKey, effectiveCaseId);
+      if (seq !== modelReqSeqRef.current) return;
       applyExplorerPayload(res);
       if (onWorkspaceUpdated) {
         await onWorkspaceUpdated();
       }
     } catch (err) {
+      if (seq !== modelReqSeqRef.current) return;
       setExplorerError(err instanceof Error ? err.message : "Failed to switch active model.");
     } finally {
-      setLoading(false);
+      if (seq === modelReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -904,6 +911,7 @@ function NeuralExplorerCaseBody({
           <Select
             aria-label="Select active model adapter"
             value={selectedModelKey}
+            disabled={loading}
             onChange={(e) => void handleSwitchModel(e.target.value)}
             className="w-56"
             data-testid="neural-model-select"
@@ -1042,6 +1050,7 @@ function NeuralExplorerCaseBody({
                 key={m.key}
                 size="sm"
                 variant="secondary"
+                disabled={loading}
                 onClick={() => void handleSwitchModel(m.key)}
               >
                 Switch to {m.key}

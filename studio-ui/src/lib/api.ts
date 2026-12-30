@@ -40,7 +40,10 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  init?: RequestInit & { signal?: AbortSignal },
+): Promise<T> {
   const res = await fetch(url, init);
   let body: unknown = null;
   try {
@@ -154,7 +157,12 @@ export function browseDirectory(
 export function fetchSlice(
   caseId: string,
   plane: "axial" | "coronal" | "sagittal",
-  options?: { index?: number; overlay?: string | null; mask?: string | null },
+  options?: {
+    index?: number;
+    overlay?: string | null;
+    mask?: string | null;
+    signal?: AbortSignal;
+  },
 ): Promise<SlicePayload> {
   const params = new URLSearchParams({ plane });
   if (options?.index != null) params.set("index", String(options.index));
@@ -162,6 +170,7 @@ export function fetchSlice(
   if (options?.mask) params.set("mask", options.mask);
   return requestJson<SlicePayload>(
     `/api/cases/${encodeURIComponent(caseId)}/slice?${params.toString()}`,
+    options?.signal ? { signal: options.signal } : undefined,
   );
 }
 
@@ -171,11 +180,13 @@ export function fetchVoxel(
   r: number,
   c: number,
   maskKey?: string | null,
+  signal?: AbortSignal,
 ): Promise<VoxelPayload> {
   const params = new URLSearchParams({ s: String(s), r: String(r), c: String(c) });
   if (maskKey) params.set("mask", maskKey);
   return requestJson<VoxelPayload>(
     `/api/cases/${encodeURIComponent(caseId)}/voxel?${params.toString()}`,
+    signal ? { signal } : undefined,
   );
 }
 

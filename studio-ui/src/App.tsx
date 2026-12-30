@@ -1,5 +1,5 @@
 import { Loader2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchAllStudioData } from "@/lib/api";
 import type { AnalyticsPayload, FindingItem, NavSectionId, StudioAppData } from "@/lib/types";
 import { FindingsDrawer } from "@/components/FindingsDrawer";
@@ -129,6 +129,8 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [datasetReloadToken, setDatasetReloadToken] = useState(0);
+  const reloadSeqRef = useRef(0);
+  const dataRef = useRef<StudioAppData | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -147,42 +149,49 @@ export default function App() {
       extraFindings: FindingItem[] = [],
       options?: { isDatasetReload?: boolean },
     ) => {
-      setLoading((prev) => prev || data === null);
+      const seq = ++reloadSeqRef.current;
+      setLoading((prev) => prev || dataRef.current === null);
       setErrorMsg(null);
       try {
         const next = await fetchAllStudioData(extraFindings);
+        if (seq !== reloadSeqRef.current) return;
+        dataRef.current = next;
         setData(next);
         setRefreshToken((n) => n + 1);
         if (options?.isDatasetReload) {
           setDatasetReloadToken((n) => n + 1);
         }
       } catch (err) {
+        if (seq !== reloadSeqRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : "Failed to load workspace state.");
       } finally {
-        setLoading(false);
+        if (seq === reloadSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [data],
+    [],
   );
 
   useEffect(() => {
-    let active = true;
+    const seq = ++reloadSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     fetchAllStudioData()
       .then((next) => {
-        if (!active) return;
+        if (seq !== reloadSeqRef.current) return;
+        dataRef.current = next;
         setData(next);
         setRefreshToken((n) => n + 1);
         setLoading(false);
       })
       .catch((err) => {
-        if (!active) return;
+        if (seq !== reloadSeqRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : "Failed to load workspace state.");
         setLoading(false);
       });
     return () => {
-      active = false;
+      reloadSeqRef.current += 1;
     };
   }, []);
 
@@ -282,6 +291,7 @@ export default function App() {
               />
             ) : activeSection === "cohort" ? (
               <CohortView
+                key={datasetReloadToken}
                 overview={data.overview}
                 cohort={data.cohort}
                 tabular={data.tabular}

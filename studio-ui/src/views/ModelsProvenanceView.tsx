@@ -222,6 +222,8 @@ export function ModelsProvenanceView({
   const [modelB, setModelB] = useState<string>(initialModelB);
   const userPickedModelsRef = useRef(false);
   const userRanCompareRef = useRef(false);
+  const prevDatasetReloadTokenRef = useRef(datasetReloadToken);
+  const skipNextSessionMsgResetRef = useRef(false);
   const [compCaseId, setCompCaseId] = useState<string>(cases[0]?.case_id ?? "");
   const [comparison, setComparison] = useState<ComparisonPayload | null>(null);
   const [compLoading, setCompLoading] = useState(false);
@@ -251,6 +253,25 @@ export function ModelsProvenanceView({
   const [slicerBusy, setSlicerBusy] = useState(false);
   const [slicerMsg, setSlicerMsg] = useState<string | null>(null);
   const [slicerError, setSlicerError] = useState<string | null>(null);
+
+  // Clear transient notices and expanded manifest state on dataset/session reload.
+  useEffect(() => {
+    if (prevDatasetReloadTokenRef.current === datasetReloadToken) return;
+    prevDatasetReloadTokenRef.current = datasetReloadToken;
+    setSwitchError(null);
+    setEvalError(null);
+    setEvalResult(null);
+    if (skipNextSessionMsgResetRef.current) {
+      skipNextSessionMsgResetRef.current = false;
+    } else {
+      setSessionMsg(null);
+    }
+    setSessionError(null);
+    setSlicerMsg(null);
+    setSlicerError(null);
+    setExpandedManifests({});
+    setShowAllRawJson(false);
+  }, [datasetReloadToken]);
 
   // Fetch cached comparison only on mount, preset_key change, or dataset/session reload
   // so in-place Set Active / Evaluate Cohort refreshes never overwrite live comparisons.
@@ -388,6 +409,7 @@ export function ModelsProvenanceView({
     try {
       await loadSessionDir(sessionPath.trim());
       if (onDatasetReload) {
+        skipNextSessionMsgResetRef.current = true;
         await onDatasetReload();
       } else {
         setLocalReloadToken((n) => n + 1);
@@ -395,6 +417,7 @@ export function ModelsProvenanceView({
       }
       setSessionMsg("Loaded session from disk.");
     } catch (err) {
+      skipNextSessionMsgResetRef.current = false;
       setSessionError(err instanceof Error ? err.message : "Failed to load session.");
     } finally {
       setSessionBusy(null);
