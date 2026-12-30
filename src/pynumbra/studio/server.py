@@ -184,6 +184,7 @@ def _safe_session_label(saved_path: str) -> str:
 def _sanitize_error_message(message: str, raw_path: str | None = None) -> str:
     """Strip raw requested and absolute filesystem paths from error strings."""
     cleaned = " ".join(message.strip().split())
+    cleaned = _QUOTED_ABS_PATH_RE.sub(r"\g<q><path>\g<q>", cleaned)
     if raw_path:
         try:
             resolved = str(Path(raw_path).expanduser().resolve(strict=False))
@@ -192,7 +193,6 @@ def _sanitize_error_message(message: str, raw_path: str | None = None) -> str:
         for candidate in (resolved, raw_path):
             if candidate and candidate in cleaned:
                 cleaned = cleaned.replace(candidate, "<session_path>")
-    cleaned = _QUOTED_ABS_PATH_RE.sub(r"\g<q><path>\g<q>", cleaned)
     return _ABS_PATH_RE.sub("<path>", cleaned)
 
 

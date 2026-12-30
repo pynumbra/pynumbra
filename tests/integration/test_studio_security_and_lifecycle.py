@@ -442,23 +442,34 @@ def test_ca002_load_session_redacts_space_bearing_absolute_array_paths(tmp_path:
         cases = (
             (
                 "posix_spaces",
-                "/Volumes/PHI Drive/Patient X/secret.npz",
+                lambda _d: "/Volumes/PHI Drive/Patient X/secret.npz",
                 ("Volumes", "PHI", "Drive", "Patient", "X", "secret.npz"),
             ),
             (
                 "win_spaces",
-                r"C:\PHI Drive\Patient X\secret.npz",
+                lambda _d: r"C:\PHI Drive\Patient X\secret.npz",
                 ("PHI", "Drive", "Patient", "X", "secret.npz"),
             ),
             (
                 "win_apostrophe",
-                r"C:\PHI Drive\Patient O'Brien\secret.npz",
+                lambda _d: r"C:\PHI Drive\Patient O'Brien\secret.npz",
                 ("PHI", "Drive", "Patient", "O'Brien", "secret.npz"),
             ),
+            (
+                "rooted_posix_spaces",
+                lambda d: str(d / "Patient X" / "secret.npz"),
+                ("Patient", "X", "secret.npz"),
+            ),
+            (
+                "rooted_posix_apostrophe",
+                lambda d: str(d / "Patient O'Brien" / "secret.npz"),
+                ("Patient", "O'Brien", "secret.npz"),
+            ),
         )
-        for name, bad_array_file, forbidden_tokens in cases:
+        for name, bad_array_file_fn, forbidden_tokens in cases:
             crafted_dir = tmp_path / name
             crafted_dir.mkdir()
+            bad_array_file = bad_array_file_fn(crafted_dir)
             crafted = {
                 "schema": "pynumbra.studio_session",
                 "schema_version": "2.0",
