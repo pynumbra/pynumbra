@@ -84,8 +84,15 @@ from pynumbra.analysis import (
     summarize_attribution_by_roi,
     summarize_feature_perturbation_stability,
 )
-from pynumbra.artifacts.environment import package_version
-from pynumbra.artifacts.manifest import write_manifest
+from pynumbra.artifacts.environment import package_version as _package_version
+from pynumbra.artifacts.manifest import CaseManifest, write_manifest
+from pynumbra.artifacts.report import (
+    AuditReport,
+    build_audit_report,
+    write_audit_report_csv_dir,
+    write_audit_report_json,
+    write_audit_report_markdown,
+)
 from pynumbra.artifacts.run_manifest import RunManifest, build_run_manifest, write_run_manifest
 from pynumbra.core.cohort_audit import (
     CohortAuditResult,
@@ -97,11 +104,13 @@ from pynumbra.core.cohort_audit import (
     audit_cohort_integrity,
 )
 from pynumbra.core.dvh import DVHResult, compute_dvh
+from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import GeometryTolerance, SpatialGeometry
 from pynumbra.core.identity import CaseRef, sanitize_identifiers
 from pynumbra.core.image import (
     BoundingBox3D,
     NormMethod,
+    ProcessingStep,
     SpatialImage,
     compute_mask_bounding_box_mm,
     crop_spatial_image,
@@ -233,7 +242,9 @@ from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.datasets import (
     CBioportalCohort,
     OpenKBPCase,
+    TabularCohort,
     load_cbioportal_study_json,
+    load_cohort_csv,
     load_openkbp_case_csv,
 )
 from pynumbra.imaging.dicom_discovery import discover_dicom_series
@@ -297,7 +308,7 @@ from pynumbra.studio import (
 )
 from pynumbra.viz import plot_decision_curve, plot_dvh_curves, plot_orthogonal_slices
 
-__version__ = package_version("pynumbra")
+__version__ = _package_version("pynumbra")
 
 __all__ = [
     "ActivationSummary",
@@ -309,6 +320,7 @@ __all__ = [
     "AnalysisResult",
     "AttributionLocalizationResult",
     "AttributionSanityResult",
+    "AuditReport",
     "BoundingBox3D",
     "CBioportalCohort",
     "CKAResult",
@@ -316,6 +328,7 @@ __all__ = [
     "CalibrationResult",
     "CallableModelAdapter",
     "CaseFlipRecord",
+    "CaseManifest",
     "CaseMetricRecord",
     "CaseRecord",
     "CaseRef",
@@ -367,6 +380,7 @@ __all__ = [
     "FeatureSignalRecord",
     "FeatureTable",
     "FieldAuditMetrics",
+    "Finding",
     "FitPredictFn",
     "FusionComparisonRecord",
     "FusionFoldSummary",
@@ -415,6 +429,7 @@ __all__ = [
     "PerturbationStabilityResult",
     "PredictionBundle",
     "ProbabilityRecalibrator",
+    "ProcessingStep",
     "PyTorchModelAdapter",
     "ROIAttributionSummary",
     "ROIChangeSummary",
@@ -457,6 +472,7 @@ __all__ = [
     "SurvivalRecalibrator",
     "TG263AuditEntry",
     "TG263AuditResult",
+    "TabularCohort",
     "TargetSpec",
     "TciaDownloadResult",
     "ThresholdCondition",
@@ -475,6 +491,7 @@ __all__ = [
     "audit_feature_signals",
     "audit_tg263_names",
     "bootstrap_classification_ci",
+    "build_audit_report",
     "build_case_manifest",
     "build_demo_session",
     "build_dose_difference_map",
@@ -539,6 +556,7 @@ __all__ = [
     "linear_cka",
     "load_cbct_series",
     "load_cbioportal_study_json",
+    "load_cohort_csv",
     "load_ct_series",
     "load_dicom_seg",
     "load_monai_bundle_adapter",
@@ -573,6 +591,9 @@ __all__ = [
     "survival_decision_curve_analysis",
     "trace_executed_graph",
     "warp_image_dvf",
+    "write_audit_report_csv_dir",
+    "write_audit_report_json",
+    "write_audit_report_markdown",
     "write_manifest",
     "write_run_manifest",
 ]

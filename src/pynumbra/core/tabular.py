@@ -13,9 +13,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pynumbra.core._metrics import find_exact_duplicate_columns
+from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import ProcessingStep, SpatialImage
-from pynumbra.errors import ContractViolationError
+from pynumbra.errors import ContractViolationError, GeometryError, InputError
 
 __all__ = ["CombatParameters", "FeatureTable", "MultimodalCase"]
 
@@ -838,6 +839,105 @@ class MultimodalCase:
             images={k: v for k, v in self.images.items() if k not in drop_set},
             tables={k: v for k, v in self.tables.items() if k not in drop_set},
         )
+
+    def stack_images(
+        self,
+        modalities: Sequence[str],
+        *,
+        affine_atol: float = 1e-4,
+    ) -> tuple[NDArray[np.float32], SpatialGeometry]:
+        """Stack co-registered 3D image modalities into a ``(C, slice, row, column)`` array.
+
+        Validates that every requested modality is present in :attr:`images`
+        and shares identical 3D spatial shape, axis order, coordinate system
+        (``"LPS"`` or ``"RAS"``), and 4x4 affine matrix (in millimeters) within
+        ``affine_atol``.
+
+        Parameters
+        ----------
+        modalities : Sequence[str]
+            Ordered, non-empty, unique image modality names defining the
+            channel axis ``0`` order.
+        affine_atol : float, optional
+            Non-negative finite absolute tolerance (mm) for comparing each
+            channel's 4x4 homogeneous affine against channel 0. Defaults to
+            ``1e-4``.
+
+        Returns
+        -------
+        tuple[numpy.ndarray, SpatialGeometry]
+            ``(stacked_array, shared_geometry)`` where ``stacked_array`` is a
+            contiguous ``float32`` array of shape ``(C, slice, row, column)``
+            and ``shared_geometry`` is the validated geometry of channel 0.
+
+        Raises
+        ------
+        ContractViolationError
+            If ``modalities`` is invalid/empty/duplicated, contains an unknown
+            or tabular modality, or if ``affine_atol`` is invalid.
+        InputError
+            If a requested expected image modality is missing from this case.
+        GeometryError
+            If any modality differs in shape, axes, coordinate system, or
+            affine beyond ``affine_atol``.
+        """
+        if isinstance(modalities, str | bytes | bytearray):
+            raise ContractViolationError(
+                "modalities must be a sequence of modality names, not a string or bytes."
+            )
+        mods = _require_nonempty_unique_strings("modalities", modalities)
+
+        raw_atol: Any = affine_atol
+        if isinstance(raw_atol, bool | np.bool_) or not isinstance(
+            raw_atol, int | float | np.integer | np.floating
+        ):
+            raise ContractViolationError(
+                f"affine_atol must be a finite non-negative float, got {affine_atol!r}."
+            )
+        tol = float(raw_atol.item() if isinstance(raw_atol, np.generic) else raw_atol)
+        if not math.isfinite(tol) or tol < 0.0:
+            raise ContractViolationError(
+                f"affine_atol must be a finite non-negative float, got {affine_atol!r}."
+            )
+
+        expected_set = set(self.expected_modalities)
+        selected: list[SpatialImage] = []
+        for mod in mods:
+            if mod not in expected_set:
+                raise ContractViolationError(
+                    f"Unknown modality '{mod}' requested for stack_images; "
+                    f"expected one of {self.expected_modalities}."
+                )
+            if mod in self.tables:
+                raise ContractViolationError(
+                    f"Modality '{mod}' is a tabular FeatureTable, not a SpatialImage."
+                )
+            if mod not in self.images:
+                raise InputError(f"Missing image modality '{mod}' in MultimodalCase.")
+            selected.append(self.images[mod])
+
+        ref_geom = selected[0].geometry
+        arrays: list[NDArray[np.float32]] = [np.asarray(selected[0].array, dtype=np.float32)]
+        for mod, img in zip(mods[1:], selected[1:], strict=True):
+            other_geom = img.geometry
+            if other_geom.shape != ref_geom.shape or other_geom.axes != ref_geom.axes:
+                raise GeometryError(
+                    f"Modality '{mod}' geometry {(other_geom.shape, other_geom.axes)} does not "
+                    f"match '{mods[0]}' {(ref_geom.shape, ref_geom.axes)}."
+                )
+            if other_geom.coordinate_system != ref_geom.coordinate_system:
+                raise GeometryError(
+                    f"Modality '{mod}' coordinate_system ({other_geom.coordinate_system}) does "
+                    f"not match '{mods[0]}' ({ref_geom.coordinate_system})."
+                )
+            if not np.allclose(ref_geom.affine, other_geom.affine, atol=tol, rtol=0.0):
+                raise GeometryError(
+                    f"Modality '{mod}' affine does not align with '{mods[0]}' within {tol:g} mm."
+                )
+            arrays.append(np.asarray(img.array, dtype=np.float32))
+
+        stacked = np.ascontiguousarray(np.stack(arrays, axis=0), dtype=np.float32)
+        return stacked, ref_geom
 
     def summary(self) -> dict[str, Any]:
         """Return a sanitized summary of modality availability and shapes."""

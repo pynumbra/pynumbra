@@ -20,6 +20,7 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import ProcessingStep, SpatialImage
 from pynumbra.core.tabular import FeatureTable
 from pynumbra.errors import CapabilityError, ContractViolationError, GeometryError, InputError
+from pynumbra.models._helpers import is_spatial_channel_collection, stack_spatial_image_channels
 from pynumbra.models.contracts import ModelAdapter, ModelCapability, PredictionBundle, TargetSpec
 
 __all__ = [
@@ -116,18 +117,110 @@ def _extract_target_scalar(
     return float(np.mean(selected) if target.reduction == "mean" else np.sum(selected))
 
 
+def _rebuild_spatial_collection(
+    arr: NDArray[Any],
+    keys: Sequence[str] | None,
+    templates: Sequence[SpatialImage],
+) -> list[SpatialImage] | dict[str, SpatialImage]:
+    """Rebuild a ``Sequence`` or ``Mapping`` of ``SpatialImage`` from a ``(C, D, H, W)`` array."""
+    images = [
+        SpatialImage(
+            array=arr[idx],
+            geometry=tmpl.geometry,
+            intensity_unit=tmpl.intensity_unit,
+            lineage=tmpl.lineage,
+        )
+        for idx, tmpl in enumerate(templates)
+    ]
+    if keys is not None:
+        return dict(zip(keys, images, strict=True))
+    return images
+
+
+def _parse_fill_value(
+    fill_value: float | Sequence[float],
+    base_arr: NDArray[Any],
+) -> tuple[float | None, tuple[float, ...] | None, float | list[float], str]:
+    """Validate scalar or per-channel ``fill_value`` against input array dimensions."""
+    raw: Any = fill_value
+    if isinstance(raw, bool | np.bool_):
+        raise ContractViolationError(f"fill_value must be finite numeric, got {fill_value!r}.")
+    if isinstance(raw, int | float | np.integer | np.floating):
+        scalar = float(raw.item() if isinstance(raw, np.generic) else raw)
+        if not math.isfinite(scalar):
+            raise ContractViolationError(f"fill_value must be finite, got {fill_value}.")
+        return scalar, None, scalar, f"constant:{scalar}"
+    if isinstance(raw, Sequence) and not isinstance(raw, str | bytes | bytearray):
+        entries = list(cast(Sequence[Any], raw))
+        if not entries:
+            raise ContractViolationError("fill_value sequence must not be empty.")
+        vals: list[float] = []
+        for idx, entry in enumerate(entries):
+            if isinstance(entry, bool | np.bool_) or not isinstance(
+                entry, int | float | np.integer | np.floating
+            ):
+                raise ContractViolationError(
+                    f"fill_value[{idx}] must be a finite float, got {entry!r}."
+                )
+            fval = float(entry.item() if isinstance(entry, np.generic) else entry)
+            if not math.isfinite(fval):
+                raise ContractViolationError(f"fill_value[{idx}] must be finite, got {entry!r}.")
+            vals.append(fval)
+        if base_arr.ndim == 3:
+            expected_channels = 1
+        elif base_arr.ndim == 4:
+            expected_channels = int(base_arr.shape[0])
+        elif base_arr.ndim == 5:
+            expected_channels = int(base_arr.shape[1])
+        else:
+            raise InputError(
+                f"Per-channel fill_value requires 3D, 4D, or 5D input, got shape {base_arr.shape}."
+            )
+        if len(vals) != expected_channels:
+            raise ContractViolationError(
+                f"Per-channel fill_value length ({len(vals)}) does not match input channel "
+                f"count ({expected_channels})."
+            )
+        vals_tuple = tuple(vals)
+        return None, vals_tuple, vals, f"per_channel:{vals}"
+    raise ContractViolationError(
+        f"fill_value must be a finite float or sequence of finite floats, got {fill_value!r}."
+    )
+
+
 def _apply_mask(
-    image: SpatialImage | NDArray[Any],
+    image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
     base_arr: NDArray[Any],
     mask: NDArray[np.bool_],
-    fill_value: float,
-) -> SpatialImage | NDArray[Any]:
+    scalar_fill: float | None,
+    channel_fills: tuple[float, ...] | None,
+    *,
+    collection_keys: Sequence[str] | None = None,
+    collection_templates: Sequence[SpatialImage] | None = None,
+) -> SpatialImage | NDArray[Any] | list[SpatialImage] | dict[str, SpatialImage]:
     target_dtype = np.float64 if base_arr.dtype == np.dtype(np.float64) else np.float32
     perturbed = np.array(base_arr, dtype=target_dtype, copy=True)
-    if perturbed.shape == mask.shape:
-        perturbed[mask] = fill_value
+    if channel_fills is not None:
+        if perturbed.ndim == 3:
+            perturbed[mask] = channel_fills[0]
+        elif perturbed.ndim == 4:
+            for ch_idx, ch_fill in enumerate(channel_fills):
+                if mask.shape == perturbed.shape:
+                    perturbed[ch_idx][mask[ch_idx]] = ch_fill
+                else:
+                    perturbed[ch_idx][mask] = ch_fill
+        elif perturbed.ndim == 5:
+            for ch_idx, ch_fill in enumerate(channel_fills):
+                if mask.shape == perturbed.shape:
+                    perturbed[:, ch_idx][mask[:, ch_idx]] = ch_fill
+                else:
+                    perturbed[:, ch_idx, mask] = ch_fill
     else:
-        perturbed[..., mask] = fill_value
+        assert scalar_fill is not None
+        if perturbed.shape == mask.shape:
+            perturbed[mask] = scalar_fill
+        else:
+            perturbed[..., mask] = scalar_fill
 
     if isinstance(image, SpatialImage):
         return SpatialImage(
@@ -136,16 +229,18 @@ def _apply_mask(
             intensity_unit=image.intensity_unit,
             lineage=image.lineage,
         )
+    if collection_templates is not None:
+        return _rebuild_spatial_collection(perturbed, collection_keys, collection_templates)
     return perturbed
 
 
 def run_occlusion_intervention(
     adapter: ModelAdapter,
-    image: SpatialImage | NDArray[Any],
+    image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
     target: TargetSpec,
     occlusion_mask: NDArray[np.bool_],
     *,
-    fill_value: float = 0.0,
+    fill_value: float | Sequence[float] = 0.0,
     matched_random_controls: int = 0,
     seed: int = 0,
     case_ref: CaseRef | None = None,
@@ -159,15 +254,16 @@ def run_occlusion_intervention(
     ----------
     adapter : ModelAdapter
         Model adapter supporting ``ModelCapability.PREDICT``.
-    image : SpatialImage | ndarray
-        Baseline volumetric input.
+    image : SpatialImage | ndarray | Sequence[SpatialImage] | Mapping[str, SpatialImage]
+        Baseline volumetric input or aligned multi-channel ``SpatialImage`` collection.
     target : TargetSpec
         Explicit target scalar to compare between baseline and occluded runs.
     occlusion_mask : ndarray
         Boolean mask selecting voxels replaced by ``fill_value``. Must be non-empty and
-        match the spatial dimensions of ``image``.
-    fill_value : float, optional
-        Constant intensity replacing occluded voxels. Defaults to ``0.0``.
+        match the spatial dimensions (or full shape) of ``image``.
+    fill_value : float | Sequence[float], optional
+        Constant intensity (or per-channel intensities matching the channel axis)
+        replacing occluded voxels. Defaults to ``0.0``.
     matched_random_controls : int, optional
         Number of equal-cardinality random spatial masks evaluated as negative controls.
         Defaults to ``0``.
@@ -182,9 +278,6 @@ def run_occlusion_intervention(
     elif target.source == "probabilities":
         adapter.spec.require(ModelCapability.PROBABILITIES)
 
-    fill = float(fill_value)
-    if not math.isfinite(fill):
-        raise ContractViolationError(f"fill_value must be finite, got {fill_value}.")
     if matched_random_controls < 0:
         raise ContractViolationError(
             f"matched_random_controls must be >= 0, got {matched_random_controls}."
@@ -197,18 +290,49 @@ def run_occlusion_intervention(
     if k_voxels == 0:
         raise ContractViolationError("occlusion_mask must contain at least one True voxel.")
 
-    base_arr = np.asarray(image.array if isinstance(image, SpatialImage) else image)
+    collection_keys: list[str] | None = None
+    collection_templates: list[SpatialImage] | None = None
+    base_input: Any = image
+    if isinstance(image, SpatialImage):
+        base_arr = np.asarray(image.array)
+    elif is_spatial_channel_collection(image):
+        base_arr, _shared_geom, _mode = stack_spatial_image_channels(
+            cast(Sequence[SpatialImage] | Mapping[str, SpatialImage], image),
+            dtype=np.float32,
+        )
+        if isinstance(cast(Any, image), Mapping):
+            mapping = cast(Mapping[str, SpatialImage], image)
+            collection_keys = list(mapping.keys())
+            collection_templates = list(mapping.values())
+            base_input = dict(zip(collection_keys, collection_templates, strict=True))
+        else:
+            collection_templates = list(cast(Sequence[SpatialImage], image))
+            base_input = list(collection_templates)
+    else:
+        base_arr = np.asarray(image)
+
+    scalar_fill, channel_fills, fill_param, baseline_desc = _parse_fill_value(fill_value, base_arr)
+
     if base_arr.ndim < 3 or (mask.shape != base_arr.shape and mask.shape != base_arr.shape[-3:]):
         raise InputError(
             f"occlusion_mask shape {mask.shape} is incompatible with input shape {base_arr.shape}."
         )
 
     has_ch = "channel" in adapter.spec.input_axes
-    base_bundle = adapter.predict(image, case_ref=case_ref)
+    base_bundle = adapter.predict(base_input, case_ref=case_ref)
     s_base = _extract_target_scalar(base_bundle, target, has_channel_axis=has_ch)
 
-    occ_input = _apply_mask(image, base_arr, mask, fill)
-    occ_bundle = adapter.predict(occ_input, case_ref=case_ref)
+    occ_input = _apply_mask(
+        image,
+        base_arr,
+        mask,
+        scalar_fill,
+        channel_fills,
+        collection_keys=collection_keys,
+        collection_templates=collection_templates,
+    )
+    # Cast keeps ModelAdapter protocol backward-compatible for single-volume adapters.
+    occ_bundle = adapter.predict(cast(Any, occ_input), case_ref=case_ref)
     s_occ = _extract_target_scalar(occ_bundle, target, has_channel_axis=has_ch)
     delta = s_occ - s_base
 
@@ -231,8 +355,16 @@ def run_occlusion_intervention(
             chosen = rng.choice(pool, size=k_voxels, replace=False)
             ctrl_mask = np.zeros(flat_mask.size, dtype=np.bool_)
             ctrl_mask[chosen] = True
-            ctrl_input = _apply_mask(image, base_arr, ctrl_mask.reshape(mask.shape), fill)
-            ctrl_bundle = adapter.predict(ctrl_input, case_ref=case_ref)
+            ctrl_input = _apply_mask(
+                image,
+                base_arr,
+                ctrl_mask.reshape(mask.shape),
+                scalar_fill,
+                channel_fills,
+                collection_keys=collection_keys,
+                collection_templates=collection_templates,
+            )
+            ctrl_bundle = adapter.predict(cast(Any, ctrl_input), case_ref=case_ref)
             s_ctrl = _extract_target_scalar(ctrl_bundle, target, has_channel_axis=has_ch)
             ctrl_deltas[idx] = s_ctrl - s_base
 
@@ -246,13 +378,13 @@ def run_occlusion_intervention(
         method="intervention.occlusion",
         target=target,
         parameters={
-            "fill_value": fill,
+            "fill_value": cast(Any, fill_param),
             "matched_random_controls": matched_random_controls,
             "occluded_voxels": k_voxels,
         },
         seed=seed,
         case_ref=case_ref,
-        baseline_description=f"constant:{fill}",
+        baseline_description=baseline_desc,
     )
     return AnalysisResult(
         request=request,
@@ -282,7 +414,7 @@ class OcclusionInterventionPlugin:
     def run(
         self,
         adapter: ModelAdapter,
-        image: SpatialImage | NDArray[Any],
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
         request: AnalysisRequest,
         *,
         occlusion_mask: NDArray[np.bool_] | None = None,
@@ -292,9 +424,17 @@ class OcclusionInterventionPlugin:
             raise ContractViolationError(
                 "OcclusionInterventionPlugin.run requires an explicit boolean occlusion_mask."
             )
-        raw_fill = request.parameters.get("fill_value", 0.0)
+        raw_fill: Any = request.parameters.get("fill_value", 0.0)
         raw_ctrls = request.parameters.get("matched_random_controls", 0)
-        fill = float(raw_fill) if isinstance(raw_fill, int | float) else 0.0
+        fill: float | Sequence[float]
+        if isinstance(raw_fill, list | tuple):
+            fill = cast(Sequence[float], raw_fill)
+        elif isinstance(raw_fill, bool):
+            raise ContractViolationError(f"fill_value must be finite numeric, got {raw_fill!r}.")
+        elif isinstance(raw_fill, int | float):
+            fill = float(raw_fill)
+        else:
+            fill = 0.0
         ctrls = int(raw_ctrls) if isinstance(raw_ctrls, int | float) else 0
         return run_occlusion_intervention(
             adapter,

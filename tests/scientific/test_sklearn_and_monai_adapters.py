@@ -241,7 +241,7 @@ def test_monai_sliding_window_adapter_parity_and_guardrails() -> None:
     assert "seg" in sig_bundle.probabilities
     assert sig_bundle.lineage[0].name == "model.preprocess"
 
-    with pytest.raises(InputError, match=r"3D \(S, R, C\) or 5D"):
+    with pytest.raises(InputError, match=r"3D \(S, R, C\), 4D \(C, S, R, C\), or 5D"):
         sig_adapter.predict(np.zeros((4, 4), dtype=np.float32))
 
     with pytest.raises(CapabilityError):

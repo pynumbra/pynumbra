@@ -6,14 +6,15 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
 from pynumbra.core.findings import Finding
 from pynumbra.core.identity import CaseRef, validate_identifier
+from pynumbra.core.splits import CaseRecord
 from pynumbra.errors import ContractViolationError, InputError
 
 __all__ = [
@@ -22,6 +23,17 @@ __all__ = [
     "MetricSummary",
     "aggregate_cohort_metrics",
 ]
+
+
+def _json_opt_float(value: float | None) -> float | None:
+    if value is None:
+        return None
+    fval = float(value)
+    return fval if math.isfinite(fval) else None
+
+
+def _empty_nested_summaries() -> Mapping[str, Mapping[str, MetricSummary]]:
+    return MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -42,6 +54,10 @@ class CaseMetricRecord:
     excluded_reason : str | None, optional
         If non-``None``, marks the case as excluded from metric aggregation while
         preserving exclusion accounting in :class:`CohortResult`.
+    site_id : str | None, optional
+        Optional pseudonymous source-site identifier matching
+        ``^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$``. Kept strictly distinct from
+        biological or clinical ``subgroup``.
     """
 
     case_ref: CaseRef
@@ -49,10 +65,15 @@ class CaseMetricRecord:
     metrics: Mapping[str, float | None]
     subgroup: str | None = None
     excluded_reason: str | None = None
+    site_id: str | None = None
 
     def __post_init__(self) -> None:
         """Validate identifiers and freeze normalized metric dictionary."""
         validate_identifier("patient_id", self.patient_id)
+        if self.site_id is not None:
+            if type(self.site_id) is not str:
+                raise ContractViolationError("CaseMetricRecord.site_id must be a string or None.")
+            validate_identifier("site_id", self.site_id)
         if self.subgroup is not None and (
             type(self.subgroup) is not str or not self.subgroup.strip()
         ):
@@ -76,16 +97,47 @@ class CaseMetricRecord:
                 frozen_metrics[key] = float(val)
         object.__setattr__(self, "metrics", MappingProxyType(frozen_metrics))
 
+    @classmethod
+    def from_case_record(
+        cls,
+        record: CaseRecord,
+        metrics: Mapping[str, float | None],
+        *,
+        subgroup: str | None = None,
+        excluded_reason: str | None = None,
+    ) -> CaseMetricRecord:
+        """Build a :class:`CaseMetricRecord` from a :class:`~pynumbra.core.splits.CaseRecord`.
+
+        Preserves ``case_id``, ``timepoint``, ``lesion_id``, ``patient_id``, and
+        ``site_id`` distinctly from ``subgroup``.
+        """
+        if not isinstance(cast(Any, record), CaseRecord):
+            raise ContractViolationError(
+                "CaseMetricRecord.from_case_record requires a CaseRecord instance."
+            )
+        return cls(
+            case_ref=CaseRef(
+                case_id=record.case_id,
+                timepoint=record.timepoint,
+                lesion_id=record.lesion_id,
+            ),
+            patient_id=record.patient_id,
+            metrics=metrics,
+            subgroup=subgroup,
+            excluded_reason=excluded_reason,
+            site_id=record.site_id,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize record without emitting non-finite JSON values."""
         safe_metrics: dict[str, float | None] = {
-            k: (float(v) if v is not None and math.isfinite(v) else None)
-            for k, v in sorted(self.metrics.items())
+            k: _json_opt_float(v) for k, v in sorted(self.metrics.items())
         }
         return {
             "case": self.case_ref.to_dict(),
             "patient_id": self.patient_id,
             "subgroup": self.subgroup,
+            "site_id": self.site_id,
             "excluded_reason": self.excluded_reason,
             "metrics": safe_metrics,
         }
@@ -116,13 +168,13 @@ class MetricSummary:
             "n_patients": self.n_patients,
             "n_finite": self.n_finite,
             "n_missing_or_nonfinite": self.n_missing_or_nonfinite,
-            "mean": self.mean,
-            "std": self.std,
-            "median": self.median,
-            "iqr": self.iqr,
-            "ci_low": self.ci_low,
-            "ci_high": self.ci_high,
-            "ci_level": self.ci_level,
+            "mean": _json_opt_float(self.mean),
+            "std": _json_opt_float(self.std),
+            "median": _json_opt_float(self.median),
+            "iqr": _json_opt_float(self.iqr),
+            "ci_low": _json_opt_float(self.ci_low),
+            "ci_high": _json_opt_float(self.ci_high),
+            "ci_level": _json_opt_float(self.ci_level),
         }
 
 
@@ -243,6 +295,9 @@ class CohortResult:
     n_bootstrap: int
     seed: int
     findings: tuple[Finding, ...] = ()
+    by_site: Mapping[str, Mapping[str, MetricSummary]] = field(
+        default_factory=_empty_nested_summaries
+    )
 
     def worst_cases(
         self,
@@ -269,12 +324,12 @@ class CohortResult:
         return tuple(ranked[:k])
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize cohort results cleanly without raw paths or NaN/Inf."""
-        return {
+        """Serialize cohort results cleanly without raw paths, patient IDs, or NaN/Inf."""
+        payload: dict[str, Any] = {
             "n_included_cases": len(self.records),
             "n_excluded_cases": len(self.excluded_records),
             "n_included_patients": len({r.patient_id for r in self.records}),
-            "ci_level": self.ci_level,
+            "ci_level": _json_opt_float(self.ci_level),
             "n_bootstrap": self.n_bootstrap,
             "seed": self.seed,
             "overall": {k: v.to_dict() for k, v in sorted(self.overall.items())},
@@ -287,6 +342,12 @@ class CohortResult:
             },
             "findings": [f.to_dict() for f in self.findings],
         }
+        if self.by_site:
+            payload["by_site"] = {
+                site: {mk: mv.to_dict() for mk, mv in sorted(m_map.items())}
+                for site, m_map in sorted(self.by_site.items())
+            }
+        return payload
 
 
 def aggregate_cohort_metrics(
@@ -388,6 +449,31 @@ def aggregate_cohort_metrics(
         }
     )
 
+    site_buckets: dict[str, list[CaseMetricRecord]] = defaultdict(list)
+    for rec in included:
+        if rec.site_id is not None:
+            site_buckets[rec.site_id].append(rec)
+
+    by_site = MappingProxyType(
+        {
+            site: MappingProxyType(
+                {
+                    name: _summarize_metric(
+                        name,
+                        site_recs,
+                        ci_level=ci_level,
+                        n_bootstrap=n_bootstrap,
+                        seed=seed,
+                        findings=findings,
+                        scope_label=f"site:{site}",
+                    )
+                    for name in metric_names
+                }
+            )
+            for site, site_recs in sorted(site_buckets.items())
+        }
+    )
+
     return CohortResult(
         records=included,
         excluded_records=excluded,
@@ -397,4 +483,5 @@ def aggregate_cohort_metrics(
         n_bootstrap=n_bootstrap,
         seed=seed,
         findings=tuple(findings),
+        by_site=by_site,
     )

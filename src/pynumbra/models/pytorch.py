@@ -29,10 +29,12 @@ from pynumbra.errors import (
     UnsupportedInputError,
 )
 from pynumbra.models._helpers import (
+    is_spatial_channel_collection,
     matching_output_geometry,
     parse_task,
     restore_training_state,
     snapshot_training_state,
+    stack_spatial_image_channels,
     tensor_to_numpy,
     upcast_if_low_precision,
 )
@@ -573,7 +575,8 @@ class PyTorchModelAdapter:
         return torch.float32 if self._dtype_name == "float32" else torch.float64
 
     def _prepare_input(
-        self, image: SpatialImage | NDArray[Any]
+        self,
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
     ) -> tuple[NDArray[Any], SpatialGeometry | None, list[ProcessingStep], int]:
         """Prepare model-shaped array and track singleton dims prepended for shape restoration."""
         target_dtype = np.float64 if self._dtype_name == "float64" else np.float32
@@ -583,6 +586,11 @@ class PyTorchModelAdapter:
             arr = np.asarray(image.array, dtype=target_dtype)
             geometry = image.geometry
             lineage.extend(image.lineage)
+        elif is_spatial_channel_collection(image):
+            arr, geometry, _mode = stack_spatial_image_channels(
+                cast(Sequence[SpatialImage] | Mapping[str, SpatialImage], image),
+                dtype=target_dtype,
+            )
         else:
             arr = np.asarray(image, dtype=target_dtype)
 
@@ -691,7 +699,7 @@ class PyTorchModelAdapter:
 
     def predict(
         self,
-        image: SpatialImage | NDArray[Any],
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
         *,
         case_ref: CaseRef | None = None,
     ) -> PredictionBundle:
@@ -714,7 +722,7 @@ class PyTorchModelAdapter:
 
     def inspect(
         self,
-        image: SpatialImage | NDArray[Any],
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
         layers: Sequence[str],
         *,
         case_ref: CaseRef | None = None,
@@ -849,7 +857,7 @@ class PyTorchModelAdapter:
 
     def input_gradient(
         self,
-        image: SpatialImage | NDArray[Any],
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
         target: TargetSpec,
         *,
         case_ref: CaseRef | None = None,

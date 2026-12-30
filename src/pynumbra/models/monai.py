@@ -21,10 +21,12 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
 from pynumbra.errors import ContractViolationError, InputError, UnsupportedInputError
 from pynumbra.models._helpers import (
+    is_spatial_channel_collection,
     matching_output_geometry,
     parse_task,
     restore_training_state,
     snapshot_training_state,
+    stack_spatial_image_channels,
     tensor_to_numpy,
     upcast_if_low_precision,
 )
@@ -251,7 +253,7 @@ class MonaiSlidingWindowAdapter:
 
     def predict(
         self,
-        image: SpatialImage | NDArray[Any],
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
         *,
         case_ref: CaseRef | None = None,
     ) -> PredictionBundle:
@@ -265,6 +267,12 @@ class MonaiSlidingWindowAdapter:
             geometry = image.geometry
             lineage.extend(image.lineage)
             arr = np.array(image.array, dtype=np_dtype, copy=True)
+        elif is_spatial_channel_collection(image):
+            arr, geometry, _mode = stack_spatial_image_channels(
+                cast(Sequence[SpatialImage] | Mapping[str, SpatialImage], image),
+                dtype=np_dtype,
+            )
+            arr = np.array(arr, dtype=np_dtype, copy=True)
         else:
             arr = np.array(image, dtype=np_dtype, copy=True)
 
@@ -279,10 +287,12 @@ class MonaiSlidingWindowAdapter:
 
         if arr.ndim == 3:
             arr = arr[np.newaxis, np.newaxis, ...]
+        elif arr.ndim == 4:
+            arr = arr[np.newaxis, ...]
         elif arr.ndim != 5:
             raise InputError(
-                f"MonaiSlidingWindowAdapter expects 3D (S, R, C) or 5D (B, C, S, R, C) input, "
-                f"got shape {arr.shape}."
+                "MonaiSlidingWindowAdapter expects 3D (S, R, C), 4D (C, S, R, C), "
+                f"or 5D (B, C, S, R, C) input, got shape {arr.shape}."
             )
 
         x_tensor = torch.as_tensor(arr, device=self._device)
@@ -658,7 +668,7 @@ class MonaiBundleAdapter:
 
     def predict(
         self,
-        image: SpatialImage | NDArray[Any],
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
         *,
         case_ref: CaseRef | None = None,
     ) -> PredictionBundle:
@@ -670,14 +680,22 @@ class MonaiBundleAdapter:
             geometry = image.geometry
             lineage.extend(image.lineage)
             arr = np.array(image.array, dtype=np.float32, copy=True)
+        elif is_spatial_channel_collection(image):
+            arr, geometry, _mode = stack_spatial_image_channels(
+                cast(Sequence[SpatialImage] | Mapping[str, SpatialImage], image),
+                dtype=np.float32,
+            )
+            arr = np.array(arr, dtype=np.float32, copy=True)
         else:
             arr = np.array(image, dtype=np.float32, copy=True)
         if arr.ndim == 3:
             arr = arr[np.newaxis, np.newaxis, ...]
+        elif arr.ndim == 4:
+            arr = arr[np.newaxis, ...]
         elif arr.ndim != 5:
             raise InputError(
-                "MonaiBundleAdapter expects 3D (S, R, C) or 5D (B, C, S, R, C) input, "
-                f"got shape {arr.shape}."
+                "MonaiBundleAdapter expects 3D (S, R, C), 4D (C, S, R, C), "
+                f"or 5D (B, C, S, R, C) input, got shape {arr.shape}."
             )
 
         x_tensor = torch.as_tensor(arr, device=self._device)

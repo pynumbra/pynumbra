@@ -1990,9 +1990,15 @@ def test_monai_bundle_adapter_predict_modes_and_state_restore(
     map_bundle = MonaiBundleAdapter(MapNetwork(), name="mapped").predict(image)
     assert set(map_bundle.logits) == {"a", "b"}
 
-    four_d = np.zeros((1, 2, 2, 2), dtype=np.float32)
+    four_d = np.zeros((2, 2, 2, 2), dtype=np.float32)
+    rec_4d = RecordingNetwork()
+    four_d_bundle = MonaiBundleAdapter(rec_4d, name="four_d").predict(four_d)
+    assert rec_4d.seen_shapes == [(1, 2, 2, 2, 2)]
+    assert four_d_bundle.geometry is None
     with pytest.raises(InputError):
-        MonaiBundleAdapter(RecordingNetwork(), name="bad").predict(four_d)
+        MonaiBundleAdapter(RecordingNetwork(), name="bad").predict(
+            np.zeros((2, 2), dtype=np.float32)
+        )
     with pytest.raises(InputError):
         MonaiBundleAdapter(RecordingNetwork(outputs=[[1, 2]]), name="bad").predict(image)
     with pytest.raises(InputError):

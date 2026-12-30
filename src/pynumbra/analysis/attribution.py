@@ -7,7 +7,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -18,6 +18,7 @@ from pynumbra.core.findings import Finding
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import SpatialImage
 from pynumbra.errors import ContractViolationError, InputError
+from pynumbra.models._helpers import is_spatial_channel_collection, stack_spatial_image_channels
 from pynumbra.models.contracts import ModelAdapter, ModelCapability, TargetSpec
 
 __all__ = [
@@ -36,7 +37,7 @@ __all__ = [
 
 def integrated_gradients(
     adapter: ModelAdapter,
-    image: SpatialImage | NDArray[Any],
+    image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
     target: TargetSpec,
     *,
     baseline: NDArray[Any] | None = None,
@@ -53,8 +54,9 @@ def integrated_gradients(
     ----------
     adapter : ModelAdapter
         Model adapter supporting target-specific input gradients.
-    image : SpatialImage | ndarray
-        Input 3D volume or adapter-compatible array.
+    image : SpatialImage | ndarray | Sequence[SpatialImage] | Mapping[str, SpatialImage]
+        Input 3D volume, aligned multi-channel ``SpatialImage`` collection, or
+        adapter-compatible array.
     target : TargetSpec
         Explicit differentiable scalar target specification.
     baseline : ndarray | None, optional
@@ -78,7 +80,24 @@ def integrated_gradients(
         )
 
     is_spatial = isinstance(image, SpatialImage)
-    x = np.asarray(image.array if is_spatial else image, dtype=np.float32)
+    collection_keys: list[str] | None = None
+    collection_templates: list[SpatialImage] | None = None
+    if is_spatial:
+        x = np.asarray(image.array, dtype=np.float32)
+    elif is_spatial_channel_collection(image):
+        x_raw, _shared_geom, _mode = stack_spatial_image_channels(
+            cast(Sequence[SpatialImage] | Mapping[str, SpatialImage], image),
+            dtype=np.float32,
+        )
+        x = np.asarray(x_raw, dtype=np.float32)
+        if isinstance(cast(Any, image), Mapping):
+            mapping = cast(Mapping[str, SpatialImage], image)
+            collection_keys = list(mapping.keys())
+            collection_templates = list(mapping.values())
+        else:
+            collection_templates = list(cast(Sequence[SpatialImage], image))
+    else:
+        x = np.asarray(image, dtype=np.float32)
 
     if baseline is None:
         base = np.zeros_like(x, dtype=np.float32)
@@ -97,13 +116,28 @@ def integrated_gradients(
     for idx in range(steps + 1):
         alpha = idx / float(steps)
         step_arr = (base + np.float32(alpha) * diff).astype(np.float32, copy=False)
-        step_input: SpatialImage | NDArray[np.float32]
+        step_input: Any
         if is_spatial:
             step_input = SpatialImage(
                 array=step_arr,
                 geometry=image.geometry,
                 intensity_unit=image.intensity_unit,
                 lineage=image.lineage,
+            )
+        elif collection_templates is not None:
+            step_images = [
+                SpatialImage(
+                    array=step_arr[ch_idx],
+                    geometry=tmpl.geometry,
+                    intensity_unit=tmpl.intensity_unit,
+                    lineage=tmpl.lineage,
+                )
+                for ch_idx, tmpl in enumerate(collection_templates)
+            ]
+            step_input = (
+                dict(zip(collection_keys, step_images, strict=True))
+                if collection_keys is not None
+                else step_images
             )
         else:
             step_input = step_arr
@@ -180,7 +214,7 @@ class IntegratedGradientsPlugin:
     def run(
         self,
         adapter: ModelAdapter,
-        image: SpatialImage | NDArray[Any],
+        image: SpatialImage | NDArray[Any] | Sequence[SpatialImage] | Mapping[str, SpatialImage],
         request: AnalysisRequest,
     ) -> AnalysisResult:
         """Execute Integrated Gradients configured from ``request.parameters``."""

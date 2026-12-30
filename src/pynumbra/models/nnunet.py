@@ -25,9 +25,12 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
 from pynumbra.errors import (
     ContractViolationError,
-    GeometryError,
     InputError,
     UnsupportedInputError,
+)
+from pynumbra.models._helpers import (
+    is_spatial_channel_collection,
+    stack_spatial_image_channels,
 )
 from pynumbra.models.contracts import (
     GradientResult,
@@ -252,22 +255,6 @@ def _discover_checkpoint_files(
     raise InputError(
         f"No checkpoint named {checkpoint_name!r} found for requested fold(s) {missing!r}."
     )
-
-
-def _require_aligned_channel(first: SpatialImage, other: SpatialImage, name: str) -> None:
-    fg = first.geometry
-    og = other.geometry
-    if fg.shape != og.shape or fg.axes != og.axes:
-        raise GeometryError(
-            f"channel geometry {(fg.shape, fg.axes)} does not match {name} {(og.shape, og.axes)}."
-        )
-    if fg.coordinate_system != og.coordinate_system:
-        raise GeometryError(
-            f"channel coordinate_system ({fg.coordinate_system}) does not match "
-            f"{name} ({og.coordinate_system})."
-        )
-    if not np.allclose(fg.affine, og.affine, atol=1e-4, rtol=0.0):
-        raise GeometryError(f"{name} affine does not align with channel 0 within 1e-4 mm.")
 
 
 def _coerce_label_map(raw: Any, spatial_shape: tuple[int, int, int]) -> NDArray[Any]:
@@ -616,55 +603,12 @@ class NNUNetV2Adapter:
                 list(image.lineage),
             )
 
-        if isinstance(cast(Any, image), Mapping):
-            mapping = cast(Mapping[str, SpatialImage], image)
-            if not mapping:
-                raise InputError("Channel mapping must contain at least one SpatialImage.")
-            first: SpatialImage | None = None
-            channel_arrays: list[NDArray[np.float32]] = []
-            for key, value in mapping.items():
-                if type(key) is not str or not key.strip():
-                    raise ContractViolationError("Channel mapping keys must be non-empty strings.")
-                raw_value: Any = value
-                if not isinstance(raw_value, SpatialImage):
-                    raise ContractViolationError(
-                        f"Channel mapping value for {key!r} must be a SpatialImage."
-                    )
-                if first is None:
-                    first = raw_value
-                else:
-                    _require_aligned_channel(first, raw_value, f"channel {key!r}")
-                channel_arrays.append(np.asarray(raw_value.array, dtype=np.float32))
-            assert first is not None
-            stacked = np.stack(channel_arrays, axis=0)
-            return (stacked, first.geometry, first.geometry.spacing, "mapping", [])
-
-        if isinstance(image, Sequence) and not isinstance(image, str | bytes | bytearray):
-            channels = list(image)
-            if not channels:
-                raise InputError("Channel sequence must contain at least one SpatialImage.")
-            first_channel: SpatialImage | None = None
-            seq_arrays: list[NDArray[np.float32]] = []
-            for idx, value in enumerate(channels):
-                raw_entry: Any = value
-                if not isinstance(raw_entry, SpatialImage):
-                    raise ContractViolationError(
-                        f"Channel sequence entry {idx} must be a SpatialImage."
-                    )
-                if first_channel is None:
-                    first_channel = raw_entry
-                elif idx > 0:
-                    _require_aligned_channel(first_channel, raw_entry, f"channel index {idx}")
-                seq_arrays.append(np.asarray(raw_entry.array, dtype=np.float32))
-            assert first_channel is not None
-            stacked_seq = np.stack(seq_arrays, axis=0)
-            return (
-                stacked_seq,
-                first_channel.geometry,
-                first_channel.geometry.spacing,
-                "sequence",
-                [],
+        if is_spatial_channel_collection(image):
+            stacked, shared_geom, input_mode = stack_spatial_image_channels(
+                cast(Sequence[SpatialImage] | Mapping[str, SpatialImage], image),
+                dtype=np.float32,
             )
+            return (stacked, shared_geom, shared_geom.spacing, input_mode, [])
 
         raw = np.asarray(cast(Any, image))
         if not (np.issubdtype(raw.dtype, np.floating) or np.issubdtype(raw.dtype, np.integer)):
