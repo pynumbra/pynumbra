@@ -640,8 +640,9 @@ class NNUNetV2Adapter:
         ----------
         image : SpatialImage | ndarray | Sequence[SpatialImage] | Mapping[str, SpatialImage]
             Single 3D image, aligned multi-channel ``SpatialImage`` sequence/mapping
-            stacked to ``(C, D, H, W)``, or raw ``(C, D, H, W)`` numeric array when
-            the adapter was built with explicit ``spacing``.
+            stacked to ``(C, D, H, W)`` (per-channel ``SpatialImage.lineage`` is
+            omitted on multi-channel collection inputs), or raw ``(C, D, H, W)``
+            numeric array when the adapter was built with explicit ``spacing``.
         case_ref : CaseRef | None, optional
             Optional pseudonymous case reference.
 

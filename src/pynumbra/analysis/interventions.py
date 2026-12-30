@@ -298,8 +298,15 @@ def run_occlusion_intervention(
     elif is_spatial_channel_collection(image):
         base_arr, _shared_geom, _mode = stack_spatial_image_channels(
             cast(Sequence[SpatialImage] | Mapping[str, SpatialImage], image),
-            dtype=np.float32,
+            dtype=None,
         )
+        if base_arr.dtype in (
+            np.dtype(np.int32),
+            np.dtype(np.uint32),
+            np.dtype(np.int64),
+            np.dtype(np.uint64),
+        ):
+            base_arr = base_arr.astype(np.float64)
         if isinstance(cast(Any, image), Mapping):
             mapping = cast(Mapping[str, SpatialImage], image)
             collection_keys = list(mapping.keys())
@@ -426,22 +433,13 @@ class OcclusionInterventionPlugin:
             )
         raw_fill: Any = request.parameters.get("fill_value", 0.0)
         raw_ctrls = request.parameters.get("matched_random_controls", 0)
-        fill: float | Sequence[float]
-        if isinstance(raw_fill, list | tuple):
-            fill = cast(Sequence[float], raw_fill)
-        elif isinstance(raw_fill, bool):
-            raise ContractViolationError(f"fill_value must be finite numeric, got {raw_fill!r}.")
-        elif isinstance(raw_fill, int | float):
-            fill = float(raw_fill)
-        else:
-            fill = 0.0
         ctrls = int(raw_ctrls) if isinstance(raw_ctrls, int | float) else 0
         return run_occlusion_intervention(
             adapter,
             image,
             request.target,
             occlusion_mask,
-            fill_value=fill,
+            fill_value=raw_fill,
             matched_random_controls=ctrls,
             seed=request.seed,
             case_ref=request.case_ref,

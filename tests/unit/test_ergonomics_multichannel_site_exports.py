@@ -159,8 +159,9 @@ def test_aud35a_multimodal_case_stack_images_and_validations() -> None:
         drifted_case.stack_images(("t1", "t2"), affine_atol=1e-5)
 
     # Invalid modalities / affine_atol / missing / tabular / mismatched geometry.
-    with pytest.raises(ContractViolationError, match="string or bytes"):
-        case.stack_images("t1")  # type: ignore[arg-type]
+    for non_seq in ("t1", {"t1", "t2"}, {"t1": 1, "t2": 2}, (m for m in ("t1", "t2"))):
+        with pytest.raises(ContractViolationError, match="ordered sequence"):
+            case.stack_images(non_seq)  # type: ignore[arg-type]
     with pytest.raises(ContractViolationError, match="at least one"):
         case.stack_images(())
     with pytest.raises(ContractViolationError, match="duplicate"):
@@ -591,3 +592,129 @@ def test_aud41_top_level_export_parity_and_flagship_symbols() -> None:
         assert name in pynumbra.__all__
         assert getattr(pynumbra, name) is canonical_obj
         assert top_obj is canonical_obj
+
+
+def test_ca001_occlusion_preserves_float64_and_wide_int_collection_precision() -> None:
+    torch = pytest.importorskip("torch")
+    geom = _make_geom((2, 3, 4))
+
+    val_a = 100.0 + 1e-6
+    val_b = 100.5 - 3e-7
+    img_a = SpatialImage(
+        array=np.full((2, 3, 4), val_a, dtype=np.float64),
+        geometry=geom,
+        intensity_unit="a.u.",
+    )
+    img_b = SpatialImage(
+        array=np.full((2, 3, 4), val_b, dtype=np.float64),
+        geometry=geom,
+        intensity_unit="a.u.",
+    )
+    seq_f64 = [img_a, img_b]
+    map_f64 = {"ch_a": img_a, "ch_b": img_b}
+    arr_f64 = np.stack([img_a.array, img_b.array], axis=0)
+
+    class SumModule(torch.nn.Module):
+        def forward(self, x: Any) -> Any:
+            return x.sum(dim=1, keepdim=True)
+
+    adapter = PyTorchModelAdapter(
+        SumModule(),
+        name="pt-f64-sum",
+        task=ModelTask.SEGMENTATION,
+        output_name="out",
+        dtype="float64",
+    )
+    target = TargetSpec(output_name="out", source="logits", class_index=0, reduction="mean")
+    mask = np.zeros((2, 3, 4), dtype=np.bool_)
+    mask[0, 1, 2] = True
+
+    res_arr = run_occlusion_intervention(adapter, arr_f64, target, mask, fill_value=(val_a, val_b))
+    res_seq = run_occlusion_intervention(adapter, seq_f64, target, mask, fill_value=(val_a, val_b))
+    res_map = run_occlusion_intervention(adapter, map_f64, target, mask, fill_value=(val_a, val_b))
+    assert res_arr.metrics["target_delta"] == 0.0
+    assert res_seq.metrics["target_delta"] == 0.0
+    assert res_map.metrics["target_delta"] == 0.0
+    assert res_seq.metrics["baseline_target"] == res_arr.metrics["baseline_target"]
+    assert res_map.metrics["baseline_target"] == res_arr.metrics["baseline_target"]
+
+    # Wide-integer int64 collections (> 2**24) also promote to float64 without float32 drift.
+    big_a = 16_777_219  # 2**24 + 3 (not exact in float32)
+    big_b = 16_777_221
+    int_a = SpatialImage(
+        array=np.full((2, 3, 4), big_a, dtype=np.int64),
+        geometry=geom,
+        intensity_unit="counts",
+    )
+    int_b = SpatialImage(
+        array=np.full((2, 3, 4), big_b, dtype=np.int64),
+        geometry=geom,
+        intensity_unit="counts",
+    )
+    res_int = run_occlusion_intervention(
+        adapter,
+        [int_a, int_b],
+        target,
+        mask,
+        fill_value=(float(big_a), float(big_b)),
+    )
+    assert res_int.metrics["target_delta"] == 0.0
+
+
+def test_ca002_occlusion_plugin_forwards_fill_value_without_silent_coercion() -> None:
+    torch = pytest.importorskip("torch")
+    geom = _make_geom((2, 3, 4))
+    img_a = SpatialImage(
+        array=np.full((2, 3, 4), 1.0, dtype=np.float32),
+        geometry=geom,
+        intensity_unit="a.u.",
+    )
+    img_b = SpatialImage(
+        array=np.full((2, 3, 4), 2.0, dtype=np.float32),
+        geometry=geom,
+        intensity_unit="a.u.",
+    )
+    img_seq = [img_a, img_b]
+
+    class SumModule(torch.nn.Module):
+        def forward(self, x: Any) -> Any:
+            return x.sum(dim=1, keepdim=True)
+
+    adapter = PyTorchModelAdapter(
+        SumModule(),
+        name="pt-plugin-fill",
+        task=ModelTask.SEGMENTATION,
+        output_name="out",
+    )
+    target = TargetSpec(output_name="out", source="logits", class_index=0, reduction="mean")
+    mask = np.zeros((2, 3, 4), dtype=np.bool_)
+    mask[0, 0, 0] = True
+    plugin = OcclusionInterventionPlugin()
+
+    # NumPy scalar np.float32(5.0) must be honored as 5.0 (not silently coerced to 0.0).
+    ok_req = AnalysisRequest(
+        method="intervention.occlusion",
+        target=target,
+        parameters={"fill_value": np.float32(5.0)},  # type: ignore[dict-item]
+    )
+    ok_res = plugin.run(adapter, img_seq, ok_req, occlusion_mask=mask)
+    assert ok_res.request.parameters["fill_value"] == pytest.approx(5.0)
+    # 1 voxel out of 24 changes from (1.0 + 2.0) = 3.0 to (5.0 + 5.0) = 10.0 -> delta = 7.0 / 24.0.
+    assert ok_res.metrics["target_delta"] == pytest.approx(7.0 / 24.0, abs=1e-6)
+
+    # Unsupported / invalid fill_value types must fail loudly with ContractViolationError.
+    for bad_fill in (
+        "bad",
+        np.bool_(True),
+        np.array([5.0, 9.0], dtype=np.float32),
+        [1.0],
+        [1.0, float("nan")],
+        [1.0, float("inf")],
+    ):
+        bad_req = AnalysisRequest(
+            method="intervention.occlusion",
+            target=target,
+            parameters={"fill_value": bad_fill},  # type: ignore[dict-item]
+        )
+        with pytest.raises(ContractViolationError, match="fill_value"):
+            plugin.run(adapter, img_seq, bad_req, occlusion_mask=mask)

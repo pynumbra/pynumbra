@@ -68,7 +68,11 @@ def stack_spatial_image_channels(
     """Validate aligned ``Sequence``/``Mapping`` of ``SpatialImage``s and stack to ``(C, D, H, W)``.
 
     Mirrors :class:`~pynumbra.models.nnunet.NNUNetV2Adapter` channel validation
-    semantics across all 3D adapters and analysis helpers.
+    semantics across all 3D adapters and analysis helpers. Per-channel
+    :attr:`~pynumbra.core.image.SpatialImage.lineage` is intentionally omitted
+    when stacking multi-channel collections so channel-0 provenance is not
+    misattributed to other channels. When ``dtype`` is ``None``, NumPy result
+    type promotion across channel arrays is preserved.
     """
     if isinstance(cast(Any, image), Mapping):
         mapping = cast(Mapping[str, SpatialImage], image)

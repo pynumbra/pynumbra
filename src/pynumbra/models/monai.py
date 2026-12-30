@@ -257,7 +257,11 @@ class MonaiSlidingWindowAdapter:
         *,
         case_ref: CaseRef | None = None,
     ) -> PredictionBundle:
-        """Execute tiled sliding-window inference without altering baseline module state."""
+        """Execute tiled sliding-window inference without altering baseline module state.
+
+        Per-channel ``SpatialImage.lineage`` is omitted when ``image`` is a
+        multi-channel ``Sequence`` or ``Mapping`` collection.
+        """
         torch, inferers = _import_monai()
         np_dtype = np.float32 if self._dtype_name == "float32" else np.float64
 
@@ -672,7 +676,11 @@ class MonaiBundleAdapter:
         *,
         case_ref: CaseRef | None = None,
     ) -> PredictionBundle:
-        """Run deterministic ``eval()`` inference with lazy ``torch``/``monai`` import."""
+        """Run deterministic ``eval()`` inference with lazy ``torch``/``monai`` import.
+
+        Per-channel ``SpatialImage.lineage`` is omitted when ``image`` is a
+        multi-channel ``Sequence`` or ``Mapping`` collection.
+        """
         torch, _ = _import_monai()
         geometry: SpatialGeometry | None = None
         lineage: list[ProcessingStep] = []

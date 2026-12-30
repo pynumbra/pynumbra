@@ -881,9 +881,12 @@ class MultimodalCase:
             If any modality differs in shape, axes, coordinate system, or
             affine beyond ``affine_atol``.
         """
-        if isinstance(modalities, str | bytes | bytearray):
+        if not isinstance(cast(Any, modalities), Sequence) or isinstance(
+            modalities, str | bytes | bytearray
+        ):
             raise ContractViolationError(
-                "modalities must be a sequence of modality names, not a string or bytes."
+                "modalities must be an ordered sequence of modality names, "
+                "not a string, bytes, set, mapping, or generator."
             )
         mods = _require_nonempty_unique_strings("modalities", modalities)
 

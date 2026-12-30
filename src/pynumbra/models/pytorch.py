@@ -703,7 +703,11 @@ class PyTorchModelAdapter:
         *,
         case_ref: CaseRef | None = None,
     ) -> PredictionBundle:
-        """Run deterministic ``eval()`` inference under ``torch.no_grad()``."""
+        """Run deterministic ``eval()`` inference under ``torch.no_grad()``.
+
+        Per-channel ``SpatialImage.lineage`` is omitted when ``image`` is a
+        multi-channel ``Sequence`` or ``Mapping`` collection.
+        """
         torch = _import_torch()
         arr, geometry, lineage, _added = self._prepare_input(image)
         self._module.to(self._device)
