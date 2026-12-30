@@ -131,6 +131,7 @@ export default function App() {
   const [datasetReloadToken, setDatasetReloadToken] = useState(0);
   const reloadSeqRef = useRef(0);
   const dataRef = useRef<StudioAppData | null>(null);
+  const pendingDatasetReloadRef = useRef(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -148,22 +149,29 @@ export default function App() {
     async (
       extraFindings: FindingItem[] = [],
       options?: { isDatasetReload?: boolean },
-    ) => {
+    ): Promise<boolean> => {
       const seq = ++reloadSeqRef.current;
+      if (options?.isDatasetReload) {
+        pendingDatasetReloadRef.current = true;
+      }
       setLoading((prev) => prev || dataRef.current === null);
       setErrorMsg(null);
       try {
         const next = await fetchAllStudioData(extraFindings);
-        if (seq !== reloadSeqRef.current) return;
+        if (seq !== reloadSeqRef.current) return false;
+        const shouldBumpDatasetToken = pendingDatasetReloadRef.current;
+        pendingDatasetReloadRef.current = false;
         dataRef.current = next;
         setData(next);
         setRefreshToken((n) => n + 1);
-        if (options?.isDatasetReload) {
+        if (shouldBumpDatasetToken) {
           setDatasetReloadToken((n) => n + 1);
         }
+        return shouldBumpDatasetToken;
       } catch (err) {
-        if (seq !== reloadSeqRef.current) return;
+        if (seq !== reloadSeqRef.current) return false;
         setErrorMsg(err instanceof Error ? err.message : "Failed to load workspace state.");
+        return false;
       } finally {
         if (seq === reloadSeqRef.current) {
           setLoading(false);
@@ -172,6 +180,14 @@ export default function App() {
     },
     [],
   );
+
+  const handleWorkspaceUpdated = useCallback(async () => {
+    await reloadWorkspace();
+  }, [reloadWorkspace]);
+
+  const handleDatasetReload = useCallback(async () => {
+    return reloadWorkspace([], { isDatasetReload: true });
+  }, [reloadWorkspace]);
 
   useEffect(() => {
     const seq = ++reloadSeqRef.current;
@@ -192,6 +208,7 @@ export default function App() {
       });
     return () => {
       reloadSeqRef.current += 1;
+      pendingDatasetReloadRef.current = false;
     };
   }, []);
 
@@ -287,7 +304,7 @@ export default function App() {
                 hasImaging={hasImaging}
                 datasetReloadToken={datasetReloadToken}
                 onOpenLoadData={() => setLoadDataOpen(true)}
-                onWorkspaceUpdated={() => reloadWorkspace()}
+                onWorkspaceUpdated={handleWorkspaceUpdated}
               />
             ) : activeSection === "cohort" ? (
               <CohortView
@@ -297,7 +314,7 @@ export default function App() {
                 tabular={data.tabular}
                 imagingAudit={data.imagingAudit ?? null}
                 activeModelCompatible={data.status.active_model_compatible !== false}
-                onWorkspaceUpdated={() => reloadWorkspace()}
+                onWorkspaceUpdated={handleWorkspaceUpdated}
               />
             ) : activeSection === "analytics" ? (
               <AnalyticsView
@@ -318,8 +335,8 @@ export default function App() {
                 manifests={data.manifests}
                 hasImaging={hasImaging}
                 datasetReloadToken={datasetReloadToken}
-                onWorkspaceUpdated={() => reloadWorkspace()}
-                onDatasetReload={() => reloadWorkspace([], { isDatasetReload: true })}
+                onWorkspaceUpdated={handleWorkspaceUpdated}
+                onDatasetReload={handleDatasetReload}
               />
             )
           ) : null}
@@ -336,9 +353,9 @@ export default function App() {
         open={loadDataOpen}
         onClose={() => setLoadDataOpen(false)}
         status={data?.status ?? null}
-        onWorkspaceUpdated={(extraFindings) =>
-          reloadWorkspace(extraFindings, { isDatasetReload: true })
-        }
+        onWorkspaceUpdated={async (extraFindings) => {
+          await reloadWorkspace(extraFindings, { isDatasetReload: true });
+        }}
       />
     </div>
   );

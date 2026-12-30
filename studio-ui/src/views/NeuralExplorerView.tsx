@@ -735,7 +735,9 @@ function NeuralExplorerCaseBody({
 
   const handleSwitchModel = async (modelKey: string) => {
     if (!effectiveCaseId || !modelKey) return;
+    const prevModelKey = explorer?.model_key ?? status?.active_model_key ?? selectedModelKey;
     const seq = ++modelReqSeqRef.current;
+    let applied = false;
     setSelectedModelKey(modelKey);
     setLoading(true);
     setExplorerError(null);
@@ -743,11 +745,15 @@ function NeuralExplorerCaseBody({
       const res = await runModelOnCase(modelKey, effectiveCaseId);
       if (seq !== modelReqSeqRef.current) return;
       applyExplorerPayload(res);
+      applied = true;
       if (onWorkspaceUpdated) {
         await onWorkspaceUpdated();
       }
     } catch (err) {
       if (seq !== modelReqSeqRef.current) return;
+      if (!applied) {
+        setSelectedModelKey(prevModelKey);
+      }
       setExplorerError(err instanceof Error ? err.message : "Failed to switch active model.");
     } finally {
       if (seq === modelReqSeqRef.current) {

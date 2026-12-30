@@ -679,6 +679,7 @@ function MprCaseViewer({
       if (!el) continue;
       const handleWheel = (e: WheelEvent) => {
         e.preventDefault();
+        if (e.deltaY === 0) return;
         const delta = e.deltaY > 0 ? 1 : -1;
         setCrosshair((prev) => {
           const [s, r, c] = prev;

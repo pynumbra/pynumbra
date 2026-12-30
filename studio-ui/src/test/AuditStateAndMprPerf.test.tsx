@@ -546,6 +546,285 @@ describe("AUD-23: stale React state and out-of-order async races", () => {
       expect(select).toHaveValue("model_c");
     });
   });
+
+  it("rolls back NeuralExplorerView model select when run-model fails so the same model can be retried (CA-001)", async () => {
+    const user = userEvent.setup();
+    let runModelAttempts = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("/api/explorer/overview")) {
+        return new Response(JSON.stringify(makeExplorerOverview("CASE_01", "model_a")), { status: 200 });
+      }
+      if (url === "/api/workspace/run-model") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { model_key?: string };
+        if (body.model_key === "model_b") {
+          runModelAttempts += 1;
+          if (runModelAttempts === 1) {
+            return new Response(JSON.stringify({ error: "Adapter load failed" }), { status: 500 });
+          }
+          return new Response(JSON.stringify(makeExplorerOverview("CASE_01", "model_b")), { status: 200 });
+        }
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    render(
+      <NeuralExplorerView
+        overview={makeOverview("Dataset A")}
+        status={makeStatus("preset_a")}
+        hasImaging={true}
+        datasetReloadToken={0}
+        onOpenLoadData={vi.fn()}
+      />,
+    );
+
+    const select = await screen.findByTestId("neural-model-select");
+    await waitFor(() => {
+      expect(select).toHaveValue("model_a");
+      expect(select).toBeEnabled();
+    });
+
+    // First attempt to switch to model_b fails -> error shown and select rolls back to model_a
+    await user.selectOptions(select, "model_b");
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Adapter load failed");
+      expect(select).toHaveValue("model_a");
+      expect(select).toBeEnabled();
+    });
+    expect(runModelAttempts).toBe(1);
+
+    // Retrying the same model_b fires onChange and succeeds
+    await user.selectOptions(select, "model_b");
+    await waitFor(() => {
+      expect(select).toHaveValue("model_b");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(runModelAttempts).toBe(2);
+  });
+
+  it("preserves pending datasetReloadToken increment when a non-dataset reload supersedes an in-flight dataset reload (CA-002)", async () => {
+    const user = userEvent.setup();
+    let overviewCalls = 0;
+    const datasetReloadOverview = createDeferred<Response>();
+    const nonDatasetReloadOverview = createDeferred<Response>();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/overview") {
+        overviewCalls += 1;
+        if (overviewCalls === 1) {
+          return new Response(JSON.stringify(makeOverview("Dataset A")), { status: 200 });
+        }
+        if (overviewCalls === 2) {
+          return datasetReloadOverview.promise;
+        }
+        if (overviewCalls === 3) {
+          return nonDatasetReloadOverview.promise;
+        }
+        return new Response(JSON.stringify(makeOverview("Dataset C")), { status: 200 });
+      }
+      if (url === "/api/workspace/status") {
+        return new Response(JSON.stringify(makeStatus("preset_a")), { status: 200 });
+      }
+      if (url === "/api/tabular") {
+        return new Response(JSON.stringify(makeTabular(["Alpha", "Beta"])), { status: 200 });
+      }
+      if (url === "/api/cohort" || url === "/api/imaging-audit" || url === "/api/comparison" || url === "/api/nlp") {
+        return new Response("null", { status: 200 });
+      }
+      if (url === "/api/analytics") {
+        return new Response("{}", { status: 200 });
+      }
+      if (url === "/api/manifests") {
+        return new Response("[]", { status: 200 });
+      }
+      if (url === "/api/discovery") {
+        return new Response(
+          JSON.stringify({ failure_discovery: null, representation_points: [], modality_columns: [] }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/workspace/load-session") {
+        return new Response(JSON.stringify(makeOverview("Dataset B")), { status: 200 });
+      }
+      if (url === "/api/workspace/export-slicer") {
+        return new Response(JSON.stringify({ case_id: "CASE_01", output_dir: "/tmp/out" }), { status: 200 });
+      }
+      if (url === "/api/workspace/save-session") {
+        return new Response(JSON.stringify({ saved_path: "/tmp/later_save" }), { status: 200 });
+      }
+      if (url === "/api/workspace/run-model") {
+        return new Response(JSON.stringify(makeExplorerOverview("CASE_01", "model_b")), { status: 200 });
+      }
+      if (url === "/api/workspace/evaluate") {
+        return new Response(
+          JSON.stringify({
+            model_key: "model_a",
+            evaluation_scope: "full_volume",
+            n_requested: 1,
+            n_evaluated_full: 1,
+            n_evaluated_cropped: 0,
+            n_missing_reference: 0,
+            case_scopes: { CASE_01: "full_volume" },
+            cohort: null,
+            findings: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/workspace/preset") {
+        return new Response(JSON.stringify(makeStatus("preset_b")), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Dataset A" })).toBeInTheDocument();
+    });
+
+    // Open Models & Provenance, create a stale slicer notice, then start Load Session (overviewCalls === 2)
+    await user.click(screen.getByRole("button", { name: /Models & Provenance/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Models & Provenance" })).toBeInTheDocument();
+    });
+    await user.type(screen.getByLabelText("Slicer export directory"), "/tmp/out");
+    await user.click(screen.getByTestId("btn-models-export-slicer"));
+    await waitFor(() => {
+      expect(screen.getByText(/Exported 3D Slicer bundle for CASE_01/i)).toBeInTheDocument();
+    });
+    await user.type(screen.getByLabelText("Session directory path"), "/tmp/session_b");
+    await user.click(screen.getByRole("button", { name: /^Load$/i }));
+    await waitFor(() => {
+      expect(overviewCalls).toBe(2);
+    });
+
+    // While dataset reload is still pending, trigger a non-dataset reload via Set Active (overviewCalls === 3)
+    const setActiveButtons = screen.getAllByRole("button", { name: /Set Active/i });
+    await user.click(setActiveButtons[0]!);
+    await waitFor(() => {
+      expect(overviewCalls).toBe(3);
+    });
+
+    // First dataset reload returns stale (superseded) -> clears skip ref without leaking
+    await act(async () => {
+      datasetReloadOverview.resolve(
+        new Response(JSON.stringify(makeOverview("Dataset B (superseded)")), { status: 200 }),
+      );
+    });
+    // Now superseding non-dataset reload commits -> MUST still bump datasetReloadToken!
+    await act(async () => {
+      nonDatasetReloadOverview.resolve(
+        new Response(JSON.stringify(makeOverview("Dataset B (winning)")), { status: 200 }),
+      );
+    });
+
+    // Stale slicer notice MUST be cleared because pendingDatasetReloadRef preserved the token bump!
+    await waitFor(() => {
+      expect(screen.queryByText(/Exported 3D Slicer bundle for CASE_01/i)).not.toBeInTheDocument();
+    });
+
+    // Verify skip ref did NOT leak to a later Save notice across a subsequent dataset reload
+    await user.click(screen.getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved session to folder "later_save"/i)).toBeInTheDocument();
+    });
+
+    // Trigger another dataset reload via Load Data modal -> Save notice MUST be cleared (no leaked skip ref)
+    await user.click(screen.getByRole("button", { name: /Load Data/i }));
+    const presetButton = await screen.findByRole("button", { name: /^Load Preset$/i });
+    await user.click(presetButton);
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Saved session to folder "later_save"/i)).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Overview/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Dataset C" })).toBeInTheDocument();
+    });
+  });
+
+  it("preserves in-view Load Session message across its own reload token bump and clears stale notices (CA-002 / UR-003)", async () => {
+    const user = userEvent.setup();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/comparison") return new Response("null", { status: 200 });
+      if (url === "/api/workspace/export-slicer") {
+        return new Response(JSON.stringify({ case_id: "CASE_01", output_dir: "/tmp/out" }), { status: 200 });
+      }
+      if (url === "/api/workspace/load-session") {
+        return new Response(JSON.stringify(makeOverview("Loaded Session")), { status: 200 });
+      }
+      if (url === "/api/workspace/save-session") {
+        return new Response(JSON.stringify({ saved_path: "/tmp/saved_later" }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    let triggerRerender!: (token: number) => void;
+    const props = {
+      overview: makeOverview("Dataset A"),
+      status: makeStatus("preset_a"),
+      manifests: [],
+      hasImaging: true,
+      onWorkspaceUpdated: vi.fn(async () => undefined),
+    };
+
+    const { rerender } = render(
+      <ModelsProvenanceView
+        {...props}
+        datasetReloadToken={0}
+        onDatasetReload={async () => {
+          triggerRerender(1);
+          return true;
+        }}
+      />,
+    );
+    triggerRerender = (token: number) => {
+      rerender(
+        <ModelsProvenanceView
+          {...props}
+          datasetReloadToken={token}
+          onDatasetReload={async () => true}
+        />,
+      );
+    };
+
+    // Create a stale slicer export notice before loading a session
+    await user.type(screen.getByLabelText("Slicer export directory"), "/tmp/out");
+    await user.click(screen.getByTestId("btn-models-export-slicer"));
+    await waitFor(() => {
+      expect(screen.getByText(/Exported 3D Slicer bundle for CASE_01/i)).toBeInTheDocument();
+    });
+
+    // Load session bumps datasetReloadToken 0 -> 1: stale slicer notice cleared, Load Session msg preserved
+    await user.type(screen.getByLabelText("Session directory path"), "/tmp/session_dir");
+    await user.click(screen.getByRole("button", { name: /^Load$/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Loaded session from disk.")).toBeInTheDocument();
+      expect(screen.queryByText(/Exported 3D Slicer bundle for CASE_01/i)).not.toBeInTheDocument();
+    });
+
+    // Subsequent Save notice MUST be cleared on the next datasetReloadToken bump (1 -> 2)
+    await user.click(screen.getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved session to folder "saved_later"/i)).toBeInTheDocument();
+    });
+
+    rerender(
+      <ModelsProvenanceView
+        {...props}
+        datasetReloadToken={2}
+        onDatasetReload={async () => true}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByText(/Saved session to folder "saved_later"/i)).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe("AUD-24: MprView per-plane slice effects, AbortSignal, and rAF drag coalescing", () => {
@@ -670,6 +949,12 @@ describe("AUD-24: MprView per-plane slice effects, AbortSignal, and rAF drag coa
     expect(heldCoronal[1]!.signal?.aborted).toBe(false);
     expect(recorded.filter((r) => r.plane === "axial")).toHaveLength(0);
 
+    // Rejecting the aborted superseded request with AbortError must not show an error banner
+    await act(async () => {
+      heldCoronal[0]!.deferred.reject(new DOMException("Aborted", "AbortError"));
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
     fireEvent.mouseUp(axialCanvas);
 
     // Unmounting must abort any remaining in-flight request
@@ -765,6 +1050,13 @@ describe("AUD-40: MprView non-passive native wheel listener", () => {
       axialViewport.dispatchEvent(wheelUp);
     });
     expect(wheelUp.defaultPrevented).toBe(true);
+    expect(axialSlider.value).toBe("5");
+
+    const wheelZero = new WheelEvent("wheel", { deltaY: 0, cancelable: true, bubbles: true });
+    act(() => {
+      axialViewport.dispatchEvent(wheelZero);
+    });
+    expect(wheelZero.defaultPrevented).toBe(true);
     expect(axialSlider.value).toBe("5");
 
     unmount();

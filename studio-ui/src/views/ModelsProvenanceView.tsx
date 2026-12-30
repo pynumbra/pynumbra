@@ -49,7 +49,7 @@ export interface ModelsProvenanceViewProps {
   hasImaging: boolean;
   datasetReloadToken?: number;
   onWorkspaceUpdated: () => Promise<void>;
-  onDatasetReload?: () => Promise<void>;
+  onDatasetReload?: () => Promise<boolean | void>;
 }
 
 function pluralizeItems(n: number): string {
@@ -223,7 +223,7 @@ export function ModelsProvenanceView({
   const userPickedModelsRef = useRef(false);
   const userRanCompareRef = useRef(false);
   const prevDatasetReloadTokenRef = useRef(datasetReloadToken);
-  const skipNextSessionMsgResetRef = useRef(false);
+  const skipSessionMsgResetForTokenRef = useRef<number | null>(null);
   const [compCaseId, setCompCaseId] = useState<string>(cases[0]?.case_id ?? "");
   const [comparison, setComparison] = useState<ComparisonPayload | null>(null);
   const [compLoading, setCompLoading] = useState(false);
@@ -261,9 +261,10 @@ export function ModelsProvenanceView({
     setSwitchError(null);
     setEvalError(null);
     setEvalResult(null);
-    if (skipNextSessionMsgResetRef.current) {
-      skipNextSessionMsgResetRef.current = false;
-    } else {
+    const preserveSessionMsg =
+      skipSessionMsgResetForTokenRef.current === datasetReloadToken;
+    skipSessionMsgResetForTokenRef.current = null;
+    if (!preserveSessionMsg) {
       setSessionMsg(null);
     }
     setSessionError(null);
@@ -387,6 +388,7 @@ export function ModelsProvenanceView({
     setSessionBusy("save");
     setSessionError(null);
     setSessionMsg(null);
+    skipSessionMsgResetForTokenRef.current = null;
     try {
       const res = await saveSessionDir(sessionPath.trim());
       const base = folderBasename(res.saved_path);
@@ -409,15 +411,18 @@ export function ModelsProvenanceView({
     try {
       await loadSessionDir(sessionPath.trim());
       if (onDatasetReload) {
-        skipNextSessionMsgResetRef.current = true;
-        await onDatasetReload();
+        skipSessionMsgResetForTokenRef.current = datasetReloadToken + 1;
+        const bumped = await onDatasetReload();
+        if (bumped === false) {
+          skipSessionMsgResetForTokenRef.current = null;
+        }
       } else {
         setLocalReloadToken((n) => n + 1);
         await onWorkspaceUpdated();
       }
       setSessionMsg("Loaded session from disk.");
     } catch (err) {
-      skipNextSessionMsgResetRef.current = false;
+      skipSessionMsgResetForTokenRef.current = null;
       setSessionError(err instanceof Error ? err.message : "Failed to load session.");
     } finally {
       setSessionBusy(null);
