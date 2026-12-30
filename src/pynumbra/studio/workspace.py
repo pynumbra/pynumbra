@@ -34,7 +34,7 @@ from pynumbra.analysis.discovery import discover_failure_modes
 from pynumbra.analysis.representation import fit_reference_pca
 from pynumbra.analysis.uncertainty import calibration_metrics, risk_coverage_curve
 from pynumbra.artifacts.hashing import sha256_array
-from pynumbra.artifacts.run_manifest import build_run_manifest
+from pynumbra.artifacts.run_manifest import RunManifest, build_run_manifest
 from pynumbra.core.cohort_audit import CohortRow, audit_cohort_integrity
 from pynumbra.core.dvh import compute_dvh
 from pynumbra.core.findings import Finding
@@ -1374,6 +1374,7 @@ class StudioWorkspace:
     ) -> None:
         self._lock = threading.RLock()
         self._session = session
+        self._session_generation = 0
         self._preset_key = preset_key
         self._dicom_scanner = dicom_scanner
         self._dicom_loader = dicom_loader
@@ -1500,15 +1501,116 @@ class StudioWorkspace:
                 "checkpoint_sha256": adapter.spec.checkpoint_sha256,
             }
 
+    def _set_session(self, session: StudioSession) -> None:
+        """Replace active session and advance the monotonic generation counter."""
+        self._session = session
+        self._session_generation += 1
+
+    @staticmethod
+    def _session_with_case_patient_ids(
+        session: StudioSession,
+        patient_ids: Mapping[str, str],
+    ) -> StudioSession:
+        """Return ``session`` with ``patient_id`` attached to each matching case bundle."""
+        updated_cases: dict[str, StudioCaseBundle] = {}
+        changed = False
+        for cid, bundle in session.cases.items():
+            pid = patient_ids.get(cid)
+            if pid is not None and bundle.patient_id != pid:
+                updated_cases[cid] = StudioCaseBundle(
+                    case_id=bundle.case_id,
+                    image=bundle.image,
+                    reference_mask=bundle.reference_mask,
+                    prediction_mask=bundle.prediction_mask,
+                    error_map=bundle.error_map,
+                    overlay_map=bundle.overlay_map,
+                    overlay_label=bundle.overlay_label,
+                    subgroup=bundle.subgroup,
+                    metrics=bundle.metrics,
+                    overlays=bundle.overlays,
+                    modalities_present=bundle.modalities_present,
+                    timepoint=bundle.timepoint,
+                    notes=bundle.notes,
+                    reference_masks=bundle.reference_masks,
+                    reference_mask_key=bundle.reference_mask_key,
+                    rtplan_summary=bundle.rtplan_summary,
+                    split=bundle.split,
+                    patient_id=pid,
+                )
+                changed = True
+            else:
+                updated_cases[cid] = bundle
+        if not changed:
+            return session
+        return StudioSession(
+            title=session.title,
+            cases=updated_cases,
+            cohort=session.cohort,
+            model_spec=session.model_spec,
+            executed_graph=session.executed_graph,
+            channel_diagnostics=session.channel_diagnostics,
+            channel_ablation=session.channel_ablation,
+            checkpoint_comparison=session.checkpoint_comparison,
+            manifests=session.manifests,
+            calibration=session.calibration,
+            risk_coverage=session.risk_coverage,
+            dvh_curves=session.dvh_curves,
+            dose_evaluation=session.dose_evaluation,
+            classification=session.classification,
+            classification_curves=session.classification_curves,
+            classification_ci=session.classification_ci,
+            survival=session.survival,
+            kaplan_meier=session.kaplan_meier,
+            competing_risks=session.competing_risks,
+            decision_curve=session.decision_curve,
+            external_validation=session.external_validation,
+            occlusion_result=session.occlusion_result,
+            attribution_result=session.attribution_result,
+            modality_ablation=session.modality_ablation,
+            failure_discovery=session.failure_discovery,
+            representation_points=session.representation_points,
+            extraction_audit=session.extraction_audit,
+            case_manifests=session.case_manifests,
+            is_synthetic_demo=session.is_synthetic_demo,
+            modality_ablation_meta=session.modality_ablation_meta,
+            tabular_cohort=session.tabular_cohort,
+            stratified_km=session.stratified_km,
+            survival_endpoints=session.survival_endpoints,
+            site_survival=session.site_survival,
+            survival_dca=session.survival_dca,
+            survival_recalibration=session.survival_recalibration,
+            _cached_sections=session._cached_sections,  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+        )
+
     def _sync_patient_ids(self, session: StudioSession, *, reset: bool = False) -> None:
         """Synchronize workspace-level ``case_id -> patient_id`` clustering metadata."""
         if reset:
             self._patient_ids_by_case = {}
             self._patient_id_sources = {}
             self._patient_id_remap_by_source = {}
+        for cid, bundle in session.cases.items():
+            if bundle.patient_id is not None:
+                self._patient_ids_by_case[cid] = bundle.patient_id
         if session.cohort is not None:
             for rec in (*session.cohort.records, *session.cohort.excluded_records):
                 self._patient_ids_by_case[rec.case_ref.case_id] = rec.patient_id
+            return
+        cached_cohort = session.cohort_payload()
+        if isinstance(cached_cohort, Mapping):
+            for list_key in ("records", "excluded_records"):
+                entries = cached_cohort.get(list_key)
+                if not isinstance(entries, list):
+                    continue
+                for entry in cast(list[Any], entries):
+                    if not isinstance(entry, Mapping):
+                        continue
+                    entry_map = cast(Mapping[str, Any], entry)
+                    case_obj = entry_map.get("case")
+                    pid = entry_map.get("patient_id")
+                    if isinstance(case_obj, Mapping) and isinstance(pid, str) and pid:
+                        cid = cast(Mapping[str, Any], case_obj).get("case_id")
+                        if isinstance(cid, str) and cid:
+                            self._patient_ids_by_case[cid] = pid
 
     @staticmethod
     def _dicom_source_token(folder_path: str) -> str:
@@ -1577,23 +1679,23 @@ class StudioWorkspace:
 
     def status_dict(self) -> dict[str, Any]:
         """Return workspace configuration, available presets, models, and local data hints."""
+        data_hints: list[str] = []
+        tabular_hints: list[str] = []
+        pub_dir = Path("data/public_validation")
+        if pub_dir.is_dir():
+            data_hints = sorted(
+                str(p)
+                for p in pub_dir.iterdir()
+                if p.is_dir() and next(p.rglob("*.dcm"), None) is not None
+            )[:6]
+            tabular_hints = sorted(
+                str(p)
+                for p in pub_dir.rglob("*")
+                if p.is_file()
+                and p.suffix.lower() in {".json", ".csv"}
+                and not p.name.startswith(".")
+            )[:8]
         with self._lock:
-            data_hints: list[str] = []
-            tabular_hints: list[str] = []
-            pub_dir = Path("data/public_validation")
-            if pub_dir.is_dir():
-                data_hints = sorted(
-                    str(p)
-                    for p in pub_dir.iterdir()
-                    if p.is_dir() and next(p.rglob("*.dcm"), None) is not None
-                )[:6]
-                tabular_hints = sorted(
-                    str(p)
-                    for p in pub_dir.rglob("*")
-                    if p.is_file()
-                    and p.suffix.lower() in {".json", ".csv"}
-                    and not p.name.startswith(".")
-                )[:8]
             has_imaging = bool(self._session.cases)
             has_tabular = self._session.tabular_payload() is not None
             if has_imaging and has_tabular:
@@ -1656,14 +1758,14 @@ class StudioWorkspace:
         """Rebuild and activate a built-in synthetic research workspace."""
         with self._lock:
             if preset_key == "rt_demo":
-                self._session = build_demo_session()
+                self._set_session(build_demo_session())
                 self._preset_key = "rt_demo"
                 self._active_modalities_by_case.clear()
                 self._sync_patient_ids(self._session, reset=True)
                 if "pytorch_3d_cnn" in self._adapters:
                     self._active_model_key = "pytorch_3d_cnn"
             elif preset_key == "brain_rn_multimodal":
-                self._session = build_brain_multimodal_session()
+                self._set_session(build_brain_multimodal_session())
                 self._preset_key = "brain_rn_multimodal"
                 self._active_modalities_by_case.clear()
                 self._sync_patient_ids(self._session, reset=True)
@@ -1888,6 +1990,34 @@ class StudioWorkspace:
             self._patient_ids_by_case[new_cid] = (
                 resolved_pid if resolved_pid is not None else new_cid
             )
+        merged_cases = {
+            cid: (
+                StudioCaseBundle(
+                    case_id=b.case_id,
+                    image=b.image,
+                    reference_mask=b.reference_mask,
+                    prediction_mask=b.prediction_mask,
+                    error_map=b.error_map,
+                    overlay_map=b.overlay_map,
+                    overlay_label=b.overlay_label,
+                    subgroup=b.subgroup,
+                    metrics=b.metrics,
+                    overlays=b.overlays,
+                    modalities_present=b.modalities_present,
+                    timepoint=b.timepoint,
+                    notes=b.notes,
+                    reference_masks=b.reference_masks,
+                    reference_mask_key=b.reference_mask_key,
+                    rtplan_summary=b.rtplan_summary,
+                    split=b.split,
+                    patient_id=self._patient_ids_by_case[cid],
+                )
+                if cid in self._patient_ids_by_case
+                and b.patient_id != self._patient_ids_by_case[cid]
+                else b
+            )
+            for cid, b in merged_cases.items()
+        }
 
         return StudioSession(
             title=f"PyNumbra Studio — DICOM Cohort ({len(merged_cases)} cases)",
@@ -2070,6 +2200,11 @@ class StudioWorkspace:
                     raise InputError(
                         f"Duplicate case_id {case_id!r} already exists in the current cohort."
                     )
+                if len(self._session.cases) >= MAX_DICOM_BATCH_CASES:
+                    raise InputError(
+                        f"Cannot append case {case_id!r}: cumulative cap of "
+                        f"{MAX_DICOM_BATCH_CASES} in-memory cases has been reached."
+                    )
         if seg_series is None:
             new_sess = self._dicom_loader(
                 path, ct_series, rtstruct_series, rtdose_series, case_id, recursive
@@ -2081,12 +2216,16 @@ class StudioWorkspace:
         source_token = self._dicom_source_token(path)
         with self._lock:
             if not append:
-                self._session = new_sess
+                new_pid_map = {
+                    new_cid: (resolved_pid if resolved_pid is not None else new_cid)
+                    for new_cid in new_sess.cases
+                }
+                stamped_sess = self._session_with_case_patient_ids(new_sess, new_pid_map)
+                self._set_session(stamped_sess)
                 self._preset_key = "dicom_study"
                 self._active_modalities_by_case.clear()
                 self._sync_patient_ids(self._session, reset=True)
-                for new_cid in new_sess.cases:
-                    eff_pid = resolved_pid if resolved_pid is not None else new_cid
+                for new_cid, eff_pid in new_pid_map.items():
                     self._patient_ids_by_case[new_cid] = eff_pid
                     self._patient_id_sources.setdefault(eff_pid, set()).add(source_token)
                     if resolved_pid is not None and re.fullmatch(r"PAT_\d+", resolved_pid):
@@ -2094,8 +2233,14 @@ class StudioWorkspace:
                             resolved_pid
                         )
                 overview = self._session.overview_dict()
-                return self._apply_adapter_compatibility_check(new_sess, overview)
+                return self._apply_adapter_compatibility_check(stamped_sess, overview)
 
+            new_only = [cid for cid in new_sess.cases if cid not in self._session.cases]
+            if len(self._session.cases) + len(new_only) > MAX_DICOM_BATCH_CASES:
+                raise InputError(
+                    f"Cannot append case {case_id!r}: cumulative cap of "
+                    f"{MAX_DICOM_BATCH_CASES} in-memory cases would be exceeded."
+                )
             existing_pids = set(self._patient_ids_by_case.values())
             mapped_pid = self._resolve_append_patient_id(
                 resolved_pid,
@@ -2104,11 +2249,13 @@ class StudioWorkspace:
                 pid_sources=self._patient_id_sources,
                 remap_by_source=self._patient_id_remap_by_source,
             )
-            self._session = self._merge_dicom_sessions(
-                self._session,
-                new_sess,
-                case_id=case_id,
-                resolved_pid=mapped_pid,
+            self._set_session(
+                self._merge_dicom_sessions(
+                    self._session,
+                    new_sess,
+                    case_id=case_id,
+                    resolved_pid=mapped_pid,
+                )
             )
             for new_cid in new_sess.cases:
                 if mapped_pid is None:
@@ -2178,6 +2325,7 @@ class StudioWorkspace:
 
         source_token = self._dicom_source_token(path)
         with self._lock:
+            start_generation = self._session_generation
             existing_ids: set[str] = set(self._session.cases) if append else set()
             base_session: StudioSession | None = self._session if append else None
             original_patient_ids = dict(self._patient_ids_by_case)
@@ -2187,6 +2335,11 @@ class StudioWorkspace:
             staged_pid_remap: dict[tuple[str, str], str] = (
                 dict(self._patient_id_remap_by_source) if append else {}
             )
+
+        remaining_slots = (
+            max(0, MAX_DICOM_BATCH_CASES - len(existing_ids)) if append else MAX_DICOM_BATCH_CASES
+        )
+        allowed_new_cases = min(effective_cap, remaining_slots)
 
         seen_batch_ids: set[str] = set()
         loaded_ids: list[str] = []
@@ -2211,15 +2364,20 @@ class StudioWorkspace:
                 if isinstance(raw_cid, str) and raw_cid.strip()
                 else f"ENTRY_{idx + 1}"
             )
-            if len(loaded_ids) >= effective_cap:
+            if len(loaded_ids) >= allowed_new_cases:
                 cap_applied = True
                 skipped_items.append(
                     {
                         "case_id": fallback_cid,
                         "error_code": "batch_cap_exceeded",
                         "reason": (
-                            f"Skipped because batch safety cap ({effective_cap} in-memory cases) "
-                            "was reached."
+                            f"Skipped because cumulative batch safety cap ({MAX_DICOM_BATCH_CASES} "
+                            "in-memory cases) was reached."
+                            if append and remaining_slots < effective_cap
+                            else (
+                                f"Skipped because batch safety cap ({effective_cap} in-memory "
+                                "cases) was reached."
+                            )
                         ),
                     }
                 )
@@ -2267,6 +2425,20 @@ class StudioWorkspace:
                     new_sess = self._dicom_loader(path, ct_s, rt_s, dose_s, cid, recursive)
                 else:
                     new_sess = self._dicom_loader(path, ct_s, rt_s, dose_s, cid, recursive, seg_s)
+
+                if len(loaded_ids) + len(new_sess.cases) > allowed_new_cases:
+                    cap_applied = True
+                    skipped_items.append(
+                        {
+                            "case_id": cid,
+                            "error_code": "batch_cap_exceeded",
+                            "reason": (
+                                f"Skipped because cumulative batch safety cap "
+                                f"({MAX_DICOM_BATCH_CASES} in-memory cases) would be exceeded."
+                            ),
+                        }
+                    )
+                    continue
 
                 mapped_pid = self._resolve_append_patient_id(
                     resolved_pid,
@@ -2322,7 +2494,13 @@ class StudioWorkspace:
             )
 
         with self._lock:
-            self._session = staged_session
+            if self._session_generation != start_generation:
+                raise ContractViolationError(
+                    "Workspace session changed concurrently during batch DICOM load; "
+                    "aborting commit to avoid overwriting newer state. Retry the batch load."
+                )
+            stamped_session = self._session_with_case_patient_ids(staged_session, staged_pids)
+            self._set_session(stamped_session)
             self._preset_key = "dicom_study"
             if not append:
                 self._active_modalities_by_case.clear()
@@ -2331,7 +2509,7 @@ class StudioWorkspace:
             self._patient_id_remap_by_source = staged_pid_remap
             overview = self._session.overview_dict()
             if not append:
-                overview = self._apply_adapter_compatibility_check(staged_session, overview)
+                overview = self._apply_adapter_compatibility_check(stamped_session, overview)
 
         return {
             "n_requested": len(cases),
@@ -2406,7 +2584,7 @@ class StudioWorkspace:
             survival_horizon=horizon_val,
         )
         with self._lock:
-            self._session = new_sess
+            self._set_session(new_sess)
             self._preset_key = "tabular_cohort"
             self._active_modalities_by_case.clear()
             self._sync_patient_ids(self._session, reset=True)
@@ -2479,18 +2657,27 @@ class StudioWorkspace:
 
     def load_session_directory(self, path: str) -> dict[str, Any]:
         """Load a previously exported ``StudioSession`` directory."""
-        loaded = StudioSession.load(path)
+        if type(path) is not str or "\x00" in path or not path.strip():
+            raise InputError("Session path must be a non-empty string without null bytes.")
+        loaded = StudioSession.load(path.strip())
         with self._lock:
-            self._session = loaded
+            self._set_session(loaded)
             self._preset_key = "saved_session"
             self._active_modalities_by_case.clear()
             self._sync_patient_ids(self._session, reset=True)
-            return self._session.overview_dict()
+            overview = self._session.overview_dict()
+            return self._apply_adapter_compatibility_check(loaded, overview)
 
     def save_session_directory(self, path: str) -> str:
         """Persist the active ``StudioSession`` bundle to disk."""
+        if type(path) is not str or "\x00" in path or not path.strip():
+            raise InputError("Session path must be a non-empty string without null bytes.")
         with self._lock:
-            saved = self._session.save(path)
+            self._sync_patient_ids(self._session, reset=False)
+            session_to_save = self._session_with_case_patient_ids(
+                self._session, self._patient_ids_by_case
+            )
+            saved = session_to_save.save(path.strip())
             return str(saved)
 
     def browse_local_directory(
@@ -2729,46 +2916,48 @@ class StudioWorkspace:
         preserved_cache = {
             k: v
             for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
-            if k not in {"model_spec", "executed_graph", "channel_diagnostics"}
+            if k not in {"model_spec", "executed_graph", "channel_diagnostics", "channel_ablation"}
         }
-        self._session = StudioSession(
-            title=s.title,
-            cases=s.cases,
-            cohort=s.cohort,
-            model_spec=model_spec,
-            executed_graph=executed_graph,
-            channel_diagnostics=ch_diag,
-            channel_ablation=s.channel_ablation,
-            checkpoint_comparison=s.checkpoint_comparison,
-            manifests=s.manifests,
-            calibration=s.calibration,
-            risk_coverage=s.risk_coverage,
-            dvh_curves=s.dvh_curves,
-            dose_evaluation=s.dose_evaluation,
-            classification=s.classification,
-            classification_curves=s.classification_curves,
-            classification_ci=s.classification_ci,
-            survival=s.survival,
-            kaplan_meier=s.kaplan_meier,
-            competing_risks=s.competing_risks,
-            decision_curve=s.decision_curve,
-            external_validation=s.external_validation,
-            occlusion_result=s.occlusion_result,
-            attribution_result=s.attribution_result,
-            modality_ablation=s.modality_ablation,
-            failure_discovery=s.failure_discovery,
-            representation_points=s.representation_points,
-            extraction_audit=s.extraction_audit,
-            case_manifests=s.case_manifests,
-            is_synthetic_demo=s.is_synthetic_demo,
-            modality_ablation_meta=s.modality_ablation_meta,
-            tabular_cohort=s.tabular_cohort,
-            stratified_km=s.stratified_km,
-            survival_endpoints=s.survival_endpoints,
-            site_survival=s.site_survival,
-            survival_dca=s.survival_dca,
-            survival_recalibration=s.survival_recalibration,
-            _cached_sections=preserved_cache,
+        self._set_session(
+            StudioSession(
+                title=s.title,
+                cases=s.cases,
+                cohort=s.cohort,
+                model_spec=model_spec,
+                executed_graph=executed_graph,
+                channel_diagnostics=ch_diag,
+                channel_ablation=None,
+                checkpoint_comparison=s.checkpoint_comparison,
+                manifests=s.manifests,
+                calibration=s.calibration,
+                risk_coverage=s.risk_coverage,
+                dvh_curves=s.dvh_curves,
+                dose_evaluation=s.dose_evaluation,
+                classification=s.classification,
+                classification_curves=s.classification_curves,
+                classification_ci=s.classification_ci,
+                survival=s.survival,
+                kaplan_meier=s.kaplan_meier,
+                competing_risks=s.competing_risks,
+                decision_curve=s.decision_curve,
+                external_validation=s.external_validation,
+                occlusion_result=s.occlusion_result,
+                attribution_result=s.attribution_result,
+                modality_ablation=s.modality_ablation,
+                failure_discovery=s.failure_discovery,
+                representation_points=s.representation_points,
+                extraction_audit=s.extraction_audit,
+                case_manifests=s.case_manifests,
+                is_synthetic_demo=s.is_synthetic_demo,
+                modality_ablation_meta=s.modality_ablation_meta,
+                tabular_cohort=s.tabular_cohort,
+                stratified_km=s.stratified_km,
+                survival_endpoints=s.survival_endpoints,
+                site_survival=s.site_survival,
+                survival_dca=s.survival_dca,
+                survival_recalibration=s.survival_recalibration,
+                _cached_sections=preserved_cache,
+            )
         )
 
     def evaluate_active_model(
@@ -2993,6 +3182,9 @@ class StudioWorkspace:
                     notes=bundle.notes,
                     reference_masks=bundle.reference_masks,
                     reference_mask_key=bundle.reference_mask_key,
+                    rtplan_summary=bundle.rtplan_summary,
+                    split=bundle.split,
+                    patient_id=self._patient_ids_by_case.get(cid, bundle.patient_id),
                 )
 
             if evaluated_full > 0 and evaluated_cropped > 0:
@@ -3035,7 +3227,8 @@ class StudioWorkspace:
                 separators=(",", ":"),
             ).encode("utf-8")
             short_hash = hashlib.sha256(digest_seed).hexdigest()[:8]
-            run_id = f"studio_eval_{len(s.manifests) + 1:02d}_{short_hash}"
+            prior_manifests = s.manifests_payload()
+            run_id = f"studio_eval_{len(prior_manifests) + 1:02d}_{short_hash}"
 
             manifest_outputs: dict[str, Any] = {
                 "evaluation_scope": overall_scope,
@@ -3072,49 +3265,68 @@ class StudioWorkspace:
                 outputs=manifest_outputs,
                 findings=tuple(findings),
             )
-            preserved_cache = {
-                k: v
-                for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
-                if k not in {"cohort", "model_spec", "manifests"}
-            }
-            self._session = StudioSession(
-                title=s.title,
-                cases=updated_cases,
-                cohort=new_cohort,
-                model_spec=adapter.spec,
-                executed_graph=s.executed_graph,
-                channel_diagnostics=s.channel_diagnostics,
-                channel_ablation=s.channel_ablation,
-                checkpoint_comparison=s.checkpoint_comparison,
-                manifests=(*s.manifests, manifest),
-                calibration=s.calibration,
-                risk_coverage=s.risk_coverage,
-                dvh_curves=s.dvh_curves,
-                dose_evaluation=s.dose_evaluation,
-                classification=s.classification,
-                classification_curves=s.classification_curves,
-                classification_ci=s.classification_ci,
-                survival=s.survival,
-                kaplan_meier=s.kaplan_meier,
-                competing_risks=s.competing_risks,
-                decision_curve=s.decision_curve,
-                external_validation=s.external_validation,
-                occlusion_result=s.occlusion_result,
-                attribution_result=s.attribution_result,
-                modality_ablation=s.modality_ablation,
-                failure_discovery=s.failure_discovery,
-                representation_points=s.representation_points,
-                extraction_audit=s.extraction_audit,
-                case_manifests=s.case_manifests,
-                is_synthetic_demo=s.is_synthetic_demo,
-                modality_ablation_meta=s.modality_ablation_meta,
-                tabular_cohort=s.tabular_cohort,
-                stratified_km=s.stratified_km,
-                survival_endpoints=s.survival_endpoints,
-                site_survival=s.site_survival,
-                survival_dca=s.survival_dca,
-                survival_recalibration=s.survival_recalibration,
-                _cached_sections=preserved_cache,
+            if s.manifests:
+                next_manifests: tuple[RunManifest, ...] = (*s.manifests, manifest)
+                preserved_cache = {
+                    k: v
+                    for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+                    if k not in {"cohort", "model_spec", "manifests"}
+                }
+            elif prior_manifests:
+                next_manifests = ()
+                preserved_cache = {
+                    k: v
+                    for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+                    if k not in {"cohort", "model_spec"}
+                }
+                preserved_cache["manifests"] = [*prior_manifests, manifest.to_dict()]
+            else:
+                next_manifests = (manifest,)
+                preserved_cache = {
+                    k: v
+                    for k, v in s._cached_sections.items()  # pyright: ignore[reportPrivateUsage]  # internal studio copy
+                    if k not in {"cohort", "model_spec", "manifests"}
+                }
+            self._set_session(
+                StudioSession(
+                    title=s.title,
+                    cases=updated_cases,
+                    cohort=new_cohort,
+                    model_spec=adapter.spec,
+                    executed_graph=s.executed_graph,
+                    channel_diagnostics=s.channel_diagnostics,
+                    channel_ablation=s.channel_ablation,
+                    checkpoint_comparison=s.checkpoint_comparison,
+                    manifests=next_manifests,
+                    calibration=s.calibration,
+                    risk_coverage=s.risk_coverage,
+                    dvh_curves=s.dvh_curves,
+                    dose_evaluation=s.dose_evaluation,
+                    classification=s.classification,
+                    classification_curves=s.classification_curves,
+                    classification_ci=s.classification_ci,
+                    survival=s.survival,
+                    kaplan_meier=s.kaplan_meier,
+                    competing_risks=s.competing_risks,
+                    decision_curve=s.decision_curve,
+                    external_validation=s.external_validation,
+                    occlusion_result=s.occlusion_result,
+                    attribution_result=s.attribution_result,
+                    modality_ablation=s.modality_ablation,
+                    failure_discovery=s.failure_discovery,
+                    representation_points=s.representation_points,
+                    extraction_audit=s.extraction_audit,
+                    case_manifests=s.case_manifests,
+                    is_synthetic_demo=s.is_synthetic_demo,
+                    modality_ablation_meta=s.modality_ablation_meta,
+                    tabular_cohort=s.tabular_cohort,
+                    stratified_km=s.stratified_km,
+                    survival_endpoints=s.survival_endpoints,
+                    site_survival=s.site_survival,
+                    survival_dca=s.survival_dca,
+                    survival_recalibration=s.survival_recalibration,
+                    _cached_sections=preserved_cache,
+                )
             )
             return {
                 "model_key": self._active_model_key,
@@ -3169,10 +3381,20 @@ class StudioWorkspace:
                     "single-channel 3D volume (S, R, C). Select adapters with matching input "
                     "contracts.",
                 )
+            branch_present = (
+                self._require_multimodal_case_compatible(cid, bundle, adapter_a)
+                if is_mm_a
+                else None
+            )
             eff_mods = self._effective_active_modalities(cid, bundle)
             model_in, _geom, _ref, _mid_s, was_cropped, crop_shape = self._model_input_for_case(
                 bundle, adapter_a, active_modalities=eff_mods
             )
+            if is_mm_b and branch_present is not None:
+                cast(Any, adapter_b).module.active_branches = {
+                    k: bool(branch_present[k] and eff_mods.get(k, False))
+                    for k in _BRAIN_FUSION_BRANCHES
+                }
 
             def _safe_predict(adp: ModelAdapter, key: str) -> PredictionBundle:
                 try:

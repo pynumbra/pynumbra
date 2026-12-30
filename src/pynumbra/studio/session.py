@@ -6,7 +6,9 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
 import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,7 +44,7 @@ from pynumbra.core.identity import CaseRef, validate_identifier
 from pynumbra.core.image import SpatialImage
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.core.text import ClinicalDocument, EvidenceSpan, ExtractedClaim, ExtractionRecord
-from pynumbra.errors import ContractViolationError, InputError
+from pynumbra.errors import ContractViolationError, InputError, UnsupportedInputError
 from pynumbra.evaluation.classification import (
     ClassificationCI,
     ClassificationCurves,
@@ -382,16 +384,27 @@ class StudioOverlay:
         if self.colormap not in _VALID_COLORMAPS:
             raise ContractViolationError(f"Unsupported StudioOverlay.colormap {self.colormap!r}.")
 
-    def to_meta_dict(self) -> dict[str, Any]:
+    def to_meta_dict(
+        self,
+        *,
+        min_val: float | None = None,
+        max_val: float | None = None,
+    ) -> dict[str, Any]:
         """Serialize non-array metadata and min/max intensity range for Studio UI legends."""
-        arr = np.asarray(self.image.array, dtype=np.float64)
+        if min_val is None or max_val is None:
+            arr = np.asarray(self.image.array)
+            resolved_min = float(np.min(arr)) if min_val is None else float(min_val)
+            resolved_max = float(np.max(arr)) if max_val is None else float(max_val)
+        else:
+            resolved_min = float(min_val)
+            resolved_max = float(max_val)
         return {
             "label": self.label,
             "kind": self.kind,
             "colormap": self.colormap,
             "intensity_unit": self.image.intensity_unit,
-            "min": float(np.min(arr)),
-            "max": float(np.max(arr)),
+            "min": resolved_min,
+            "max": resolved_max,
             "baseline_description": self.baseline_description,
             "notes": self.notes,
         }
@@ -420,10 +433,17 @@ class StudioCaseBundle:
     reference_mask_key: str | None = None
     rtplan_summary: Mapping[str, Any] | None = None
     split: str | None = None
+    patient_id: str | None = None
 
     def __post_init__(self) -> None:
         """Validate identifiers, geometry shapes, and freeze immutable containers."""
         validate_identifier("case_id", self.case_id)
+        if self.patient_id is not None:
+            if type(self.patient_id) is not str:
+                raise ContractViolationError(
+                    "StudioCaseBundle.patient_id must be a string or None."
+                )
+            validate_identifier("patient_id", self.patient_id)
         ref_shape = self.image.geometry.shape
         for label, extra in (
             ("reference_mask", self.reference_mask),
@@ -513,6 +533,7 @@ class StudioCaseBundle:
             "intensity_unit": self.image.intensity_unit,
             "subgroup": self.subgroup,
             "split": self.split,
+            "patient_id": self.patient_id,
             "timepoint": self.timepoint,
             "notes": self.notes,
             "metrics": dict(self.metrics),
@@ -1019,8 +1040,6 @@ class StudioSession:
 
             ov_img = selected_overlay.image if selected_overlay is not None else bundle.overlay_map
 
-        ov_meta = selected_overlay.to_meta_dict() if selected_overlay is not None else None
-        overlay_2d = _opt_2d(ov_img)
         if ov_img is not None:
             ov_min, ov_max = self._array_bounds(
                 (case_id, f"ov:{selected_key or '__primary__'}"),
@@ -1028,6 +1047,12 @@ class StudioSession:
             )
         else:
             ov_min, ov_max = None, None
+        ov_meta = (
+            selected_overlay.to_meta_dict(min_val=ov_min, max_val=ov_max)
+            if selected_overlay is not None
+            else None
+        )
+        overlay_2d = _opt_2d(ov_img)
         ov_label = (
             selected_overlay.label if selected_overlay is not None else (bundle.overlay_label or "")
         )
@@ -1151,10 +1176,29 @@ class StudioSession:
                     }
                 )
 
-            np.savez_compressed(out_dir / arr_file, **npz_kwargs)
+            target_npz = out_dir / arr_file
+            tmp_npz: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=target_npz.parent,
+                    prefix=f".{target_npz.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    tmp_npz = Path(handle.name)
+                    np.savez_compressed(handle, **npz_kwargs)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_npz, target_npz)
+            except Exception:
+                if tmp_npz is not None and tmp_npz.exists():
+                    tmp_npz.unlink(missing_ok=True)
+                raise
             case_entries.append(
                 {
                     **b.to_summary_dict(),
+                    "axes": list(b.image.geometry.axes),
                     "affine": b.image.geometry.affine.tolist(),
                     "overlay_unit": b.overlay_map.intensity_unit
                     if b.overlay_map
@@ -1205,7 +1249,22 @@ class StudioSession:
         root = Path(directory)
         session_file = root / "session.json" if root.is_dir() else root
         base_dir = session_file.parent
-        raw = json.loads(session_file.read_text(encoding="utf-8"))
+        raw_obj: Any = json.loads(session_file.read_text(encoding="utf-8"))
+        if not isinstance(raw_obj, dict):
+            raise ContractViolationError("Studio session JSON root must be an object.")
+        raw: dict[str, Any] = cast(dict[str, Any], raw_obj)
+        raw_schema = raw.get("schema")
+        if raw_schema != "pynumbra.studio_session":
+            raise ContractViolationError(
+                f"Unexpected Studio session schema {raw_schema!r}; "
+                "expected 'pynumbra.studio_session'."
+            )
+        raw_version = raw.get("schema_version")
+        if raw_version not in {"1.0", "2.0"}:
+            raise UnsupportedInputError(
+                f"Unsupported Studio session schema_version {raw_version!r}; "
+                "supported versions are '1.0' and '2.0'."
+            )
 
         cases: dict[str, StudioCaseBundle] = {}
         for item in raw["cases"]:
@@ -1214,9 +1273,28 @@ class StudioSession:
                 raise ContractViolationError(
                     f"Expected 3D shape in Studio session, got {shape_list}."
                 )
+            raw_axes: Any = item.get("axes")
+            if raw_axes is None:
+                axes_tuple: tuple[str, str, str] = ("slice", "row", "column")
+            elif isinstance(raw_axes, list | tuple):
+                axes_list = list(cast(list[Any], raw_axes))
+                if len(axes_list) != 3 or not all(
+                    isinstance(ax, str) and ax.strip() for ax in axes_list
+                ):
+                    raise ContractViolationError(
+                        f"Studio session 'axes' must be a 3-element sequence of non-empty strings, "
+                        f"got {raw_axes!r}."
+                    )
+                axes_tuple = (str(axes_list[0]), str(axes_list[1]), str(axes_list[2]))
+            else:
+                raise ContractViolationError(
+                    f"Studio session 'axes' must be a 3-element sequence of non-empty strings, "
+                    f"got {raw_axes!r}."
+                )
             geom = SpatialGeometry(
                 shape=(shape_list[0], shape_list[1], shape_list[2]),
                 affine=np.asarray(item["affine"], dtype=np.float64),
+                axes=axes_tuple,
                 coordinate_system=item["coordinate_system"],
             )
             array_path = _resolve_session_array_path(base_dir, item.get("array_file"))
@@ -1332,6 +1410,15 @@ class StudioSession:
             )
             raw_split = item.get("split")
             split_loaded = str(raw_split) if isinstance(raw_split, str) and raw_split else None
+            raw_pid = item.get("patient_id")
+            if raw_pid is None:
+                pid_loaded: str | None = None
+            elif isinstance(raw_pid, str):
+                pid_loaded = validate_identifier("patient_id", raw_pid)
+            else:
+                raise ContractViolationError(
+                    "Studio session case entry 'patient_id' must be a string or null."
+                )
             cases[item["case_id"]] = StudioCaseBundle(
                 case_id=item["case_id"],
                 image=img,
@@ -1350,6 +1437,7 @@ class StudioSession:
                 notes=item.get("notes", ""),
                 rtplan_summary=rtplan_loaded,
                 split=split_loaded,
+                patient_id=pid_loaded,
             )
 
         cached = {
