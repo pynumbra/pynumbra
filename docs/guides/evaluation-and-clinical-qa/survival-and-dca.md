@@ -16,7 +16,9 @@ recalibration, and survival net benefit equations, see
 `evaluate_site_survival` reports pooled C-index (with bootstrap CIs),
 sample-weighted within-site C-index, worst-site C-index, event-rate spread, and
 optional horizon IPCW AUROC, Brier score, and O/E ratio when
-`predicted_survival` and `horizon_time` are supplied.
+`predicted_survival` and `horizon_time` are supplied. When `patient_ids` is
+supplied, cross-site `patient_id` overlap raises `ContractViolationError` unless
+`allow_patient_overlap=True` is explicitly passed.
 
 ```python
 import numpy as np

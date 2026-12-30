@@ -90,7 +90,10 @@ site_C recal: O/E=0.892, CITL=-0.390, Brier=0.172
 
 `evaluate_site_classification` compares pooled AUROC against sample-weighted
 within-site AUROC to surface Simpson shifts (`pooled_site_simpson_shift`) and
-per-site calibration drift (`site_calibration_drift`).
+per-site calibration drift (`site_calibration_drift`). Pass `patient_ids` (or
+explicit `n_bootstrap`) to compute pooled and per-site AUROC bootstrap
+confidence intervals; by default (`allow_patient_overlap=False`), cross-site
+`patient_id` overlap raises `ContractViolationError`.
 
 ```python
 site_rep = evaluate_site_classification(y_true, raw_prob, sites, probabilities_calibrated=True)

@@ -31,7 +31,7 @@ and interaction layer over the JSON routes below.
 | `preset_key` | Kind | Description |
 | --- | --- | --- |
 | `rt_demo` | Built-in synthetic preset | Default synthetic radiotherapy workbench demo (`build_demo_session`). |
-| `brain_rn_multimodal` | Built-in synthetic preset | Synthetic multimodal workbench session (`build_brain_multimodal_session`). |
+| `multimodal_demo` | Built-in synthetic preset | Synthetic multimodal workbench session (`build_multimodal_demo_session`). |
 | `dicom_study` | Workspace session key | Loaded from a local DICOM directory via CLI or `/api/workspace/load-dicom`. |
 | `tabular_cohort` | Workspace session key | Loaded from CSV or cBioPortal JSON via CLI or `/api/workspace/load-tabular`. |
 | `saved_session` | Workspace session key | Reloaded from an exported `session.json` directory. |
@@ -70,7 +70,7 @@ All `POST` routes accept a UTF-8 JSON object body (max 2 MiB) and return JSON.
 
 | Route | Request Body Fields | Response Summary |
 | --- | --- | --- |
-| `/api/workspace/preset` | `preset: str` | Switches between built-in presets (`rt_demo`, `brain_rn_multimodal`) and returns updated status. |
+| `/api/workspace/preset` | `preset: str` | Switches between built-in presets (`rt_demo`, `multimodal_demo`) and returns updated status. |
 | `/api/workspace/scan-dicom` | `path: str`, `recursive: bool = true` | Discovers DICOM series in `path`. |
 | `/api/workspace/load-dicom` | `path: str`, `ct_series?: str`, `rtstruct_series?: str`, `rtdose_series?: str`, `seg_series?: str \| null`, `case_id: str = "DICOM_CASE_01"`, `recursive: bool = true`, `append: bool = false`, `patient_id?: str \| null` | Loads and aligns a DICOM case into the active workspace (subject to cumulative `MAX_DICOM_BATCH_CASES` cap when `append: true`). |
 | `/api/workspace/load-dicom-batch` | `path: str`, `cases: list[object]`, `recursive: bool = true`, `append: bool = false`, `max_cases?: int \| null` | Batch-loads multiple DICOM cases (bounded cumulatively by `MAX_DICOM_BATCH_CASES` and guarded against concurrent session changes). |

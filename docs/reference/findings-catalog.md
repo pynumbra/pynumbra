@@ -15,7 +15,7 @@ Finding(code: str, message: str, severity: Literal["info", "warning", "error", "
 - `severity`: `"info"`, `"warning"`, `"error"`, or `"critical"`.
 - `.to_dict()`: returns `{"code": str, "severity": str, "message": str}`.
 
-Total AST call sites across cataloged emitting subsystems: **153** (139 static literal unique codes + 2 dynamic forwarding/skip helper call sites in `cli/main.py`).
+Total AST call sites across cataloged emitting subsystems: **155** (141 static literal unique codes + 2 dynamic forwarding/skip helper call sites in `cli/main.py`).
 
 ## `core` (18 call sites)
 
@@ -75,7 +75,7 @@ Total AST call sites across cataloged emitting subsystems: **153** (139 static l
 | `tuple_activation_output` | `warning` | `PyTorchModelAdapter.inspect` | Layer returned a sequence; element `0` was inspected. | Verify element `0` is the intended feature tensor. |
 | `unexecuted_branches_detected` | `info` | `trace_executed_graph` | Static submodules were not executed on the traced input. | Confirm expected conditional routing across representative inputs. |
 
-## `evaluation` (44 call sites)
+## `evaluation` (46 call sites)
 
 | Code | Severity | Emitting Function | Trigger Summary | Recommended Action |
 | --- | --- | --- | --- | --- |
@@ -84,6 +84,8 @@ Total AST call sites across cataloged emitting subsystems: **153** (139 static l
 | `cohort_cases_excluded` | `info` | `aggregate_cohort_metrics` | Cases were excluded with explicit exclusion reasons. | Disclose excluded case counts and reasons in study reporting. |
 | `cohort_prediction_empty` | `warning` | `aggregate_cohort_instance_segmentation` | Total predicted instances is zero while references are non-empty. | Verify model threshold, post-processing, or input normalization. |
 | `cohort_reference_empty` | `warning` | `aggregate_cohort_instance_segmentation` | Total reference instances is zero while predictions are non-empty. | Audit false-positive rate per case rather than sensitivity. |
+| `cross_site_patient_overlap` | `error` | `evaluate_external_validation`, `evaluate_site_classification`, `evaluate_site_survival` | Same `patient_id` appears in multiple sites when `allow_patient_overlap=True`. | Reconcile site assignment or pass `allow_patient_overlap=False` to block cross-site leakage. |
+| `degenerate_bootstrap_draws` | `warning` | `bootstrap_classification_ci` | No patient-clustered bootstrap replicate contained both classes; confidence intervals are undefined. | Ensure patient clusters span both classes or increase the number of clusters. |
 | `deliverability_not_inferred` | `info` | `evaluate_dose_prediction`, `compute_gamma_index` | Dose/DVH/Gamma agreement does not imply physical plan deliverability. | Include this disclaimer in dose-prediction reports. |
 | `empty_mask_mismatch` | `warning` | `evaluate_segmentation` | Exactly one of prediction or reference mask is empty; surface distances are infinite. | Handle empty-mask failures explicitly in cohort aggregation. |
 | `empty_roi_skipped` | `warning` | `evaluate_dose_prediction` | ROI has zero voxels and was skipped from DVH error stats. | Check contour rasterization and grid alignment. |

@@ -68,7 +68,9 @@ Aggregate whole-mask Dice can stay high even when small components are missed.
 `evaluate_instance_segmentation` matches components 1-to-1, reports penalized
 instance Dice, flags merged/split instances, and stratifies sensitivity,
 precision, and F1 by physical size bin. Pool per-case results with
-`aggregate_cohort_instance_segmentation`.
+`aggregate_cohort_instance_segmentation` (pass optional `patient_ids` and
+`n_bootstrap` to report `n_patients` and patient-clustered percentile CIs for
+`f1_score` and `mean_penalized_instance_dice`).
 
 ```python
 inst_eval = evaluate_instance_segmentation(

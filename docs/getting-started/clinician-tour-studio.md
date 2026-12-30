@@ -42,7 +42,7 @@ To switch presets:
 2. Stay on the **Presets** tab.
 3. Review the two built-in synthetic presets:
    - **`RT Thoracic Phantom (Synthetic)`** (`rt_demo`) — 6-case synthetic CT/RTSTRUCT/RTDOSE + clinical/RNA-seq cohort.
-   - **`Brain SRS Multimodal Phantom (Synthetic)`** (`brain_rn_multimodal`) — 6 synthetic cases (`BRAIN_01`–`BRAIN_06`) with T1c/FLAIR/rCBV/Clinical fusion and dual heads.
+   - **`Multimodal Phantom (Synthetic)`** (`multimodal_demo`) — 6 synthetic cases (`MM_01`–`MM_06`) with 4-branch multi-modality fusion (`mod_a`/`mod_b`/`mod_c`/`clinical`) and dual heads.
 4. Click a preset to load it without restarting the server.
 
 ### Optional: Launch in Imaging-Optional Tabular Mode
