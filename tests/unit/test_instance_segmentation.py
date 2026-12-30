@@ -950,6 +950,14 @@ def test_aggregate_cohort_instance_segmentation_patient_clustered_bootstrap() ->
         aggregate_cohort_instance_segmentation([("c0", perfect)], patient_ids=["P0", "P1"])
     with pytest.raises(InputError, match="scalar string"):
         aggregate_cohort_instance_segmentation([("c0", perfect)], patient_ids="P0")
+    with pytest.raises(InputError, match="1D"):
+        aggregate_cohort_instance_segmentation(
+            [("c0", perfect), ("c1", partial)], patient_ids=np.array("P0")
+        )
+    with pytest.raises(InputError, match="1D"):
+        aggregate_cohort_instance_segmentation(
+            [("c0", perfect), ("c1", partial)], patient_ids=np.array([["P0"], ["P1"]])
+        )
     with pytest.raises(InputError, match="non-empty string"):
         aggregate_cohort_instance_segmentation([("c0", perfect)], patient_ids=["  "])
     with pytest.raises(InputError, match="Mapping"):

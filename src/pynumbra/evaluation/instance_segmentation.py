@@ -21,6 +21,7 @@ from pynumbra.core._metrics import (
     draw_bootstrap_indices,
     point_set_nearest_distances,
     prepare_bootstrap_clusters,
+    validate_nonempty_str_1d,
 )
 from pynumbra.core.findings import Finding
 from pynumbra.core.geometry import SpatialGeometry
@@ -1064,7 +1065,7 @@ def evaluate_instance_segmentation(
 def aggregate_cohort_instance_segmentation(
     case_results: Sequence[tuple[str, InstanceSegmentationResult]],
     *,
-    patient_ids: Mapping[str, str] | Sequence[str] | None = None,
+    patient_ids: Mapping[str, str] | Sequence[str] | NDArray[Any] | None = None,
     n_bootstrap: int | None = None,
     ci_level: float = 0.95,
     seed: int = 0,
@@ -1080,10 +1081,10 @@ def aggregate_cohort_instance_segmentation(
     case_results : Sequence[tuple[str, InstanceSegmentationResult]]
         Non-empty sequence of ``(case_id, result)`` pairs sharing identical
         ``size_bins_mm`` structure.
-    patient_ids : Mapping[str, str] | Sequence[str] | None, optional
+    patient_ids : Mapping[str, str] | Sequence[str] | numpy.ndarray | None, optional
         Optional patient identifiers either as a mapping ``case_id -> patient_id``
-        or as a sequence aligned with ``case_results``. When provided, reports
-        ``n_patients`` and clusters bootstrap resampling by patient.
+        or as a 1D sequence/array aligned with ``case_results``. When provided,
+        reports ``n_patients`` and clusters bootstrap resampling by patient.
     n_bootstrap : int | None, optional
         Number of bootstrap replicates (``>= 10`` when specified). When ``None``,
         skips bootstrap if ``patient_ids`` is ``None`` (backward-compatible), or
@@ -1159,18 +1160,11 @@ def aggregate_cohort_instance_segmentation(
                 "patient_ids must be a mapping or sequence of strings, not a scalar string/bytes."
             )
         elif isinstance(cast(Any, patient_ids), Sequence | np.ndarray):
-            pid_seq = patient_ids.tolist() if isinstance(patient_ids, np.ndarray) else patient_ids
-            if len(pid_seq) != n_cases:
-                raise InputError(
-                    f"patient_ids length ({len(pid_seq)}) must match case_results ({n_cases})."
-                )
-            resolved_pids = []
-            for idx, pid in enumerate(pid_seq):
-                if type(pid) is not str or not pid.strip():
-                    raise InputError(f"patient_ids[{idx}] must be a non-empty string, got {pid!r}.")
-                resolved_pids.append(pid.strip())
+            pid_arr = validate_nonempty_str_1d(patient_ids, n_cases, "patient_ids")
+            resolved_pids = [str(pid) for pid in pid_arr.tolist()]
         else:
             raise InputError("patient_ids must be a Mapping[str, str], Sequence[str], or None.")
+        assert resolved_pids is not None
         n_patients = len(set(resolved_pids))
         if n_boot_eff is None:
             n_boot_eff = 200

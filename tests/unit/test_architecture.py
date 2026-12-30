@@ -97,6 +97,33 @@ _FORBIDDEN_DOMAIN_TERMS: tuple[str, ...] = (
 )
 
 
+def _resolve_relative_import(rel_posix: str, node: ast.ImportFrom) -> list[str]:
+    """Resolve a relative ``ast.ImportFrom`` node relative to ``pynumbra/<rel_posix>``."""
+    pkg_parts = list(Path(rel_posix).parts[:-1])
+    up = node.level - 1
+    if up > len(pkg_parts):
+        suffix = node.module or ""
+        return [f"<escaped>.{suffix}" if suffix else "<escaped>"]
+    base_parts = ["pynumbra", *pkg_parts[: len(pkg_parts) - up]]
+    if node.module is not None:
+        return [".".join([*base_parts, *node.module.split(".")])]
+    base_str = ".".join(base_parts)
+    return [f"{base_str}.{alias.name}" for alias in node.names]
+
+
+def _extract_dynamic_import_target(node: ast.Call) -> str | None:
+    """Extract constant string module target from positional or ``name=`` kwarg."""
+    target_node: ast.expr | None = node.args[0] if node.args else None
+    if target_node is None:
+        for kw in node.keywords:
+            if kw.arg == "name":
+                target_node = kw.value
+                break
+    if isinstance(target_node, ast.Constant) and isinstance(target_node.value, str):
+        return target_node.value
+    return None
+
+
 def _collect_import_records(
     source: str,
     *,
@@ -137,7 +164,10 @@ def _collect_import_records(
                 records.append((alias.name, in_function, "static"))
             return
         if isinstance(node, ast.ImportFrom):
-            if node.module is not None:
+            if node.level > 0:
+                for resolved in _resolve_relative_import(filename, node):
+                    records.append((resolved, in_function, "static"))
+            elif node.module is not None:
                 records.append((node.module, in_function, "static"))
             return
         if isinstance(node, ast.Call):
@@ -150,26 +180,28 @@ def _collect_import_records(
                 and func.value.id in il_frozen
             ) or (isinstance(func, ast.Name) and func.id in im_frozen):
                 is_import_call = True
-            if (
-                is_import_call
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-            ):
-                records.append((node.args[0].value, in_function, "dynamic"))
+            if is_import_call:
+                target = _extract_dynamic_import_target(node)
+                if target is not None:
+                    records.append((target, in_function, "dynamic"))
 
         child_in_function = in_function
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            # Decorators and default arguments execute at definition time, not call time.
-            for dec in getattr(node, "decorator_list", ()):
+            # Decorators, parameter annotations/defaults, and return annotations
+            # execute at definition time, not call time.
+            def_time_nodes: set[ast.AST] = set(getattr(node, "decorator_list", ()))
+            returns_node = getattr(node, "returns", None)
+            if isinstance(returns_node, ast.AST):
+                def_time_nodes.add(returns_node)
+            for def_node in def_time_nodes:
                 _visit(
-                    dec,
+                    def_node,
                     in_function=in_function,
                     importlib_aliases=il_frozen,
                     import_module_aliases=im_frozen,
                 )
             for child in ast.iter_child_nodes(node):
-                if child in getattr(node, "decorator_list", ()):
+                if child in def_time_nodes:
                     continue
                 if isinstance(child, ast.arguments):
                     _visit(
@@ -213,6 +245,12 @@ def _check_module_boundaries(rel_posix: str, source: str) -> list[str]:
     allowed_lazy = _ALLOWED_LAZY_DYNAMIC_IMPORTS.get(rel_posix, frozenset())
 
     for mod_name, in_function, kind in _collect_import_records(source, filename=rel_posix):
+        if mod_name.startswith("<escaped>"):
+            violations.append(
+                f"{layer} module {rel_posix} {kind}-imports relative path escaping "
+                f"package root ({mod_name!r})"
+            )
+            continue
         root = mod_name.split(".")[0]
         if root in _FORBIDDEN_PACKAGES:
             if kind == "static":
@@ -335,6 +373,58 @@ def test_ast_gate_rejects_dynamic_scope_allowlist_and_layer_violations() -> None
         "pynumbra.imaging.ct" in v and "disallowed internal module" in v
         for v in _check_module_boundaries("studio/foo.py", bad_studio)
     )
+
+
+def test_ast_gate_rejects_kwarg_dynamic_imports_return_annotations_and_relative_imports() -> None:
+    # Keyword name= argument to importlib.import_module is inspected at both scopes.
+    kw_mod = 'import importlib\nnd = importlib.import_module(name="scipy.ndimage")\n'
+    v_kw_mod = _check_module_boundaries("core/instances.py", kw_mod)
+    assert any("module/class scope" in v and "scipy" in v for v in v_kw_mod)
+
+    kw_fn = 'import importlib\ndef helper():\n    return importlib.import_module(name="pandas")\n'
+    v_kw_fn = _check_module_boundaries("core/instances.py", kw_fn)
+    assert any("unallowlisted" in v and "pandas" in v for v in v_kw_fn)
+
+    kw_layer = (
+        "import importlib\n"
+        "def helper():\n"
+        '    return importlib.import_module(name="pynumbra.imaging.ct")\n'
+    )
+    v_kw_layer = _check_module_boundaries("studio/foo.py", kw_layer)
+    assert any("pynumbra.imaging.ct" in v and "disallowed internal module" in v for v in v_kw_layer)
+
+    # Return annotations execute at definition time (module scope here), not call time.
+    ret_sync = (
+        "import importlib\n"
+        'def helper() -> importlib.import_module("scipy.spatial"):\n'
+        "    return None\n"
+    )
+    v_ret_sync = _check_module_boundaries("core/instances.py", ret_sync)
+    assert any("module/class scope" in v and "scipy" in v for v in v_ret_sync)
+
+    ret_async = (
+        "import importlib\n"
+        'async def helper() -> importlib.import_module("scipy.spatial"):\n'
+        "    return None\n"
+    )
+    v_ret_async = _check_module_boundaries("evaluation/segmentation.py", ret_async)
+    assert any("module/class scope" in v and "scipy" in v for v in v_ret_async)
+
+    # Relative parent imports crossing layer boundaries or escaping package root fail.
+    rel_cross = "from ..imaging import ct\n"
+    v_rel_cross = _check_module_boundaries("studio/foo.py", rel_cross)
+    assert any("pynumbra.imaging" in v and "disallowed internal module" in v for v in v_rel_cross)
+
+    rel_bare = "from .. import imaging\n"
+    v_rel_bare = _check_module_boundaries("studio/foo.py", rel_bare)
+    assert any("pynumbra.imaging" in v and "disallowed internal module" in v for v in v_rel_bare)
+
+    rel_escape = "from ...outside import secret\n"
+    v_rel_escape = _check_module_boundaries("studio/foo.py", rel_escape)
+    assert any("escaping package root" in v for v in v_rel_escape)
+
+    # Same-layer relative import remains allowed.
+    assert _check_module_boundaries("studio/workspace.py", "from .session import x\n") == []
 
 
 def test_domain_hygiene_helper_catches_forbidden_terms() -> None:
