@@ -37,6 +37,10 @@ Given a sequence of pseudonymous `CaseRecord(case_id, patient_id, label)` entrie
 
 `PredictionBundle` isolates unnormalized `logits` from `[0, 1]`-bounded `probabilities`, boolean `masks`, and `continuous_maps`. Every array placed in `probabilities` is verified finite and within `[-1e-6, 1.0 + 1e-6]`, preventing silent differentiation or evaluation of raw logits under probability semantics. Optional `output_axes: Mapping[str, tuple[str, ...]]` (serialized in `to_summary_dict()`) records explicit per-output axis semantics so downstream consumers (`resolve_channel_axis` in `pynumbra.analysis.channels`, `reduce_bundle_target`, `compare_model_adapters`, and `run_occlusion_intervention`) disambiguate channel axes rather than guessing 4D layouts. Adapters (`CallableModelAdapter`, `PyTorchModelAdapter`, `MonaiSlidingWindowAdapter`, `MonaiBundleAdapter`) propagate `geometry` onto `PredictionBundle` only when output trailing 3D spatial shapes match `geometry.shape`.
 
+### Multi-Channel 3D Collection Inputs (`PyTorchModelAdapter`, `MonaiSlidingWindowAdapter`, `MonaiBundleAdapter`, `NNUNetV2Adapter`)
+
+`PyTorchModelAdapter` (`.predict`, `.inspect`, `.input_gradient`), `MonaiSlidingWindowAdapter` (`.predict`), `MonaiBundleAdapter` (`.predict`), and `NNUNetV2Adapter` (`.predict`) share a unified multi-channel `Sequence[SpatialImage]` / `Mapping[str, SpatialImage]` validator that verifies matching 3D spatial shape, axis order, coordinate system, and affine alignment within `1e-4` mm (`GeometryError` on mismatch) before stacking channels to `(C, slice, row, column)`. Per-channel `SpatialImage.lineage` is intentionally omitted on multi-channel collection inputs so channel-0 provenance is not misattributed to other channels. `MonaiSlidingWindowAdapter` and `MonaiBundleAdapter` accept 3D `(S, R, C)`, 4D `(C, S, R, C)`, and 5D `(B, C, S, R, C)` inputs.
+
 ### Selective Forward-Hook Inspection (`PyTorchModelAdapter.inspect`)
 
 1. Snapshot per-submodule `.training` flags, set `eval()`, and register PyTorch forward hooks solely on explicitly requested layer names under `torch.no_grad()`.

@@ -180,8 +180,11 @@ CapabilityError (logreg_clinical): Adapter 'sklearn' does not support required c
 
 - **Wrong axis convention for `PyTorchModelAdapter`.** By default,
   `input_axes` is `("batch", "channel", "slice", "row", "column")`. Passing a
-  3D `SpatialImage` automatically adds the singleton batch and channel axes;
-  raw arrays must match `input_axes`.
+  3D `SpatialImage` automatically adds the singleton batch and channel axes,
+  and passing an aligned `Sequence[SpatialImage]` or `Mapping[str, SpatialImage]`
+  stacks channels into `(C, slice, row, column)` (omitting per-channel
+  `SpatialImage.lineage`) before prepending the batch axis; raw arrays must
+  match `input_axes`.
 - **Omitting `output_axes` on custom 4D `PredictionBundle` outputs.** Built-in
   PyTorch, MONAI, and nnU-Net adapters populate `output_axes` automatically;
   custom `PredictionBundle` constructors emitting 4D arrays should specify

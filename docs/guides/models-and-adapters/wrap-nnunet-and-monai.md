@@ -129,6 +129,11 @@ separators, `..`, or ASCII control characters in string `folds` entries.
 Requires `pynumbra[monai]`. Because `sliding_window_inference` blends
 overlapping tiles, `MonaiSlidingWindowAdapter` intentionally omits
 `ACTIVATIONS` and `GRADIENTS` rather than fabricating whole-volume internals.
+Both `MonaiSlidingWindowAdapter.predict` and `MonaiBundleAdapter.predict`
+accept 3D `(S, R, C)`, 4D `(C, S, R, C)`, or 5D `(B, C, S, R, C)` inputs as well
+as aligned multi-channel `Sequence[SpatialImage]` or `Mapping[str, SpatialImage]`
+collections (shared with `NNUNetV2Adapter`, omitting per-channel
+`SpatialImage.lineage` on collection inputs).
 
 ```python
 import torch

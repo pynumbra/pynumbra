@@ -23,7 +23,7 @@ $$\text{Dice}(P, R) = \frac{2|P \cap R|}{|P| + |R|}, \qquad \Delta V = (|P| - |R
 
 ### Patient-Clustered Bootstrap Confidence Intervals
 
-When multiple lesions/timepoints belong to the same patient (`patient_id`), cases are resampled at the **patient cluster** level (`n_bootstrap` replicates with replacement), pooling all finite observations from sampled patients to compute the $(1 - \alpha)/2$ and $1 - (1 - \alpha)/2$ percentiles.
+When multiple lesions/timepoints belong to the same patient (`patient_id`), cases are resampled at the **patient cluster** level (`n_bootstrap` replicates with replacement), pooling all finite observations from sampled patients to compute the $(1 - \alpha)/2$ and $1 - (1 - \alpha)/2$ percentiles. `CaseMetricRecord` supports an optional identifier-validated `site_id` (kept strictly distinct from clinical/biological `subgroup`), provides `CaseMetricRecord.from_case_record(...)` to preserve `CaseRef`, `patient_id`, and `site_id` from `CaseRecord`, and populates per-site `CohortResult.by_site` summaries in `aggregate_cohort_metrics` whenever any included record carries a `site_id` (omitted from `CohortResult.to_dict()` when empty).
 
 ### Multi-Instance 3D Morphometry (`label_connected_components_3d`, `analyze_mask_instances`)
 

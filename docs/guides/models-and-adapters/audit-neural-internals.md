@@ -149,7 +149,9 @@ ablation findings: ['channel_ablation_single_case']
 Compute Integrated Gradients on both the trained model and its randomized
 control, then pass `result.spatial_map` to `compare_attribution_randomization`.
 Passing `input_array` also screens for unsigned magnitude (`|IG|`) input
-artifacts.
+artifacts. `integrated_gradients` (and `run_occlusion_intervention` with
+scalar or per-channel `fill_value`) also accepts aligned multi-channel
+`Sequence[SpatialImage]` or `Mapping[str, SpatialImage]` collections.
 
 ```python
 ig_trained = integrated_gradients(adapter, img, target, steps=24)

@@ -135,6 +135,12 @@ missing: ('mutations',)
 after ablation: ('clinical',) missing: ('mutations', 'proteomics')
 ```
 
+When a `MultimodalCase` also holds co-registered 3D `SpatialImage` modalities in
+`case.images`, call `case.stack_images(modalities, affine_atol=1e-4)` to
+validate matching shape, axis order, coordinate system, and affine alignment
+and return a contiguous `(C, slice, row, column)` `float32` array alongside the
+shared `SpatialGeometry`.
+
 ## 3. Load CSV Cohorts with Sequential Pseudonymization
 
 `load_cohort_csv` uses only the Python standard library `csv` module, replaces

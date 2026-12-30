@@ -12,11 +12,11 @@ Requires `ModelCapability.GRADIENTS`. Integrates input gradients along the strai
 
 $$\text{IG}_i(x; x_0) = (x_i - x_{0,i}) \left[\frac{1}{M}\left(\frac{1}{2}g(x_0)_i + \sum_{k=1}^{M-1} g(x_0 + \alpha_k (x - x_0))_i + \frac{1}{2}g(x)_i\right)\right]$$
 
-where $g(\cdot) = \nabla_x S(\cdot)$ for explicit scalar target $S$. Completeness residual $\Delta_{\text{conv}} = \left|\sum_i \text{IG}_i - (S(x) - S(x_0))\right|$ is checked against `convergence_warn_tol`.
+where $g(\cdot) = \nabla_x S(\cdot)$ for explicit scalar target $S$. Completeness residual $\Delta_{\text{conv}} = \left|\sum_i \text{IG}_i - (S(x) - S(x_0))\right|$ is checked against `convergence_warn_tol`. Both `integrated_gradients` and `IntegratedGradientsPlugin.run` accept single-volume `SpatialImage` / `ndarray` inputs as well as aligned multi-channel `Sequence[SpatialImage]` / `Mapping[str, SpatialImage]` collections, reconstructing per-channel `SpatialImage` inputs at each quadrature step.
 
 ### Controlled Occlusion (`run_occlusion_intervention`)
 
-Requires `ModelCapability.PREDICT` (plus `LOGITS`/`PROBABILITIES` if targeted). Measures $\Delta_{\text{occ}} = S(x_{\text{occ}}) - S(x)$ when masking `occlusion_mask` to `fill_value`, and optionally compares against $K$ equal-cardinality random spatial masks (`matched_random_controls`) preferring disjoint background locations when available.
+Requires `ModelCapability.PREDICT` (plus `LOGITS`/`PROBABILITIES` if targeted). Measures $\Delta_{\text{occ}} = S(x_{\text{occ}}) - S(x)$ when masking `occlusion_mask` (matching either trailing 3D spatial shape or full input shape) to `fill_value`, and optionally compares against $K$ equal-cardinality random spatial masks (`matched_random_controls`) preferring disjoint background locations when available. `run_occlusion_intervention` and `OcclusionInterventionPlugin.run` accept aligned multi-channel `Sequence[SpatialImage]` / `Mapping[str, SpatialImage]` collections (reconstructing per-channel `SpatialImage` inputs for downstream adapters) and scalar or per-channel `fill_value: float | Sequence[float]` matching the input channel count.
 
 ### Attribution Sanity Gates & ROI Localization (`compare_attribution_randomization`, `evaluate_deletion_faithfulness`, `summarize_attribution_by_roi`)
 
