@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import weakref
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -185,15 +186,35 @@ def trace_executed_graph(
         name for name in named_mods if name and (include_containers or name in leaf_names)
     )
 
-    # Keep tensor references alive during the trace so Python object IDs are never reused.
-    kept_tensors: list[object] = []
+    # Use weakref.finalize so intermediate activations are evicted immediately when freed
+    # instead of pinning every tensor alive for the entire forward pass.
     producer_by_id: dict[int, str] = {}
-    root_output_tensors: list[Any] = []
+    finalizers_by_id: dict[int, weakref.finalize[Any, Any]] = {}
     call_counts: dict[str, int] = defaultdict(int)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
     seen_edges: set[tuple[str, str, tuple[int, ...]]] = set()
     handles: list[Any] = []
+
+    def _on_tensor_freed(tid: int) -> None:
+        producer_by_id.pop(tid, None)
+        finalizers_by_id.pop(tid, None)
+
+    def _track_producer(tensor: Any, node_id: str, *, overwrite: bool = True) -> None:
+        tid = id(tensor)
+        if overwrite:
+            producer_by_id[tid] = node_id
+        else:
+            producer_by_id.setdefault(tid, node_id)
+        existing = finalizers_by_id.get(tid)
+        if existing is None or not existing.alive:
+            try:
+                fin = weakref.finalize(tensor, _on_tensor_freed, tid)
+                fin.atexit = False
+                finalizers_by_id[tid] = fin
+            except TypeError:
+                # Non-weakref-able tensor proxies are still cleared unconditionally in finally.
+                pass
 
     def _add_edge(src: str, dst: str, tensor: Any) -> None:
         shape = tuple(int(d) for d in tensor.shape)
@@ -205,13 +226,13 @@ def trace_executed_graph(
 
     def _root_pre_hook(_mod: Any, inputs: tuple[Any, ...]) -> None:
         for t in _collect_tensors(torch, inputs):
-            kept_tensors.append(t)
-            producer_by_id.setdefault(id(t), "input")
+            _track_producer(t, "input", overwrite=False)
 
     def _root_fwd_hook(_mod: Any, _inputs: tuple[Any, ...], output: Any) -> None:
-        for t in _collect_tensors(torch, output):
-            kept_tensors.append(t)
-            root_output_tensors.append(t)
+        for out_t in _collect_tensors(torch, output):
+            src_id = producer_by_id.get(id(out_t))
+            if src_id is not None:
+                _add_edge(src_id, "output", out_t)
 
     def _make_hook(layer_name: str, submod: Any):
         is_leaf = layer_name in leaf_names
@@ -229,12 +250,10 @@ def trace_executed_graph(
             in_ts = _collect_tensors(torch, inputs)
             out_ts = _collect_tensors(torch, output)
             for t in in_ts:
-                kept_tensors.append(t)
                 src_node = producer_by_id.get(id(t), "input")
                 _add_edge(src_node, node_id, t)
             for t in out_ts:
-                kept_tensors.append(t)
-                producer_by_id[id(t)] = node_id
+                _track_producer(t, node_id, overwrite=True)
 
             dtype_str = str(out_ts[0].dtype).replace("torch.", "") if out_ts else None
             nodes.append(
@@ -267,11 +286,10 @@ def trace_executed_graph(
     finally:
         for h in handles:
             h.remove()
-
-    for out_t in root_output_tensors:
-        src_id = producer_by_id.get(id(out_t))
-        if src_id is not None:
-            _add_edge(src_id, "output", out_t)
+        for fin in list(finalizers_by_id.values()):
+            fin.detach()
+        finalizers_by_id.clear()
+        producer_by_id.clear()
 
     unexecuted = tuple(sorted(name for name in leaf_names if call_counts.get(name, 0) == 0))
 

@@ -146,7 +146,16 @@ def _validate_folds(folds: Sequence[FoldSpec]) -> tuple[FoldSpec, ...]:
             if fold_int < 0:
                 raise ContractViolationError(f"fold index must be >= 0, got {fold_int}.")
             validated.append(fold_int)
-        elif type(entry) is str and entry.strip():
+        elif type(entry) is str:
+            if not entry or entry != entry.strip() or any(ch.isspace() for ch in entry):
+                raise ContractViolationError(
+                    f"String fold specification must not be empty or contain whitespace: {entry!r}."
+                )
+            if "/" in entry or "\\" in entry or ".." in entry or entry == "." or "\x00" in entry:
+                raise ContractViolationError(
+                    "String fold specification must not contain path separators, '..', "
+                    f"or control characters: {entry!r}."
+                )
             validated.append(entry)
         else:
             raise ContractViolationError(f"Invalid fold specification: {entry!r}.")
@@ -180,15 +189,20 @@ def _import_nnunet_predictor_class() -> tuple[Any, Any]:
     return torch, predictor_cls
 
 
-def _resolve_contained_checkpoint(model_folder: Path, candidate: Path) -> Path:
-    """Resolve a checkpoint path and reject symlinks or paths escaping model_folder."""
+def _resolve_contained_path(model_folder: Path, candidate: Path, label: str) -> Path:
+    """Resolve a path and reject symlinks or traversal escaping model_folder."""
     resolved = candidate.resolve()
     if not resolved.is_relative_to(model_folder):
         raise ContractViolationError(
-            f"Checkpoint path {candidate.name!r} resolves outside model_folder; "
+            f"{label} resolves outside model_folder; "
             "path traversal or escaping symbolic links are rejected."
         )
     return resolved
+
+
+def _resolve_contained_checkpoint(model_folder: Path, candidate: Path) -> Path:
+    """Resolve a checkpoint path and reject symlinks or paths escaping model_folder."""
+    return _resolve_contained_path(model_folder, candidate, f"Checkpoint path {candidate.name!r}")
 
 
 def _discover_checkpoint_files(
@@ -476,6 +490,15 @@ class NNUNetV2Adapter:
         if not folder_input.is_dir():
             raise InputError("model_folder does not exist or is not a directory.")
         folder = folder_input.resolve()
+        config_sha256: dict[str, JSONValue] = {}
+        for cfg_name in ("plans.json", "dataset.json", "dataset_fingerprint.json"):
+            cfg_candidate = folder / cfg_name
+            if cfg_candidate.is_symlink() or cfg_candidate.exists():
+                resolved_cfg = _resolve_contained_path(
+                    folder, cfg_candidate, f"Config file {cfg_name!r}"
+                )
+                if resolved_cfg.is_file():
+                    config_sha256[cfg_name] = sha256_file(resolved_cfg)
         checkpoint_files = _discover_checkpoint_files(folder, folds_tuple, checkpoint_file_name)
         digests = [sha256_file(path) for path in checkpoint_files]
         digest = digests[0] if len(digests) == 1 else aggregate_sha256(digests)
@@ -543,6 +566,7 @@ class NNUNetV2Adapter:
             "checkpoint_name": checkpoint_file_name,
             "checkpoint_count": len(checkpoint_files),
             "checkpoint_sha256": digest,
+            "config_sha256": config_sha256,
         }
         return cls(
             predictor,
@@ -693,6 +717,7 @@ class NNUNetV2Adapter:
 
         probabilities_map: dict[str, NDArray[Any]] = {}
         masks_map: dict[str, NDArray[np.bool_]] = {}
+        output_axes: dict[str, tuple[str, ...]] = {}
         if self._return_probabilities:
             if not isinstance(raw_output, tuple | list):
                 raise InputError(
@@ -716,9 +741,33 @@ class NNUNetV2Adapter:
             if not np.issubdtype(probs.dtype, np.number):
                 raise InputError(f"nnU-Net probabilities must be numeric, got dtype {probs.dtype}.")
             probabilities_map[self._output_name] = probs
+            output_axes[self._output_name] = (
+                ("channel", "slice", "row", "column")
+                if probs.ndim == 4
+                else ("slice", "row", "column")
+            )
         else:
             labels = _coerce_label_map(raw_output, spatial_shape)
+            if (
+                np.issubdtype(labels.dtype, np.integer)
+                and labels.size > 0
+                and int(np.min(labels)) < 0
+            ):
+                raise InputError(
+                    f"nnU-Net predicted labels must be non-negative, got min={int(np.min(labels))}."
+                )
             masks_map[self._output_name] = np.asarray(labels != 0, dtype=np.bool_)
+            max_label = int(np.max(labels)) if labels.size > 0 else 0
+            n_cls = len(self._spec.class_names)
+            if max_label > 1 or n_cls > 2:
+                present_fg = {int(v) for v in np.unique(labels) if int(v) > 0}
+                declared_fg = set(range(1, n_cls))
+                for cls_idx in sorted(present_fg | declared_fg):
+                    key = self._spec.class_names[cls_idx] if cls_idx < n_cls else f"class_{cls_idx}"
+                    if key == self._output_name or key in masks_map:
+                        key = f"class_{cls_idx}"
+                    masks_map[key] = np.asarray(labels == cls_idx, dtype=np.bool_)
+            output_axes = {k: ("slice", "row", "column") for k in masks_map}
 
         step = ProcessingStep(
             name="model.nnunet_v2",
@@ -745,6 +794,7 @@ class NNUNetV2Adapter:
             geometry=geometry,
             case_ref=case_ref,
             lineage=(*lineage, step),
+            output_axes=output_axes,
         )
 
     def inspect(

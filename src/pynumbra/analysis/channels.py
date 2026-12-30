@@ -7,14 +7,19 @@ import importlib
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pynumbra.core.findings import Finding
 from pynumbra.core.image import SpatialImage
-from pynumbra.errors import CapabilityError, ContractViolationError, InputError
+from pynumbra.errors import (
+    CapabilityError,
+    ContractViolationError,
+    InputError,
+    UnsupportedInputError,
+)
 from pynumbra.models.contracts import (
     ModelAdapter,
     ModelCapability,
@@ -30,13 +35,47 @@ __all__ = [
     "ChannelDiagnosticsReport",
     "LayerChannelDiagnostics",
     "diagnose_layer_channels",
+    "resolve_channel_axis",
     "run_channel_ablation",
 ]
 
 ChannelAblationMode = Literal["zero", "mean"]
 
 
-def reduce_bundle_target(bundle: PredictionBundle, target: TargetSpec) -> float:
+def resolve_channel_axis(
+    bundle: PredictionBundle,
+    output_name: str,
+    arr: NDArray[Any],
+    *,
+    has_channel_axis: bool = True,
+) -> int | None:
+    """Resolve the channel axis for ``output_name`` explicitly without guessing 4D layouts."""
+    if output_name in bundle.output_axes:
+        axes = bundle.output_axes[output_name]
+        if len(axes) != arr.ndim:
+            raise ContractViolationError(
+                f"PredictionBundle.output_axes[{output_name!r}] has {len(axes)} axes {axes}, "
+                f"but output array has ndim={arr.ndim} (shape {arr.shape})."
+            )
+        return axes.index("channel") if "channel" in axes else None
+    if not has_channel_axis:
+        return None
+    if arr.ndim in (2, 5):
+        return 1
+    if arr.ndim == 4:
+        raise ContractViolationError(
+            f"Ambiguous 4D output {output_name!r} with shape {arr.shape} lacks explicit "
+            "output_axes metadata on PredictionBundle; cannot determine channel axis."
+        )
+    return None
+
+
+def reduce_bundle_target(
+    bundle: PredictionBundle,
+    target: TargetSpec,
+    *,
+    has_channel_axis: bool = True,
+) -> float:
     """Evaluate a deterministic scalar from a ``PredictionBundle`` according to ``TargetSpec``."""
     source_map = getattr(bundle, target.source)
     if target.output_name not in source_map:
@@ -44,26 +83,29 @@ def reduce_bundle_target(bundle: PredictionBundle, target: TargetSpec) -> float:
             f"Target output {target.output_name!r} not present in bundle.{target.source}."
         )
     selected = np.asarray(source_map[target.output_name], dtype=np.float64)
+    ch_axis = resolve_channel_axis(
+        bundle, target.output_name, selected, has_channel_axis=has_channel_axis
+    )
 
     if target.class_index is not None:
-        if selected.ndim < 2:
+        if ch_axis is None:
             raise InputError(
-                f"TargetSpec.class_index={target.class_index} requires ndim >= 2, "
+                f"TargetSpec.class_index={target.class_index} requires a known channel axis, "
                 f"got shape {selected.shape}."
             )
-        if target.class_index >= selected.shape[1]:
+        if target.class_index >= selected.shape[ch_axis]:
             raise InputError(
                 f"TargetSpec.class_index={target.class_index} out of bounds for "
-                f"{selected.shape[1]} channels."
+                f"{selected.shape[ch_axis]} channels."
             )
-        selected = selected[:, target.class_index]
-    elif selected.ndim >= 2 and selected.shape[1] > 1:
+        selected = np.take(selected, target.class_index, axis=ch_axis)
+    elif ch_axis is not None and selected.shape[ch_axis] > 1:
         raise InputError(
             f"Ambiguous multi-channel output shape {selected.shape}: "
             "specify TargetSpec.class_index."
         )
-    elif selected.ndim >= 2 and selected.shape[1] == 1:
-        selected = selected[:, 0]
+    elif ch_axis is not None and selected.shape[ch_axis] == 1:
+        selected = np.take(selected, 0, axis=ch_axis)
 
     if target.reduction == "voxel":
         spatial = selected[0] if selected.ndim == 4 and selected.shape[0] == 1 else selected
@@ -210,7 +252,7 @@ def diagnose_layer_channels(
     for act in insp.activations:
         if act.array is None:
             continue
-        arr = np.asarray(act.array, dtype=np.float64)
+        arr = np.asarray(act.array)
         if arr.ndim < 2 or arr.shape[1] < 1:
             findings.append(
                 Finding(
@@ -229,7 +271,7 @@ def diagnose_layer_channels(
         dead_idx: list[int] = []
         sat_idx: list[int] = []
         for c_idx in range(n_ch):
-            ch_arr = arr[:, c_idx]
+            ch_arr = np.asarray(arr[:, c_idx], dtype=np.float64)
             finite = ch_arr[np.isfinite(ch_arr)]
             if finite.size == 0:
                 mean_v = std_v = min_v = max_v = l2_v = zero_f = 0.0
@@ -376,6 +418,11 @@ def run_channel_ablation(
             f"Adapter {adapter.spec.name!r} does not support channel ablation "
             "(requires ModelCapability.ACTIVATIONS).",
         )
+    adapter.spec.require(ModelCapability.PREDICT)
+    if target.source == "logits":
+        adapter.spec.require(ModelCapability.LOGITS)
+    elif target.source == "probabilities":
+        adapter.spec.require(ModelCapability.PROBABILITIES)
     if mode not in {"zero", "mean"}:
         raise ContractViolationError(f"mode must be 'zero' or 'mean', got {mode!r}.")
     if isinstance(matched_random_controls, bool) or matched_random_controls < 0:
@@ -407,9 +454,31 @@ def run_channel_ablation(
         if not channels:
             raise InputError("channels sequence must not be empty when provided.")
         for item in channels:
-            grp = (int(item),) if isinstance(item, int) else tuple(int(c) for c in item)
-            if not grp:
-                raise InputError("Channel ablation group must contain at least one channel index.")
+            raw_item: Any = item
+            if isinstance(raw_item, bool | np.bool_):
+                raise InputError(f"Channel index must be an integer, not bool ({raw_item!r}).")
+            if isinstance(raw_item, int | np.integer):
+                grp = (int(cast(int | np.integer[Any], raw_item)),)
+            elif isinstance(raw_item, str | bytes | bytearray):
+                raise InputError(
+                    f"Channel ablation group must be a sequence of integers, got {raw_item!r}."
+                )
+            else:
+                raw_grp = list(cast(Sequence[Any], raw_item))
+                if not raw_grp:
+                    raise InputError(
+                        "Channel ablation group must contain at least one channel index."
+                    )
+                parsed_grp: list[int] = []
+                for c_item in raw_grp:
+                    if isinstance(c_item, bool | np.bool_):
+                        raise InputError(
+                            f"Channel index must be an integer, not bool ({c_item!r})."
+                        )
+                    if not isinstance(c_item, int | np.integer):
+                        raise InputError(f"Channel index must be an integer, got {c_item!r}.")
+                    parsed_grp.append(int(cast(int | np.integer[Any], c_item)))
+                grp = tuple(parsed_grp)
             for c in grp:
                 if not (0 <= c < n_channels):
                     raise InputError(f"Channel index {c} out of range [0, {n_channels}).")
@@ -417,19 +486,32 @@ def run_channel_ablation(
 
     torch = importlib.import_module("torch")
 
+    def _ablate_tensor(tensor: Any, ch_group: tuple[int, ...]) -> Any:
+        out_t = tensor.clone()
+        if out_t.ndim >= 2:
+            if mode == "zero":
+                out_t[:, list(ch_group)] = 0.0
+            else:
+                dims = (0, *range(2, out_t.ndim))
+                ch_means = out_t[:, list(ch_group)].mean(dim=dims, keepdim=True)
+                out_t[:, list(ch_group)] = ch_means
+        return out_t
+
     def _run_with_ablation(ch_group: tuple[int, ...]) -> float:
         def _ablate_hook(_mod: Any, _inputs: tuple[Any, ...], output: Any) -> Any:
             if isinstance(output, torch.Tensor):
-                out_t = output.clone()
-                if out_t.ndim >= 2:
-                    if mode == "zero":
-                        out_t[:, list(ch_group)] = 0.0
-                    else:
-                        dims = (0, *range(2, out_t.ndim))
-                        ch_means = out_t[:, list(ch_group)].mean(dim=dims, keepdim=True)
-                        out_t[:, list(ch_group)] = ch_means
-                return out_t
-            return output
+                return _ablate_tensor(output, ch_group)
+            if isinstance(output, tuple | list):
+                seq = cast(tuple[Any, ...] | list[Any], output)
+                if len(seq) > 0 and isinstance(seq[0], torch.Tensor):
+                    out_t = _ablate_tensor(seq[0], ch_group)
+                    seq_type = cast(Any, type(seq))
+                    return seq_type((out_t, *seq[1:]))
+            raise UnsupportedInputError(
+                f"Channel ablation on layer {layer_name!r} requires a torch.Tensor or a "
+                f"tuple/list with a primary torch.Tensor at index 0, "
+                f"got {type(cast(Any, output)).__name__}."
+            )
 
         handle = submod.register_forward_hook(_ablate_hook)
         try:

@@ -7,6 +7,7 @@ import importlib
 import inspect
 import json
 import math
+import pickle
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -19,6 +20,14 @@ from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
 from pynumbra.errors import ContractViolationError, InputError, UnsupportedInputError
+from pynumbra.models._helpers import (
+    matching_output_geometry,
+    parse_task,
+    restore_training_state,
+    snapshot_training_state,
+    tensor_to_numpy,
+    upcast_if_low_precision,
+)
 from pynumbra.models.contracts import (
     GradientResult,
     InspectionResult,
@@ -174,8 +183,14 @@ class MonaiSlidingWindowAdapter:
             raise ContractViolationError(f"Unsupported dtype: {dtype!r}.")
         if apply_softmax and apply_sigmoid:
             raise ContractViolationError("Cannot enable both apply_softmax and apply_sigmoid.")
+        if (apply_softmax or apply_sigmoid) and output_kind != "logits":
+            raise ContractViolationError(
+                "apply_softmax and apply_sigmoid are only valid when output_kind == 'logits'."
+            )
         if preprocess is not None and not callable(preprocess):
             raise ContractViolationError("preprocess must be callable or None.")
+        if metadata is not None and not isinstance(cast(Any, metadata), Mapping):
+            raise ContractViolationError("metadata must be a Mapping[str, JSONValue] or None.")
 
         caps: set[ModelCapability] = {ModelCapability.PREDICT}
         if output_kind == "logits":
@@ -186,7 +201,7 @@ class MonaiSlidingWindowAdapter:
             caps.add(ModelCapability.PROBABILITIES)
 
         roi_tuple = (int(roi_size[0]), int(roi_size[1]), int(roi_size[2]))
-        meta: dict[str, JSONValue] = {
+        authoritative_meta: dict[str, JSONValue] = {
             "module_class": type(module).__name__,
             "roi_size": list(roi_tuple),
             "sw_batch_size": int(sw_batch_size),
@@ -195,8 +210,10 @@ class MonaiSlidingWindowAdapter:
             "device": str(device),
             "dtype": dtype,
         }
+        meta: dict[str, JSONValue] = {}
         if metadata is not None:
             meta.update(dict(metadata))
+        meta.update(authoritative_meta)
 
         self._module = module
         self._roi_size = roi_tuple
@@ -214,7 +231,7 @@ class MonaiSlidingWindowAdapter:
             name=name,
             adapter="monai_sliding_window",
             framework="monai",
-            task=ModelTask(task) if not isinstance(task, ModelTask) else task,
+            task=parse_task(task),
             input_axes=("batch", "channel", "slice", "row", "column"),
             output_names=(output_name,),
             capabilities=frozenset(caps),
@@ -270,7 +287,7 @@ class MonaiSlidingWindowAdapter:
 
         x_tensor = torch.as_tensor(arr, device=self._device)
         self._module.to(self._device)
-        was_training = bool(self._module.training)
+        training_state = snapshot_training_state(self._module)
         self._module.eval()
         try:
             with torch.no_grad():
@@ -283,30 +300,37 @@ class MonaiSlidingWindowAdapter:
                     mode=self._mode,
                 )
         finally:
-            self._module.train(was_training)
+            restore_training_state(training_state)
 
         tensor_map = _coerce_output_map(
             raw_out,
             output_name=self._output_name,
             tensor_type=torch.Tensor,
         )
-        detached_np = {
-            key: np.asarray(tensor.detach().cpu().numpy()) for key, tensor in tensor_map.items()
-        }
+        detached_np = {key: tensor_to_numpy(torch, tensor) for key, tensor in tensor_map.items()}
         probs_np: dict[str, NDArray[Any]] = {}
         if self._output_kind == "probabilities":
             probs_np = detached_np
         elif self._apply_softmax:
             probs_np = {
-                key: np.asarray(torch.softmax(tensor.detach(), dim=1).cpu().numpy())
+                key: tensor_to_numpy(
+                    torch, torch.softmax(upcast_if_low_precision(torch, tensor.detach()), dim=1)
+                )
                 for key, tensor in tensor_map.items()
             }
         elif self._apply_sigmoid:
             probs_np = {
-                key: np.asarray(torch.sigmoid(tensor.detach()).cpu().numpy())
+                key: tensor_to_numpy(
+                    torch, torch.sigmoid(upcast_if_low_precision(torch, tensor.detach()))
+                )
                 for key, tensor in tensor_map.items()
             }
 
+        output_axes = {
+            key: self._spec.input_axes
+            for key, out_arr in detached_np.items()
+            if out_arr.ndim == len(self._spec.input_axes)
+        }
         lineage.append(
             ProcessingStep(
                 name="model.monai_sliding_window",
@@ -325,9 +349,10 @@ class MonaiSlidingWindowAdapter:
             logits=detached_np if self._output_kind == "logits" else {},
             probabilities=probs_np,
             continuous_maps=detached_np if self._output_kind == "continuous_maps" else {},
-            geometry=geometry,
+            geometry=matching_output_geometry(geometry, detached_np),
             case_ref=case_ref,
             lineage=tuple(lineage),
+            output_axes=output_axes,
         )
 
     def inspect(
@@ -584,13 +609,15 @@ class MonaiBundleAdapter:
         elif output_kind == "probabilities":
             caps.add(ModelCapability.PROBABILITIES)
 
-        meta: dict[str, JSONValue] = {
+        authoritative_meta: dict[str, JSONValue] = {
             "network_class": type(network).__name__,
             "output_kind": output_kind,
             "device": device,
         }
+        meta: dict[str, JSONValue] = {}
         if metadata is not None:
             meta.update(dict(metadata))
+        meta.update(authoritative_meta)
 
         self._network = network
         self._output_name = output_name
@@ -602,7 +629,7 @@ class MonaiBundleAdapter:
             name=name,
             adapter="monai_bundle",
             framework="monai",
-            task=ModelTask(task) if not isinstance(task, ModelTask) else task,
+            task=parse_task(task),
             input_axes=("batch", "channel", "slice", "row", "column"),
             output_names=(output_name,),
             capabilities=frozenset(caps),
@@ -657,40 +684,45 @@ class MonaiBundleAdapter:
         to_fn = getattr(self._network, "to", None)
         if callable(to_fn):
             to_fn(self._device)
-        was_training = bool(getattr(self._network, "training", False))
+        training_state = snapshot_training_state(self._network)
         eval_fn = getattr(self._network, "eval", None)
-        train_fn = getattr(self._network, "train", None)
         if callable(eval_fn):
             eval_fn()
         try:
             with torch.no_grad():
                 raw_out = self._network(x_tensor)
         finally:
-            if callable(train_fn):
-                train_fn(was_training)
+            restore_training_state(training_state)
 
         tensor_map = _coerce_output_map(
             raw_out,
             output_name=self._output_name,
             tensor_type=torch.Tensor,
         )
-        detached_np = {
-            key: np.asarray(tensor.detach().cpu().numpy()) for key, tensor in tensor_map.items()
-        }
+        detached_np = {key: tensor_to_numpy(torch, tensor) for key, tensor in tensor_map.items()}
         probs_np: dict[str, NDArray[Any]] = {}
         if self._output_kind == "probabilities":
             probs_np = detached_np
         elif self._apply_softmax:
             probs_np = {
-                key: np.asarray(torch.softmax(tensor.detach(), dim=1).cpu().numpy())
+                key: tensor_to_numpy(
+                    torch, torch.softmax(upcast_if_low_precision(torch, tensor.detach()), dim=1)
+                )
                 for key, tensor in tensor_map.items()
             }
         elif self._apply_sigmoid:
             probs_np = {
-                key: np.asarray(torch.sigmoid(tensor.detach()).cpu().numpy())
+                key: tensor_to_numpy(
+                    torch, torch.sigmoid(upcast_if_low_precision(torch, tensor.detach()))
+                )
                 for key, tensor in tensor_map.items()
             }
 
+        output_axes = {
+            key: self._spec.input_axes
+            for key, out_arr in detached_np.items()
+            if out_arr.ndim == len(self._spec.input_axes)
+        }
         step = ProcessingStep(
             name="model.monai_bundle",
             parameters={
@@ -709,9 +741,10 @@ class MonaiBundleAdapter:
             logits=detached_np if self._output_kind == "logits" else {},
             probabilities=probs_np,
             continuous_maps=detached_np if self._output_kind == "continuous_maps" else {},
-            geometry=geometry,
+            geometry=matching_output_geometry(geometry, detached_np),
             case_ref=case_ref,
             lineage=(*lineage, step),
+            output_axes=output_axes,
         )
 
     def inspect(
@@ -934,9 +967,27 @@ def load_monai_bundle_adapter(
             f"MONAI bundle config key {network_key!r} must resolve to a callable network."
         )
 
+    reserved_collisions = sorted(
+        k for k in ("name", "task", "device", "checkpoint_sha256") if k in adapter_kwargs
+    )
+    if reserved_collisions:
+        raise ContractViolationError(
+            "Do not pass loader-owned keyword argument(s) in adapter_kwargs: "
+            f"{reserved_collisions}."
+        )
+    caller_metadata = adapter_kwargs.pop("metadata", None)
+    if caller_metadata is not None and not isinstance(caller_metadata, Mapping):
+        raise ContractViolationError("metadata must be a Mapping[str, JSONValue] or None.")
+
     weights_loaded = False
     weights_only_used: bool | None = None
     if parser_factory is None and checkpoint_path is not None:
+        loader = getattr(network, "load_state_dict", None)
+        if not callable(loader):
+            raise InputError(
+                f"MONAI bundle network {type(network).__name__} does not provide a callable "
+                "load_state_dict(...) method; cannot load checkpoint weights."
+            )
         try:
             torch = importlib.import_module("torch")
         except ImportError as exc:
@@ -944,11 +995,28 @@ def load_monai_bundle_adapter(
                 "Loading MONAI bundle weights requires the optional 'monai' extra. "
                 "Install with `pip install 'pynumbra[monai]'`."
             ) from exc
+        device_fn = getattr(torch, "device", None)
+        if callable(device_fn):
+            try:
+                device_fn(device)
+            except Exception as exc:
+                raise InputError(f"Invalid torch device {device!r}: {exc}") from exc
         state: Any
         try:
             state = torch.load(checkpoint_path, map_location=device, weights_only=True)
             weights_only_used = True
         except Exception as exc:
+            err_msg = str(exc).lower()
+            is_pickle_rejection = isinstance(exc, pickle.UnpicklingError) or (
+                isinstance(exc, ValueError | RuntimeError)
+                and any(
+                    tok in err_msg for tok in ("weights only", "weights_only", "unpickl", "pickle")
+                )
+            )
+            if not is_pickle_rejection:
+                raise InputError(
+                    f"Failed to load MONAI bundle checkpoint ({type(exc).__name__}): {exc}"
+                ) from exc
             if not allow_unsafe_pickle:
                 raise UnsupportedInputError(
                     "Rejected MONAI bundle checkpoint under weights_only=True. "
@@ -967,18 +1035,18 @@ def load_monai_bundle_adapter(
             raise UnsupportedInputError(
                 "MONAI bundle checkpoint must contain a state_dict mapping."
             )
-        loader = getattr(network, "load_state_dict", None)
-        if callable(loader):
-            try:
-                loader(dict(cast(Mapping[Any, Any], state)))
-            except Exception as exc:
-                raise InputError(
-                    f"Failed to load MONAI bundle checkpoint into network "
-                    f"({type(exc).__name__}): {exc}"
-                ) from exc
+        state_map = dict(cast(Mapping[Any, Any], state))
+        if not state_map:
+            raise UnsupportedInputError("MONAI bundle checkpoint contains an empty state_dict.")
+        try:
+            loader(state_map)
+        except Exception as exc:
+            raise InputError(
+                f"Failed to load MONAI bundle checkpoint into network ({type(exc).__name__}): {exc}"
+            ) from exc
         weights_loaded = True
 
-    meta: dict[str, JSONValue] = {
+    authoritative_meta: dict[str, JSONValue] = {
         "bundle_config_files": [str(rel) for rel in raw_configs],
         "config_sha256": {str(rel): digest for rel, digest in config_digests.items()},
         "network_key": network_key,
@@ -988,6 +1056,10 @@ def load_monai_bundle_adapter(
         "checkpoint_relpath": checkpoint_relpath,
         "checkpoint_sha256": checkpoint_digest,
     }
+    meta: dict[str, JSONValue] = {}
+    if caller_metadata is not None:
+        meta.update(dict(cast(Mapping[str, JSONValue], caller_metadata)))
+    meta.update(authoritative_meta)
     return MonaiBundleAdapter(
         network,
         name=name,

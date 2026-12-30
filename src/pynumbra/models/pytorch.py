@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 import pickle
 import struct
 import zipfile
@@ -27,6 +28,14 @@ from pynumbra.errors import (
     InputError,
     UnsupportedInputError,
 )
+from pynumbra.models._helpers import (
+    matching_output_geometry,
+    parse_task,
+    restore_training_state,
+    snapshot_training_state,
+    tensor_to_numpy,
+    upcast_if_low_precision,
+)
 from pynumbra.models.contracts import (
     ActivationSummary,
     GradientResult,
@@ -41,6 +50,7 @@ from pynumbra.models.contracts import (
 __all__ = ["PyTorchModelAdapter", "load_torch_state_dict"]
 
 TorchOutputKind = Literal["logits", "probabilities", "continuous_maps"]
+_SUMMARY_CHUNK_ELEMS = 262_144
 
 
 def load_torch_state_dict(
@@ -175,31 +185,132 @@ def _extract_primary_tensor(torch: Any, output: Any) -> tuple[Any | None, bool]:
     return None, False
 
 
+class _ChunkedStatsAccumulator:
+    """Bounded-memory Chan parallel mean/M2 and scaled-L2 accumulator over chunks."""
+
+    def __init__(self) -> None:
+        self.count: int = 0
+        self.nonfinite_count: int = 0
+        self.zero_count: int = 0
+        self.mean: float = 0.0
+        self.m2: float = 0.0
+        self.min_val: float = math.inf
+        self.max_val: float = -math.inf
+        self.l2_scale: float = 0.0
+        self.l2_ssq: float = 0.0
+
+    def update(self, array: NDArray[Any]) -> None:
+        flat = np.ravel(array)
+        total = int(flat.size)
+        if total == 0:
+            return
+        for start in range(0, total, _SUMMARY_CHUNK_ELEMS):
+            chunk = flat[start : start + _SUMMARY_CHUNK_ELEMS]
+            finite_mask = np.isfinite(chunk)
+            c_n = int(np.count_nonzero(finite_mask))
+            self.nonfinite_count += int(chunk.size) - c_n
+            if c_n == 0:
+                continue
+            vals = chunk if c_n == int(chunk.size) else chunk[finite_mask]
+            c_min = float(np.min(vals))
+            c_max = float(np.max(vals))
+            if c_min < self.min_val:
+                self.min_val = c_min
+            if c_max > self.max_val:
+                self.max_val = c_max
+            self.zero_count += int(np.count_nonzero(vals == 0.0))
+
+            c_mean = float(np.mean(vals, dtype=np.float64))
+            c_m2 = float(np.var(vals, dtype=np.float64)) * c_n
+            if self.count == 0:
+                self.mean = c_mean
+                self.m2 = c_m2
+                self.count = c_n
+            else:
+                new_n = self.count + c_n
+                delta = c_mean - self.mean
+                self.mean += delta * (c_n / new_n)
+                self.m2 += c_m2 + delta * delta * (self.count * c_n / new_n)
+                self.count = new_n
+
+            c_abs_max = max(abs(c_min), abs(c_max))
+            if c_abs_max > 0.0:
+                if c_abs_max > self.l2_scale:
+                    ratio = self.l2_scale / c_abs_max
+                    self.l2_ssq = self.l2_ssq * ratio * ratio
+                    self.l2_scale = c_abs_max
+                scaled = vals.astype(np.float64, copy=False) / self.l2_scale
+                self.l2_ssq += float(np.dot(scaled, scaled))
+
+    def merge(self, other: _ChunkedStatsAccumulator) -> None:
+        self.nonfinite_count += other.nonfinite_count
+        self.zero_count += other.zero_count
+        if other.count == 0:
+            return
+        if other.min_val < self.min_val:
+            self.min_val = other.min_val
+        if other.max_val > self.max_val:
+            self.max_val = other.max_val
+        if self.count == 0:
+            self.mean = other.mean
+            self.m2 = other.m2
+            self.count = other.count
+        else:
+            new_n = self.count + other.count
+            delta = other.mean - self.mean
+            self.mean += delta * (other.count / new_n)
+            self.m2 += other.m2 + delta * delta * (self.count * other.count / new_n)
+            self.count = new_n
+        if other.l2_scale > 0.0:
+            if other.l2_scale > self.l2_scale:
+                ratio = self.l2_scale / other.l2_scale
+                self.l2_ssq = self.l2_ssq * ratio * ratio + other.l2_ssq
+                self.l2_scale = other.l2_scale
+            else:
+                ratio = other.l2_scale / self.l2_scale
+                self.l2_ssq += other.l2_ssq * ratio * ratio
+
+
 def _summarize_tensor(
     layer_name: str,
     call_index: int,
     tensor: Any,
     *,
     retain_array: bool,
+    torch: Any | None = None,
 ) -> ActivationSummary:
+    torch_mod = torch if torch is not None else _import_torch()
     detached = tensor.detach()
-    arr = np.asarray(detached.cpu().numpy())
-    nbytes = int(arr.nbytes)
-    shape = tuple(int(dim) for dim in arr.shape)
     dtype_str = str(detached.dtype).replace("torch.", "")
+    numel_fn: Any = getattr(detached, "numel", None)
+    elem_size_fn: Any = getattr(detached, "element_size", None)
+    arr = tensor_to_numpy(torch_mod, detached)
+    if callable(numel_fn) and callable(elem_size_fn):
+        nbytes = int(cast(Any, numel_fn())) * int(cast(Any, elem_size_fn()))
+    else:
+        nbytes = int(arr.nbytes)
+    shape = tuple(int(dim) for dim in arr.shape)
 
-    arr64 = np.asarray(arr, dtype=np.float64)
-    finite_mask = np.isfinite(arr64)
-    nonfinite_count = int(arr64.size - int(np.count_nonzero(finite_mask)))
-    finite_vals = arr64[finite_mask]
+    global_acc = _ChunkedStatsAccumulator()
+    channel_means: tuple[float, ...] | None = None
+    if arr.ndim >= 2 and arr.shape[1] > 0:
+        c_means: list[float] = []
+        for ch_idx in range(arr.shape[1]):
+            ch_acc = _ChunkedStatsAccumulator()
+            ch_acc.update(arr[:, ch_idx])
+            c_means.append(ch_acc.mean if ch_acc.count > 0 else 0.0)
+            global_acc.merge(ch_acc)
+        channel_means = tuple(c_means)
+    else:
+        global_acc.update(arr)
 
-    if finite_vals.size > 0:
-        mean_val = float(np.mean(finite_vals))
-        std_val = float(np.std(finite_vals))
-        min_val = float(np.min(finite_vals))
-        max_val = float(np.max(finite_vals))
-        l2_val = float(np.linalg.norm(finite_vals))
-        zero_frac = float(np.count_nonzero(finite_vals == 0.0) / finite_vals.size)
+    if global_acc.count > 0:
+        mean_val = float(global_acc.mean)
+        std_val = float(math.sqrt(max(0.0, global_acc.m2 / global_acc.count)))
+        min_val = float(global_acc.min_val)
+        max_val = float(global_acc.max_val)
+        l2_val = float(global_acc.l2_scale * math.sqrt(global_acc.l2_ssq))
+        zero_frac = float(global_acc.zero_count / global_acc.count)
     else:
         mean_val = 0.0
         std_val = 0.0
@@ -207,15 +318,6 @@ def _summarize_tensor(
         max_val = 0.0
         l2_val = 0.0
         zero_frac = 0.0
-
-    channel_means: tuple[float, ...] | None = None
-    if arr64.ndim >= 2 and arr64.shape[1] > 0:
-        c_means: list[float] = []
-        for ch_idx in range(arr64.shape[1]):
-            ch_slice = arr64[:, ch_idx]
-            ch_finite = ch_slice[np.isfinite(ch_slice)]
-            c_means.append(float(np.mean(ch_finite)) if ch_finite.size > 0 else 0.0)
-        channel_means = tuple(c_means)
 
     retained = np.ascontiguousarray(arr, dtype=np.float32) if retain_array else None
     return ActivationSummary(
@@ -230,7 +332,7 @@ def _summarize_tensor(
         max=max_val,
         l2_norm=l2_val,
         zero_fraction=zero_frac,
-        nonfinite_count=nonfinite_count,
+        nonfinite_count=global_acc.nonfinite_count,
         channel_means=channel_means,
         array=retained,
     )
@@ -290,7 +392,7 @@ class PyTorchModelAdapter:
         class_names: tuple[str, ...] = (),
         device: str = "cpu",
         dtype: Literal["float32", "float64"] = "float32",
-        preprocess: Callable[[NDArray[np.float32]], NDArray[np.float32]] | None = None,
+        preprocess: Callable[[NDArray[Any]], NDArray[Any]] | None = None,
         apply_softmax: bool = False,
         apply_sigmoid: bool = False,
         checkpoint_sha256: str | None = None,
@@ -334,7 +436,7 @@ class PyTorchModelAdapter:
             name=name,
             adapter="pytorch",
             framework="pytorch",
-            task=ModelTask(task) if not isinstance(task, ModelTask) else task,
+            task=parse_task(task),
             input_axes=tuple(input_axes),
             output_names=(output_name,),
             capabilities=frozenset(caps),
@@ -359,7 +461,7 @@ class PyTorchModelAdapter:
         class_names: tuple[str, ...] = (),
         device: str = "cpu",
         dtype: Literal["float32", "float64"] = "float32",
-        preprocess: Callable[[NDArray[np.float32]], NDArray[np.float32]] | None = None,
+        preprocess: Callable[[NDArray[Any]], NDArray[Any]] | None = None,
         apply_softmax: bool = False,
         apply_sigmoid: bool = False,
         metadata: Mapping[str, JSONValue] | None = None,
@@ -474,17 +576,18 @@ class PyTorchModelAdapter:
         self, image: SpatialImage | NDArray[Any]
     ) -> tuple[NDArray[Any], SpatialGeometry | None, list[ProcessingStep], int]:
         """Prepare model-shaped array and track singleton dims prepended for shape restoration."""
+        target_dtype = np.float64 if self._dtype_name == "float64" else np.float32
         geometry: SpatialGeometry | None = None
         lineage: list[ProcessingStep] = []
         if isinstance(image, SpatialImage):
-            arr = np.asarray(image.array, dtype=np.float32)
+            arr = np.asarray(image.array, dtype=target_dtype)
             geometry = image.geometry
             lineage.extend(image.lineage)
         else:
-            arr = np.asarray(image, dtype=np.float32)
+            arr = np.asarray(image, dtype=target_dtype)
 
         if self._preprocess is not None:
-            arr = np.asarray(self._preprocess(arr), dtype=np.float32)
+            arr = np.asarray(self._preprocess(arr), dtype=target_dtype)
 
         added_leading = 0
         expected_ndim = len(self._spec.input_axes)
@@ -501,7 +604,6 @@ class PyTorchModelAdapter:
                 f"Model {self._spec.name!r} expects {expected_ndim}D input "
                 f"{self._spec.input_axes}, got {arr.ndim}D shape {arr.shape}."
             )
-        target_dtype = np.float64 if self._dtype_name == "float64" else np.float32
         return np.array(arr, dtype=target_dtype, copy=True), geometry, lineage, added_leading
 
     def _extract_output_mapping(self, torch: Any, raw_output: Any) -> dict[str, Any]:
@@ -540,23 +642,30 @@ class PyTorchModelAdapter:
         warnings: Sequence[Finding] = (),
         step_name: str = "model.predict",
     ) -> PredictionBundle:
-        detached_np = {
-            key: np.asarray(tensor.detach().cpu().numpy()) for key, tensor in tensor_map.items()
-        }
+        detached_np = {key: tensor_to_numpy(torch, tensor) for key, tensor in tensor_map.items()}
         probs_np: dict[str, NDArray[Any]] = {}
         if self._output_kind == "probabilities":
             probs_np = detached_np
         elif self._apply_softmax:
             probs_np = {
-                key: np.asarray(torch.softmax(tensor.detach(), dim=1).cpu().numpy())
+                key: tensor_to_numpy(
+                    torch, torch.softmax(upcast_if_low_precision(torch, tensor.detach()), dim=1)
+                )
                 for key, tensor in tensor_map.items()
             }
         elif self._apply_sigmoid:
             probs_np = {
-                key: np.asarray(torch.sigmoid(tensor.detach()).cpu().numpy())
+                key: tensor_to_numpy(
+                    torch, torch.sigmoid(upcast_if_low_precision(torch, tensor.detach()))
+                )
                 for key, tensor in tensor_map.items()
             }
 
+        output_axes = {
+            key: self._spec.input_axes
+            for key, arr in detached_np.items()
+            if arr.ndim == len(self._spec.input_axes)
+        }
         step = ProcessingStep(
             name=step_name,
             parameters={
@@ -573,10 +682,11 @@ class PyTorchModelAdapter:
             logits=detached_np if self._output_kind == "logits" else {},
             probabilities=probs_np,
             continuous_maps=detached_np if self._output_kind == "continuous_maps" else {},
-            geometry=geometry,
+            geometry=matching_output_geometry(geometry, detached_np),
             case_ref=case_ref,
             warnings=tuple(warnings),
             lineage=(*lineage, step),
+            output_axes=output_axes,
         )
 
     def predict(
@@ -589,7 +699,7 @@ class PyTorchModelAdapter:
         torch = _import_torch()
         arr, geometry, lineage, _added = self._prepare_input(image)
         self._module.to(self._device)
-        was_training = bool(self._module.training)
+        training_state = snapshot_training_state(self._module)
         self._module.eval()
         try:
             with torch.no_grad():
@@ -600,7 +710,7 @@ class PyTorchModelAdapter:
                     torch, tensor_map, geometry=geometry, case_ref=case_ref, lineage=lineage
                 )
         finally:
-            self._module.train(was_training)
+            restore_training_state(training_state)
 
     def inspect(
         self,
@@ -627,7 +737,7 @@ class PyTorchModelAdapter:
 
         arr, geometry, lineage, _added = self._prepare_input(image)
         self._module.to(self._device)
-        was_training = bool(self._module.training)
+        training_state = snapshot_training_state(self._module)
         self._module.eval()
 
         summaries: list[ActivationSummary] = []
@@ -686,7 +796,9 @@ class PyTorchModelAdapter:
                         )
                     )
 
-                summary = _summarize_tensor(layer_name, call_idx, tensor, retain_array=retain_this)
+                summary = _summarize_tensor(
+                    layer_name, call_idx, tensor, retain_array=retain_this, torch=torch
+                )
                 total_captured += summary.nbytes
                 if summary.array is not None:
                     total_retained += int(summary.array.nbytes)
@@ -706,7 +818,7 @@ class PyTorchModelAdapter:
         finally:
             for handle in handles:
                 handle.remove()
-            self._module.train(was_training)
+            restore_training_state(training_state)
 
         for layer_name in requested_layers:
             if call_counts[layer_name] == 0:
@@ -773,7 +885,7 @@ class PyTorchModelAdapter:
 
         arr, geometry, lineage, added_leading = self._prepare_input(image)
         self._module.to(self._device)
-        was_training = bool(self._module.training)
+        training_state = snapshot_training_state(self._module)
         self._module.eval()
 
         try:
@@ -788,21 +900,27 @@ class PyTorchModelAdapter:
                 tensor_map = self._extract_output_mapping(torch, raw_out)
                 selected = tensor_map[target.output_name]
                 if target.source == "probabilities" and self._output_kind == "logits":
+                    selected_fp = upcast_if_low_precision(torch, selected)
                     selected = (
-                        torch.softmax(selected, dim=1)
+                        torch.softmax(selected_fp, dim=1)
                         if self._apply_softmax
-                        else torch.sigmoid(selected)
+                        else torch.sigmoid(selected_fp)
                     )
 
                 scalar = self._reduce_target(torch, selected, target)
+                if not bool(getattr(scalar, "requires_grad", False)) or scalar.grad_fn is None:
+                    raise ContractViolationError(
+                        "Reduced target scalar is not differentiable with respect to the input "
+                        "tensor (requires_grad is False or grad_fn is None)."
+                    )
                 grad_tensor = torch.autograd.grad(
                     scalar, x, retain_graph=False, create_graph=False
                 )[0]
                 target_scalar = float(scalar.detach().cpu().item())
         finally:
-            self._module.train(was_training)
+            restore_training_state(training_state)
 
-        grad_np = np.asarray(grad_tensor.detach().cpu().numpy(), dtype=np.float32)
+        grad_np = np.asarray(tensor_to_numpy(torch, grad_tensor), dtype=np.float32)
         if added_leading == 2:
             grad_np = grad_np[0, 0]
         elif added_leading == 1:

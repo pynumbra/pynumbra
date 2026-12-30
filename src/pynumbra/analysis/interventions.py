@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.analysis.channels import resolve_channel_axis
 from pynumbra.analysis.contracts import AnalysisRequest, AnalysisResult
 from pynumbra.core._metrics import icc_absolute_agreement, spearman_rank_correlation
 from pynumbra.core.findings import Finding
@@ -63,25 +64,28 @@ def _extract_target_scalar(
         )
 
     selected = np.asarray(bucket[target.output_name], dtype=np.float64)
+    ch_axis = resolve_channel_axis(
+        bundle, target.output_name, selected, has_channel_axis=has_channel_axis
+    )
     if target.class_index is not None:
-        if selected.ndim < 2:
+        if ch_axis is None:
             raise InputError(
-                f"TargetSpec.class_index={target.class_index} requires a channel axis "
-                f"(ndim >= 2), got shape {selected.shape}."
+                f"TargetSpec.class_index={target.class_index} requires a known channel axis, "
+                f"got shape {selected.shape}."
             )
-        if target.class_index >= selected.shape[1]:
+        if target.class_index >= selected.shape[ch_axis]:
             raise InputError(
                 f"TargetSpec.class_index={target.class_index} out of bounds for "
-                f"channel count {selected.shape[1]}."
+                f"channel count {selected.shape[ch_axis]}."
             )
-        selected = selected[:, target.class_index]
-    elif has_channel_axis and selected.ndim >= 2 and selected.shape[1] > 1:
+        selected = np.take(selected, target.class_index, axis=ch_axis)
+    elif ch_axis is not None and selected.shape[ch_axis] > 1:
         raise InputError(
             f"Ambiguous multi-channel output shape {selected.shape}: "
             "specify TargetSpec.class_index."
         )
-    elif has_channel_axis and selected.ndim >= 2 and selected.shape[1] == 1:
-        selected = selected[:, 0]
+    elif ch_axis is not None and selected.shape[ch_axis] == 1:
+        selected = np.take(selected, 0, axis=ch_axis)
 
     if target.reduction == "voxel":
         spatial = selected[0] if selected.ndim == 4 and selected.shape[0] == 1 else selected
@@ -118,7 +122,8 @@ def _apply_mask(
     mask: NDArray[np.bool_],
     fill_value: float,
 ) -> SpatialImage | NDArray[Any]:
-    perturbed = np.array(base_arr, copy=True)
+    target_dtype = np.float64 if base_arr.dtype == np.dtype(np.float64) else np.float32
+    perturbed = np.array(base_arr, dtype=target_dtype, copy=True)
     if perturbed.shape == mask.shape:
         perturbed[mask] = fill_value
     else:

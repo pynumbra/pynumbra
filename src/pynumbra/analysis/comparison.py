@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pynumbra.analysis.channels import reduce_bundle_target
+from pynumbra.analysis.channels import reduce_bundle_target, resolve_channel_axis
 from pynumbra.analysis.representation import linear_cka
 from pynumbra.core.findings import Finding
 from pynumbra.core.image import SpatialImage
@@ -88,11 +88,18 @@ def _select_shared_output(
     )
 
 
-def _foreground_mask(arr: NDArray[np.float64], *, is_binary_mask: bool) -> NDArray[np.bool_]:
-    if not is_binary_mask and arr.ndim >= 4 and arr.shape[1] >= 2:
-        return np.asarray(np.argmax(arr, axis=1) > 0, dtype=np.bool_)
-    if not is_binary_mask and arr.ndim == 2 and arr.shape[1] >= 2:
-        return np.asarray(np.argmax(arr, axis=1) > 0, dtype=np.bool_)
+def _foreground_mask(
+    bundle: Any,
+    output_name: str,
+    arr: NDArray[np.float64],
+    *,
+    is_binary_mask: bool,
+) -> NDArray[np.bool_]:
+    if is_binary_mask:
+        return np.asarray(arr >= 0.5, dtype=np.bool_)
+    ch_axis = resolve_channel_axis(bundle, output_name, arr, has_channel_axis=True)
+    if ch_axis is not None and arr.shape[ch_axis] >= 2:
+        return np.asarray(np.argmax(arr, axis=ch_axis) > 0, dtype=np.bool_)
     return np.asarray(arr >= 0.5, dtype=np.bool_)
 
 
@@ -115,6 +122,26 @@ def compare_model_adapters(
     """
     if max_cka_samples < 4:
         raise ContractViolationError(f"max_cka_samples must be >= 4, got {max_cka_samples}.")
+    layer_list: list[str] | None = None
+    if layers is not None:
+        layer_list = list(layers)
+        if not layer_list:
+            raise InputError("layers must not be empty when provided.")
+        for _label, adp in (("model_a", adapter_a), ("model_b", adapter_b)):
+            if ModelCapability.ACTIVATIONS not in adp.capabilities():
+                raise CapabilityError(
+                    "activations",
+                    adp.spec.name,
+                    f"{adp.spec.name!r} does not support layer inspection for CKA.",
+                )
+    for adp in (adapter_a, adapter_b):
+        adp.spec.require(ModelCapability.PREDICT)
+        if target is not None:
+            if target.source == "logits":
+                adp.spec.require(ModelCapability.LOGITS)
+            elif target.source == "probabilities":
+                adp.spec.require(ModelCapability.PROBABILITIES)
+
     pred_a = adapter_a.predict(image)
     pred_b = adapter_b.predict(image)
     out_key, arr_a, arr_b, is_prob_or_mask, is_binary_mask = _select_shared_output(
@@ -131,8 +158,15 @@ def compare_model_adapters(
 
     pred_dice: float | None = None
     if is_prob_or_mask:
-        m_a = _foreground_mask(arr_a, is_binary_mask=is_binary_mask)
-        m_b = _foreground_mask(arr_b, is_binary_mask=is_binary_mask)
+        if not is_binary_mask:
+            ch_a = resolve_channel_axis(pred_a, out_key, arr_a, has_channel_axis=True)
+            ch_b = resolve_channel_axis(pred_b, out_key, arr_b, has_channel_axis=True)
+            if ch_a != ch_b:
+                raise ContractViolationError(
+                    f"Shared output {out_key!r} channel axis mismatch: {ch_a} vs {ch_b}."
+                )
+        m_a = _foreground_mask(pred_a, out_key, arr_a, is_binary_mask=is_binary_mask)
+        m_b = _foreground_mask(pred_b, out_key, arr_b, is_binary_mask=is_binary_mask)
         denom = int(np.count_nonzero(m_a)) + int(np.count_nonzero(m_b))
         if denom > 0:
             inter = int(np.count_nonzero(m_a & m_b))
@@ -150,17 +184,7 @@ def compare_model_adapters(
 
     layer_cka: dict[str, float] = {}
     findings: list[Finding] = []
-    if layers is not None:
-        layer_list = list(layers)
-        if not layer_list:
-            raise InputError("layers must not be empty when provided.")
-        for _label, adp in (("model_a", adapter_a), ("model_b", adapter_b)):
-            if ModelCapability.ACTIVATIONS not in adp.capabilities():
-                raise CapabilityError(
-                    "activations",
-                    adp.spec.name,
-                    f"{adp.spec.name!r} does not support layer inspection for CKA.",
-                )
+    if layer_list is not None:
         insp_a = adapter_a.inspect(
             image, layers=layer_list, retain_arrays=True, max_retained_bytes=max_retained_bytes
         )

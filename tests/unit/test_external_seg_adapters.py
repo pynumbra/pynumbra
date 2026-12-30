@@ -297,7 +297,9 @@ def test_nnunet_return_probabilities_and_output_validation() -> None:
     assert custom.spec.output_names == ("probs_out",)
     assert custom.predict(img).probabilities.keys() == {"probs_out"}
     masked = NNUNetV2Adapter(StubPredictor(), name="masked", output_name="roi_mask")
-    assert masked.predict(img).masks.keys() == {"roi_mask"}
+    masked_bundle = masked.predict(img)
+    assert masked_bundle.masks.keys() == {"roi_mask", "class_2"}
+    np.testing.assert_array_equal(masked_bundle.masks["roi_mask"], masked_bundle.masks["class_2"])
 
     with pytest.raises(InputError):
         NNUNetV2Adapter(
@@ -1798,11 +1800,21 @@ def test_monai_bundle_real_monai_integration(tmp_path: Path) -> None:
     model_dir = bundle / "models"
     config_dir.mkdir(parents=True)
     model_dir.mkdir()
-    config_bytes = json.dumps({"network_def": {"_target_": "torch.nn.Identity"}}).encode()
+    config_bytes = json.dumps(
+        {
+            "network_def": {
+                "_target_": "torch.nn.Conv3d",
+                "in_channels": 1,
+                "out_channels": 1,
+                "kernel_size": 1,
+            }
+        }
+    ).encode()
     config_path = config_dir / "inference.json"
     config_path.write_bytes(config_bytes)
     checkpoint_path = model_dir / "model.pt"
-    torch.save({}, checkpoint_path)
+    conv = torch.nn.Conv3d(1, 1, kernel_size=1)
+    torch.save(conv.state_dict(), checkpoint_path)
     checkpoint_digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
 
     adapter = load_monai_bundle_adapter(
@@ -1817,7 +1829,7 @@ def test_monai_bundle_real_monai_integration(tmp_path: Path) -> None:
     assert spec.checkpoint_sha256 == checkpoint_digest
     assert spec.metadata["weights_loaded"] is True
     assert spec.metadata["weights_only"] is True
-    assert spec.metadata["network_class"] == "Identity"
+    assert spec.metadata["network_class"] == "Conv3d"
     assert spec.metadata["trust_bundle_code"] is True
     assert spec.metadata["config_sha256"] == {
         "configs/inference.json": hashlib.sha256(config_bytes).hexdigest()

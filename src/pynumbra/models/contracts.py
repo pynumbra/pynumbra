@@ -92,6 +92,28 @@ def _empty_mask_dict() -> dict[str, NDArray[np.bool_]]:
     return {}
 
 
+def _empty_axes_dict() -> dict[str, tuple[str, ...]]:
+    return {}
+
+
+def _parse_task(value: Any) -> ModelTask:
+    if isinstance(value, ModelTask):
+        return value
+    try:
+        return ModelTask(value)
+    except ValueError as exc:
+        raise ContractViolationError(f"Unsupported ModelTask: {value!r}.") from exc
+
+
+def _parse_capability(value: Any) -> ModelCapability:
+    if isinstance(value, ModelCapability):
+        return value
+    try:
+        return ModelCapability(value)
+    except ValueError as exc:
+        raise ContractViolationError(f"Unsupported ModelCapability: {value!r}.") from exc
+
+
 def _normalize_json_value(value: Any) -> JSONValue:
     if value is None or isinstance(value, str | bool | int | float):
         return value
@@ -172,7 +194,7 @@ class ModelSpec:
             if type(val) is not str or not val.strip():
                 raise ContractViolationError(f"ModelSpec.{attr_name} must be a non-empty string.")
 
-        task = ModelTask(self.task)
+        task = _parse_task(self.task)
         object.__setattr__(self, "task", task)
 
         axes = _require_nonempty_unique_strings("ModelSpec.input_axes", self.input_axes)
@@ -180,7 +202,7 @@ class ModelSpec:
         object.__setattr__(self, "input_axes", axes)
         object.__setattr__(self, "output_names", outputs)
 
-        caps = frozenset(ModelCapability(c) for c in self.capabilities)
+        caps = frozenset(_parse_capability(c) for c in self.capabilities)
         if ModelCapability.PREDICT not in caps:
             raise ContractViolationError(
                 "ModelSpec.capabilities must include ModelCapability.PREDICT."
@@ -205,12 +227,12 @@ class ModelSpec:
 
     def supports(self, capability: ModelCapability | str) -> bool:
         """Return ``True`` if the model declares the given capability."""
-        cap = capability if isinstance(capability, ModelCapability) else ModelCapability(capability)
+        cap = _parse_capability(capability)
         return cap in self.capabilities
 
     def require(self, capability: ModelCapability | str) -> None:
         """Require a capability or raise :class:`~pynumbra.errors.CapabilityError`."""
-        cap = capability if isinstance(capability, ModelCapability) else ModelCapability(capability)
+        cap = _parse_capability(capability)
         if cap not in self.capabilities:
             raise CapabilityError(cap.value, self.adapter)
 
@@ -314,6 +336,10 @@ class PredictionBundle:
         Structured diagnostic warnings attached to the inference call.
     lineage : tuple[ProcessingStep, ...], optional
         Ordered preprocessing and inference steps applied.
+    output_axes : Mapping[str, tuple[str, ...]], optional
+        Optional explicit per-output axis semantics (for example
+        ``{"probabilities": ("channel", "slice", "row", "column")}``)
+        disambiguating channel axes on 4D and multi-rank outputs.
     """
 
     model_name: str
@@ -326,12 +352,13 @@ class PredictionBundle:
     case_ref: CaseRef | None = None
     warnings: tuple[Finding, ...] = ()
     lineage: tuple[ProcessingStep, ...] = ()
+    output_axes: Mapping[str, tuple[str, ...]] = field(default_factory=_empty_axes_dict)
 
     def __post_init__(self) -> None:
         """Validate output containers, probability bounds, and freeze arrays read-only."""
         if type(self.model_name) is not str or not self.model_name.strip():
             raise ContractViolationError("PredictionBundle.model_name must be a non-empty string.")
-        task = ModelTask(self.task)
+        task = _parse_task(self.task)
         object.__setattr__(self, "task", task)
 
         if self.geometry is not None and not isinstance(cast(Any, self.geometry), SpatialGeometry):
@@ -354,12 +381,47 @@ class PredictionBundle:
                 "masks, or continuous_maps."
             )
 
+        if not isinstance(cast(Any, self.output_axes), Mapping):
+            raise ContractViolationError(
+                "PredictionBundle.output_axes must be a Mapping[str, tuple[str, ...]]."
+            )
+        frozen_axes: dict[str, tuple[str, ...]] = {}
+        buckets = (logits, probabilities, masks, continuous)
+        for key, raw_axes in self.output_axes.items():
+            if type(key) is not str or not key.strip():
+                raise ContractViolationError("PredictionBundle.output_axes keys must be non-empty.")
+            if isinstance(raw_axes, str | bytes | bytearray):
+                raise ContractViolationError(
+                    f"PredictionBundle.output_axes[{key!r}] must be a sequence of axis names, "
+                    f"got {type(raw_axes).__name__}."
+                )
+            parsed_axes = _require_nonempty_unique_strings(
+                f"PredictionBundle.output_axes[{key!r}]", raw_axes
+            )
+            matched_any = False
+            for bucket in buckets:
+                if key in bucket:
+                    matched_any = True
+                    arr = bucket[key]
+                    if arr.ndim != len(parsed_axes):
+                        raise ContractViolationError(
+                            f"PredictionBundle.output_axes[{key!r}] has {len(parsed_axes)} axes "
+                            f"{parsed_axes}, but output array has ndim={arr.ndim} "
+                            f"(shape {arr.shape})."
+                        )
+            if not matched_any:
+                raise ContractViolationError(
+                    f"PredictionBundle.output_axes key {key!r} does not match any output array."
+                )
+            frozen_axes[key] = parsed_axes
+
         object.__setattr__(self, "logits", logits)
         object.__setattr__(self, "probabilities", probabilities)
         object.__setattr__(self, "masks", masks)
         object.__setattr__(self, "continuous_maps", continuous)
         object.__setattr__(self, "warnings", tuple(self.warnings))
         object.__setattr__(self, "lineage", tuple(self.lineage))
+        object.__setattr__(self, "output_axes", MappingProxyType(frozen_axes))
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize deterministic array summaries and SHA-256 digests without raw arrays."""
@@ -372,6 +434,7 @@ class PredictionBundle:
             "probabilities": _summarize_array_map(self.probabilities),
             "masks": _summarize_array_map(self.masks),
             "continuous_maps": _summarize_array_map(self.continuous_maps),
+            "output_axes": {k: list(v) for k, v in sorted(self.output_axes.items())},
             "warnings": [w.to_dict() for w in self.warnings],
             "lineage": [step.to_dict() for step in self.lineage],
         }

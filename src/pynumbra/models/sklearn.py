@@ -14,6 +14,7 @@ from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep
 from pynumbra.core.tabular import FeatureTable, MultimodalCase
 from pynumbra.errors import ContractViolationError, InputError, UnsupportedInputError
+from pynumbra.models._helpers import parse_task
 from pynumbra.models.contracts import (
     GradientResult,
     InspectionResult,
@@ -93,6 +94,10 @@ class ScikitLearnModelAdapter:
                 f"Estimator for model {name!r} is not fitted: {exc}"
             ) from exc
 
+        estimator_features: tuple[str, ...] | None = None
+        if hasattr(estimator, "feature_names_in_"):
+            estimator_features = tuple(str(f) for f in estimator.feature_names_in_)
+
         if feature_names is not None:
             resolved_features = tuple(str(f) for f in feature_names)
             if not resolved_features or any(not f.strip() for f in resolved_features):
@@ -101,8 +106,13 @@ class ScikitLearnModelAdapter:
                 )
             if len(set(resolved_features)) != len(resolved_features):
                 raise ContractViolationError("feature_names must not contain duplicates.")
-        elif hasattr(estimator, "feature_names_in_"):
-            resolved_features = tuple(str(f) for f in estimator.feature_names_in_)
+            if estimator_features is not None and resolved_features != estimator_features:
+                raise ContractViolationError(
+                    f"Caller feature_names {resolved_features} conflicts with "
+                    f"estimator.feature_names_in_ {estimator_features}."
+                )
+        elif estimator_features is not None:
+            resolved_features = estimator_features
         else:
             resolved_features = ()
 
@@ -145,7 +155,7 @@ class ScikitLearnModelAdapter:
             name=name,
             adapter="sklearn",
             framework="scikit-learn",
-            task=ModelTask(task) if not isinstance(task, ModelTask) else task,
+            task=parse_task(task),
             input_axes=("sample", "feature"),
             output_names=(output_name,),
             capabilities=frozenset(caps),

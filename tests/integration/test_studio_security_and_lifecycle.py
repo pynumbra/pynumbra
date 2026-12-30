@@ -869,11 +869,11 @@ def test_aud22_channel_ablation_clear_multimodal_sync_and_load_compat(tmp_path: 
                 task=ModelTask.SEGMENTATION,
                 input_axes=("channel", "slice", "row", "column"),
                 output_names=("seg",),
-                capabilities=frozenset({ModelCapability.PREDICT}),
+                capabilities=frozenset({ModelCapability.PREDICT, ModelCapability.PROBABILITIES}),
             )
 
         def capabilities(self) -> frozenset[ModelCapability]:
-            return frozenset({ModelCapability.PREDICT})
+            return frozenset({ModelCapability.PREDICT, ModelCapability.PROBABILITIES})
 
         def predict(self, image: Any, *, case_ref: Any = None) -> PredictionBundle:
             arr = np.asarray(image, dtype=np.float32)

@@ -13,6 +13,7 @@ from pynumbra.core.geometry import SpatialGeometry
 from pynumbra.core.identity import CaseRef
 from pynumbra.core.image import JSONValue, ProcessingStep, SpatialImage
 from pynumbra.errors import ContractViolationError, InputError
+from pynumbra.models._helpers import matching_output_geometry, parse_task
 from pynumbra.models.contracts import (
     GradientResult,
     InspectionResult,
@@ -89,7 +90,7 @@ class CallableModelAdapter:
             name=name,
             adapter="callable",
             framework="python",
-            task=ModelTask(task) if not isinstance(task, ModelTask) else task,
+            task=parse_task(task),
             input_axes=tuple(input_axes),
             output_names=(output_name,),
             capabilities=frozenset(caps),
@@ -152,7 +153,7 @@ class CallableModelAdapter:
             probabilities=outputs if self._output_kind == "probabilities" else {},
             masks=outputs if self._output_kind == "masks" else {},
             continuous_maps=outputs if self._output_kind == "continuous_maps" else {},
-            geometry=geometry,
+            geometry=matching_output_geometry(geometry, outputs),
             case_ref=case_ref,
             lineage=tuple(lineage),
         )
