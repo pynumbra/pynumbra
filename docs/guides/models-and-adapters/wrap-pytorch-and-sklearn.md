@@ -77,7 +77,10 @@ Supports GRADIENTS? True
 
 `ScikitLearnModelAdapter` accepts either a `FeatureTable` or a 2D NumPy array
 in `.predict(...)`, and pairs directly with `MultimodalCase` via
-`.predict_case(case, modality=...)`. No imaging input is required.
+`.predict_case(case, modality=...)`. No imaging input is required. If
+`feature_names` is supplied alongside a fitted estimator that already defines
+`feature_names_in_`, they must match exactly or `ContractViolationError` is
+raised.
 
 ```python
 from sklearn.linear_model import LogisticRegression
@@ -179,6 +182,15 @@ CapabilityError (logreg_clinical): Adapter 'sklearn' does not support required c
   `input_axes` is `("batch", "channel", "slice", "row", "column")`. Passing a
   3D `SpatialImage` automatically adds the singleton batch and channel axes;
   raw arrays must match `input_axes`.
+- **Omitting `output_axes` on custom 4D `PredictionBundle` outputs.** Built-in
+  PyTorch, MONAI, and nnU-Net adapters populate `output_axes` automatically;
+  custom `PredictionBundle` constructors emitting 4D arrays should specify
+  `output_axes` (for example `{"probabilities": ("channel", "slice", "row", "column")}`)
+  so `resolve_channel_axis` can disambiguate the channel dimension for target
+  reductions and comparisons.
+- **Conflicting `feature_names` on `ScikitLearnModelAdapter`.** When wrapping an
+  estimator fitted on named columns (`estimator.feature_names_in_`), omit
+  `feature_names` or pass the exact matching tuple in the same order.
 - **Omitting `class_index` on multi-channel `TargetSpec`.** Multi-channel
   outputs require an explicit `class_index` before scalar reductions or
   gradients can be computed.

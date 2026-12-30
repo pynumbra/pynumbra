@@ -14,7 +14,7 @@ Static `torch.nn.Module` inspection lists declared submodules but cannot reveal:
 - **Weight-tied / recurrent invocations** where the same submodule runs multiple times in one forward pass (`call_index = 0, 1, ...`, reported by `ExecutedGraph.reused_modules()`).
 - **Symbolic trace failures** when custom control flow cannot be traced statically by `torch.fx` (`fx_traceable = False`, emitting `fx_fallback_to_runtime_hooks`).
 
-`trace_executed_graph(adapter, image)` attaches non-mutating PyTorch forward hooks across target modules, retains intermediate tensor references solely during the forward pass so object IDs remain unique, reconstructs producer-to-consumer `GraphEdge` connections in `execution_order`, and exports structured JSON (`to_dict()`) and `flowchart TD` diagrams (`to_mermaid()`). Adapters lacking `ModelCapability.ACTIVATIONS` fail loudly with `CapabilityError`.
+`trace_executed_graph(adapter, image)` attaches non-mutating PyTorch forward hooks across target modules, tracks intermediate tensor producers using `weakref.finalize` so freed activations are evicted immediately rather than pinned for the entire forward pass, reconstructs producer-to-consumer `GraphEdge` connections in `execution_order`, and exports structured JSON (`to_dict()`) and `flowchart TD` diagrams (`to_mermaid()`). Adapters lacking `ModelCapability.ACTIVATIONS` fail loudly with `CapabilityError`.
 
 ## 2. Channel Diagnostics and Controlled Channel Ablation
 
@@ -26,14 +26,14 @@ Given an inspected layer activation tensor $A \in \mathbb{R}^{B \times C \times 
    - Dead indicator: $f_0 \ge \text{dead\_zero\_fraction}$ (default $0.95$) OR zero-centered collapse ($|\mu_c| \le \tau$ and $\sigma_c \le \tau$, avoiding false-positive dead flags on non-zero constant channels).
    - Saturated indicator: $\max(|\min|, |\max|) \ge \text{saturation\_abs\_limit}$ (default $10^3$).
 2. **Causal Channel Ablation (`run_channel_ablation`):**
-   Given a `TargetSpec` scalar summary $T(\text{model}(x))$ and baseline $T_0$:
-   - Temporarily overrides selected channel slices $c \in S$ in `layer_name` to either `0` (`mode="zero"`) or channel spatial mean (`mode="mean"`) via a forward hook under `torch.no_grad()`, returning $\Delta T(S) = T(x \mid \text{do}(A_S)) - T_0$.
+   Given a `TargetSpec` scalar summary $T(\text{model}(x))$ and baseline $T_0$ (after validating `ModelCapability.ACTIVATIONS`, `PREDICT`, and target-source capabilities upfront):
+   - Temporarily overrides selected channel slices $c \in S$ in `layer_name` (supporting `torch.Tensor` outputs or `tuple`/`list`/`namedtuple` sequences with a primary `torch.Tensor` at index `0`, raising `UnsupportedInputError` otherwise) to either `0` (`mode="zero"`) or channel spatial mean (`mode="mean"`) via a forward hook under `torch.no_grad()`, returning $\Delta T(S) = T(x \mid \text{do}(A_S)) - T_0$.
    - Optionally evaluates `matched_random_controls` random equal-size channel subsets (`seed` fixed) to compute `control_delta_mean`, `control_delta_std`, and `delta_vs_control`.
    - Removes all hooks in `finally` without mutating model weights.
 
 ## 3. Checkpoint-vs-Checkpoint Comparison
 
-`compare_model_adapters(adapter_a, adapter_b, image, *, output_name=None, target=None, layers=None, max_cka_samples=512)` evaluates two adapters on the identical input case:
+`compare_model_adapters(adapter_a, adapter_b, image, *, output_name=None, target=None, layers=None, max_cka_samples=512)` validates required capabilities (`PREDICT`, `LOGITS`/`PROBABILITIES` when `target` is given, `ACTIVATIONS` when `layers` is given) and shared `resolve_channel_axis` semantics across both models on the identical input case:
 - `prediction_max_abs_diff`, `prediction_mean_abs_diff`, and foreground Dice overlap `prediction_dice`.
 - Optional scalar target shift $\Delta T = T_B - T_A$.
 - Per-layer representation similarity via debiased `linear_cka` (Kornblith et al., 2019). For volumetric layers where batch size $B = 1$ and spatial positions $N_{\text{vox}} > \text{max\_cka\_samples}$, deterministic uniform stride subsampling (`np.linspace`) caps Gram matrices at `max_cka_samples` ($\le 512$ default) to guarantee bounded $O(N^2)$ memory/latency and logs a `cka_spatial_subsampled` finding.

@@ -15,7 +15,10 @@ below demonstrate offline stubs and fail-closed security checks alongside live
 ## 1. Wrap nnU-Net v2 (`NNUNetV2Adapter`)
 
 Pass an injected duck-typed predictor for offline testing or wrapper
-development. Note that the default mask output key is `"mask"`. Because tiled
+development. Note that the default mask output key is `"mask"` (for multi-class
+predictions where `max_label > 1` or `len(class_names) > 2`, `predict()` also
+emits per-class boolean masks in `bundle.masks` alongside the foreground union
+mask at `masks[output_name]`, and populates `bundle.output_axes`). Because tiled
 nnU-Net inference does not expose whole-volume activations or gradients,
 `NNUNetV2Adapter` declares `PREDICT` (and `PROBABILITIES` when
 `return_probabilities=True`) only.
@@ -116,7 +119,10 @@ path traversal blocked: ContractViolationError
 
 When pointed at a verified local model folder with `nnunetv2` installed,
 `from_model_folder` hashes all discovered checkpoint files into an aggregate
-SHA-256 digest stored on `adapter.spec.checkpoint_sha256`.
+SHA-256 digest stored on `adapter.spec.checkpoint_sha256`, hashes contained
+`plans.json`, `dataset.json`, and `dataset_fingerprint.json` configs into
+`adapter.spec.metadata["config_sha256"]`, and rejects whitespace, path
+separators, `..`, or ASCII control characters in string `folds` entries.
 
 ## 2. Run Tiled 3D Inference with `MonaiSlidingWindowAdapter`
 
@@ -163,8 +169,12 @@ MONAI SW caps: ['logits', 'predict', 'probabilities']
    macros) and raises `ContractViolationError` unless `trust_bundle_code=True`.
 2. Rejects `config_files` or `checkpoint_relpath` entries that traverse outside
    `bundle_dir` (`../`).
-3. Loads PyTorch checkpoints with `weights_only=True` by default; passing
+3. Loads PyTorch checkpoints with `weights_only=True` by default (rejecting empty
+   `state_dict` payloads and non-callable `load_state_dict` targets); passing
    `allow_unsafe_pickle=True` is required to fall back to `weights_only=False`.
+   Loader-owned `adapter_kwargs` keys (`name`, `task`, `device`,
+   `checkpoint_sha256`) and metadata overwrites of adapter/loader-owned keys are
+   rejected.
 
 The snippet below verifies all gates offline using a `parser_factory` stub:
 

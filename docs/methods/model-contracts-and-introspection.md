@@ -30,26 +30,26 @@ Given a sequence of pseudonymous `CaseRecord(case_id, patient_id, label)` entrie
 
 ### External Segmentation Adapters (`NNUNetV2Adapter`, `MonaiBundleAdapter`)
 
-- `NNUNetV2Adapter` wraps an injected nnU-Net v2 predictor (`predict_single_npy_array`), or opt-in `from_model_folder(..., allow_unsafe_pickle=True)` for checkpoint loading, records `checkpoint_sha256`, and declares prediction-only capabilities (`supports_gradients=False`, `supports_activations=False`).
-- `MonaiBundleAdapter` (also exported as `MonaiModelAdapter`) wraps an injected network; `load_monai_bundle_adapter` scans bundle configs before parsing for `_target_` keys and MONAI `$`/`%` expressions, refuses them unless `trust_bundle_code=True`, enforces strict path containment inside `bundle_dir`, hashes configs/checkpoints, and loads PyTorch weights with `weights_only=True` unless `allow_unsafe_pickle=True` is explicitly passed. Offline tests inject `parser_factory` so no weights are deserialized through Torch.
+- `NNUNetV2Adapter` wraps an injected nnU-Net v2 predictor (`predict_single_npy_array`), or opt-in `from_model_folder(..., allow_unsafe_pickle=True)` for checkpoint loading (rejecting whitespace, path separators, traversal, and ASCII control characters in string fold specs while hashing contained `plans.json`, `dataset.json`, and `dataset_fingerprint.json` into `metadata["config_sha256"]`), records `checkpoint_sha256`, and declares prediction-only capabilities (`supports_gradients=False`, `supports_activations=False`). For multi-class predictions (`max_label > 1` or `len(class_names) > 2`), `predict()` rejects negative integer labels (`InputError`) and populates per-class boolean masks in `bundle.masks` alongside the foreground union mask at `masks[output_name]`.
+- `MonaiBundleAdapter` (also exported as `MonaiModelAdapter`) wraps an injected network; `load_monai_bundle_adapter` scans bundle configs before parsing for `_target_` keys and MONAI `$`/`%` expressions, refuses them unless `trust_bundle_code=True`, enforces strict path containment inside `bundle_dir`, rejects loader-owned keys (`name`, `task`, `device`, `checkpoint_sha256`) in `adapter_kwargs`, validates a callable `load_state_dict` and non-empty `state_dict`, hashes configs/checkpoints, protects loader/adapter-owned `metadata` keys from caller overwrite, and loads PyTorch weights with `weights_only=True` unless `allow_unsafe_pickle=True` is explicitly passed. Offline tests inject `parser_factory` so no weights are deserialized through Torch.
 
 ### Probability Bounds vs. Raw Logits (`PredictionBundle`)
 
-`PredictionBundle` isolates unnormalized `logits` from `[0, 1]`-bounded `probabilities`, boolean `masks`, and `continuous_maps`. Every array placed in `probabilities` is verified finite and within `[-1e-6, 1.0 + 1e-6]`, preventing silent differentiation or evaluation of raw logits under probability semantics.
+`PredictionBundle` isolates unnormalized `logits` from `[0, 1]`-bounded `probabilities`, boolean `masks`, and `continuous_maps`. Every array placed in `probabilities` is verified finite and within `[-1e-6, 1.0 + 1e-6]`, preventing silent differentiation or evaluation of raw logits under probability semantics. Optional `output_axes: Mapping[str, tuple[str, ...]]` (serialized in `to_summary_dict()`) records explicit per-output axis semantics so downstream consumers (`resolve_channel_axis` in `pynumbra.analysis.channels`, `reduce_bundle_target`, `compare_model_adapters`, and `run_occlusion_intervention`) disambiguate channel axes rather than guessing 4D layouts. Adapters (`CallableModelAdapter`, `PyTorchModelAdapter`, `MonaiSlidingWindowAdapter`, `MonaiBundleAdapter`) propagate `geometry` onto `PredictionBundle` only when output trailing 3D spatial shapes match `geometry.shape`.
 
 ### Selective Forward-Hook Inspection (`PyTorchModelAdapter.inspect`)
 
-1. Record module `training` flag, set `eval()`, and register PyTorch forward hooks solely on explicitly requested layer names under `torch.no_grad()`.
-2. Each hook invocation records `call_index` (incremented per call so reused modules are tracked without overwriting) and computes descriptive scalar summaries (`mean`, `std`, `min`, `max`, `l2_norm`, `zero_fraction`, `nonfinite_count`, and axis-1 `channel_means`) from a `.detach()` copy without altering the forward tensor returned downstream.
+1. Snapshot per-submodule `.training` flags, set `eval()`, and register PyTorch forward hooks solely on explicitly requested layer names under `torch.no_grad()`.
+2. Each hook invocation records `call_index` (incremented per call so reused modules are tracked without overwriting) and computes bounded-memory chunked descriptive scalar summaries (`mean`, `std`, `min`, `max`, `l2_norm`, `zero_fraction`, `nonfinite_count`, and axis-1 `channel_means`) from a `.detach()` copy (upcasting `bfloat16` to `float32` before NumPy conversion) without altering the forward tensor returned downstream.
 3. Raw `float32` activation arrays are **discarded by default** (`retain_arrays=False`) and otherwise capped by `max_retained_bytes` (default 16 MiB).
-4. In `try ... finally`, remove every hook handle and restore the original `module.train(was_training)` state—even when forward execution raises an exception.
+4. In `try ... finally`, remove every hook handle and restore each submodule's original `.training` flag directly without clobbering mixed-mode submodules—even when forward execution raises an exception.
 
 ### Target-Specific Input Gradients (`PyTorchModelAdapter.input_gradient`)
 
 Given `TargetSpec(output_name, source, class_index, reduction, voxel_index, roi_mask, roi_source)`:
 
-1. Build differentiable scalar $S(x)$ directly from `logits`, `softmax(logits, dim=1)` / `sigmoid(logits)`, or `continuous_maps` inside `torch.enable_grad()`.
-2. Compute exact input gradient via:
+1. Build differentiable scalar $S(x)$ directly from `logits`, `softmax(logits, dim=1)` / `sigmoid(logits)` (upcasting `float16`/`bfloat16` logits to `float32` prior to reduction), or `continuous_maps` inside `torch.enable_grad()`.
+2. Verify that $S(x)$ remains differentiable with respect to $x$ (`requires_grad` and `grad_fn` present, raising `ContractViolationError` otherwise) and compute exact input gradient via:
    $$\nabla_x S(x) = \text{torch.autograd.grad}(S(x), x, \text{retain\_graph}=\text{False}, \text{create\_graph}=\text{False})[0]$$
    so model parameter `.grad` buffers remain untouched (`None`).
 3. Un-expand leading singleton `(batch, channel)` dimensions added solely for 5D adapter normalization so `input_gradient.shape` matches the caller's input volume.
@@ -64,7 +64,7 @@ Given `TargetSpec(output_name, source, class_index, reduction, voxel_index, roi_
 
 - **Fatal errors:**
   - `CapabilityError(UnsupportedInputError)`: `inspect()` or `input_gradient()` called on `CallableModelAdapter`, or `TargetSpec.source="probabilities"` requested when softmax/sigmoid is disabled on a logits model.
-  - `ContractViolationError`: cross-split patient overlap, inconsistent patient labels when stratifying, out-of-range probabilities, or empty ROI masks.
+  - `ContractViolationError`: cross-split patient overlap, inconsistent patient labels when stratifying, out-of-range probabilities, empty ROI masks, invalid `ModelTask` / `ModelCapability` values, conflicting `feature_names` vs. `estimator.feature_names_in_` in `ScikitLearnModelAdapter`, non-differentiable target scalar in `input_gradient()`, or ambiguous 4D `PredictionBundle` outputs lacking explicit `output_axes` in `resolve_channel_axis`.
   - `InputError`: unknown layer names in `inspect()`, out-of-bounds `class_index` / `voxel_index`, or mismatched input dimensionality.
 - **Non-fatal findings:**
   - `layer_not_executed` (`warning`): requested layer was never invoked during forward execution.
