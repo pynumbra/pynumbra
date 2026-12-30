@@ -9,13 +9,14 @@ serialization format (`pynumbra.studio.session`).
 
 | Property | Contract |
 | --- | --- |
-| Default bind address | `127.0.0.1:8765` (`ThreadingHTTPServer` in `create_studio_server` / `serve_studio`). |
+| Bind address | `127.0.0.1:8765` by default (`ThreadingHTTPServer` in `create_studio_server` / `serve_studio`). `host` is strictly validated to resolve to a loopback address (`127.0.0.1`, `localhost`, `::1`, or canonical loopback IP without zone ID or IPv4-mapped IPv6); non-loopback or empty/whitespace-padded hosts raise `InputError`. |
 | External network calls | None. All HTML, JS, CSS, and font assets are bundled offline under the Studio static directory. |
 | Zero-PHI-egress | No telemetry, cloud calls, or external CDNs. Tabular CSV loaders replace raw IDs with sequential `PAT_0000` / `CASE_0000` pseudonyms. |
+| Request origin & media type | `GET` and `POST` handlers enforce an exact `Host` header for the bound loopback host/port, a matching `http://...` `Origin` header when present, and reject `Sec-Fetch-Site: cross-site` (`403 Forbidden`). All `POST` routes require `Content-Type: application/json` (`415 Unsupported Media Type` otherwise). |
 | Static asset path safety | `/assets/...` rejects `\x00`, `\`, `..`, `%00`, `%2e`, `%2f`, `%5c`, decoded traversal segments, and symlinks resolving outside `_static`. |
 | Request body limit | `POST` JSON bodies are capped at 2 MiB (`2 * 1024 * 1024` bytes). |
-| Response headers | JSON responses set `Cache-Control: no-store`; static bytes set `X-Content-Type-Options: nosniff`. |
-| Error status codes | `200 OK`, `400 Bad Request` (`InputError`, `ValueError`, `TypeError`, `KeyError`, `FileNotFoundError`, `PyNumbraError`), `404 Not Found` (unknown route/asset/case), `422 Unprocessable Entity` (`CapabilityError`, e.g., imaging routes on tabular-only sessions). |
+| Response headers | All JSON, HTML, and static byte responses emit `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and a restrictive offline `Content-Security-Policy` (`default-src 'self'`, `script-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`). JSON responses also set `Cache-Control: no-store`. |
+| Error status codes | `200 OK`, `400 Bad Request` (`InputError`, `ValueError`, `TypeError`, `KeyError`, `FileNotFoundError`, `IsADirectoryError`, `NotADirectoryError`, `OSError`, `PyNumbraError`, with path-free sanitized messages on filesystem/session errors), `403 Forbidden` (disallowed `Host`/`Origin`/`Sec-Fetch-Site`, or `PermissionError` on `POST`), `404 Not Found` (unknown route/asset/case), `415 Unsupported Media Type` (`POST` without `Content-Type: application/json`), `422 Unprocessable Entity` (`CapabilityError`, e.g., imaging routes on tabular-only sessions). |
 
 ## Zero-Frontend-Math Contract
 
@@ -71,13 +72,13 @@ All `POST` routes accept a UTF-8 JSON object body (max 2 MiB) and return JSON.
 | --- | --- | --- |
 | `/api/workspace/preset` | `preset: str` | Switches between built-in presets (`rt_demo`, `brain_rn_multimodal`) and returns updated status. |
 | `/api/workspace/scan-dicom` | `path: str`, `recursive: bool = true` | Discovers DICOM series in `path`. |
-| `/api/workspace/load-dicom` | `path: str`, `ct_series?: str`, `rtstruct_series?: str`, `rtdose_series?: str`, `seg_series?: str \| null`, `case_id: str = "DICOM_CASE_01"`, `recursive: bool = true`, `append: bool = false`, `patient_id?: str \| null` | Loads and aligns a DICOM case into the active workspace. |
-| `/api/workspace/load-dicom-batch` | `path: str`, `cases: list[object]`, `recursive: bool = true`, `append: bool = false`, `max_cases?: int \| null` | Batch-loads multiple DICOM cases (bounded by `MAX_DICOM_BATCH_CASES`). |
+| `/api/workspace/load-dicom` | `path: str`, `ct_series?: str`, `rtstruct_series?: str`, `rtdose_series?: str`, `seg_series?: str \| null`, `case_id: str = "DICOM_CASE_01"`, `recursive: bool = true`, `append: bool = false`, `patient_id?: str \| null` | Loads and aligns a DICOM case into the active workspace (subject to cumulative `MAX_DICOM_BATCH_CASES` cap when `append: true`). |
+| `/api/workspace/load-dicom-batch` | `path: str`, `cases: list[object]`, `recursive: bool = true`, `append: bool = false`, `max_cases?: int \| null` | Batch-loads multiple DICOM cases (bounded cumulatively by `MAX_DICOM_BATCH_CASES` and guarded against concurrent session changes). |
 | `/api/workspace/inspect-csv` | `path: str` | Reads CSV header and bounded preview rows (`inspect_csv_header`). |
 | `/api/workspace/load-tabular` | `path: str`, `format: str = "auto"`, `time_unit: str = "months"`, `survival_horizon?: float \| null`, `time_col?: str \| null`, `event_col?: str \| null`, `label_col?: str \| null`, `score_col?: str \| null`, `subgroup_col?: str \| null`, `site_col?: str \| null`, `patient_col?: str \| null` | Loads a pseudonymized CSV or cBioPortal JSON cohort and computes analytics/survival payloads. |
 | `/api/workspace/export-slicer` | `case_id: str`, `output_dir: str`, `overwrite: bool = false` | Exports a loaded case as NIfTI-1 + `case.manifest.json` via the configured `slicer_exporter` callback. |
-| `/api/workspace/load-session` | `path: str` | Loads a saved `session.json` directory into the workspace. |
-| `/api/workspace/save-session` | `path: str` | Saves the active session to `path`; returns `{"saved_path": str}`. |
+| `/api/workspace/load-session` | `path: str` | Validates `path` (non-empty string without null bytes), loads a saved `session.json` directory into the workspace, and applies adapter compatibility checks. |
+| `/api/workspace/save-session` | `path: str` | Validates `path` (non-empty string without null bytes), saves the active session to `path`, and returns `{"saved_path": str}` as a path-free session folder label. |
 | `/api/workspace/run-model` | `model_key: str`, `case_id?: str \| null` | Runs a registered adapter on the selected case. |
 | `/api/workspace/compare-models` | `model_a: str`, `model_b: str`, `case_id?: str \| null` | Compares two registered adapters (predictions + optional CKA). |
 | `/api/workspace/evaluate` | `case_ids?: list[str] \| null`, `threshold: float = 0.5` | Evaluates the active model across selected cases. |
@@ -87,7 +88,9 @@ All `POST` routes accept a UTF-8 JSON object body (max 2 MiB) and return JSON.
 
 ## `StudioSession` Schema `2.0`
 
-`StudioSession.save(directory)` writes:
+`StudioSession.save(directory)` writes `session.json` atomically and writes each
+case `.npz` archive atomically via a sibling temporary file + `os.fsync` +
+`os.replace`:
 
 ```text
 <directory>/
@@ -96,15 +99,19 @@ All `POST` routes accept a UTF-8 JSON object body (max 2 MiB) and return JSON.
     └── <case_id>.npz         # Compressed float32/uint8 arrays (image, masks, overlays)
 ```
 
+`StudioSession.load(directory)` verifies that the root JSON is an object with
+`schema == "pynumbra.studio_session"` (`ContractViolationError` otherwise) and
+`schema_version in {"1.0", "2.0"}` (`UnsupportedInputError` otherwise).
+
 ### Top-Level `session.json` Keys
 
 | Key | Type | Notes |
 | --- | --- | --- |
-| `schema` | str | Schema identifier. |
+| `schema` | str | `"pynumbra.studio_session"`. |
 | `schema_version` | str | `"2.0"`. |
 | `title` | str | Display title for the session. |
 | `is_synthetic_demo` | bool | `true` for synthetic demo presets; `false` for user-loaded data. |
-| `cases` | list[object] | Index of `StudioCaseBundle` summaries referencing `cases/<case_id>.npz` (empty list for tabular-only sessions). |
+| `cases` | list[object] | Index of `StudioCaseBundle` summaries referencing `cases/<case_id>.npz` (empty list for tabular-only sessions); persists `axes` (defaulting to `["slice", "row", "column"]` when absent in legacy files) and optional validated pseudonymous `patient_id`. |
 | `analytics` | object | Nested analytics payload (see subkeys below). |
 | `cohort` | object \| null | Serialized `CohortResult`. |
 | `model_spec` | object \| null | Serialized `ModelSpec`. |

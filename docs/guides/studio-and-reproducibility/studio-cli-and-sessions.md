@@ -29,7 +29,7 @@ Key tabular/multi-omic options:
 Key DICOM options: `--series`, `--seg-series`, `--recursive`, `--case-id`.
 
 Server/export options: `--export-demo DIR` (export and exit without serving),
-`--host` (default: `127.0.0.1`), `--port` (default: `8765`), `--open-browser`.
+`--host` (default: `127.0.0.1`; loopback-only addresses such as `127.0.0.1`, `localhost`, or `::1`), `--port` (default: `8765`), `--open-browser`.
 
 ## 2. Export Synthetic and Tabular Sessions Non-Interactively
 
@@ -104,8 +104,16 @@ tabular survival_horizon: 12.0
 
 ## 4. Localhost Security & Zero-PHI-Egress Boundaries
 
-- **Localhost-only by default:** `pynumbra studio` and `create_studio_server`
-  bind to `127.0.0.1` using Python's stdlib `ThreadingHTTPServer`.
+- **Loopback-only binding enforced:** `pynumbra studio` and
+  `create_studio_server` default to `127.0.0.1` using Python's stdlib
+  `ThreadingHTTPServer` (supporting IPv6 `::1` as well) and strictly reject
+  non-loopback hosts with `InputError` (CLI exit code `3`).
+- **DNS-rebinding, CSRF, and header hardening:** `GET`/`POST` handlers
+  validate `Host`, `Origin`, and `Sec-Fetch-Site: cross-site` (`403 Forbidden`),
+  require `Content-Type: application/json` on `POST` routes (`415`), emit
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and a restrictive
+  offline `Content-Security-Policy` on all responses, and return path-free
+  folder labels and sanitized error messages on `save-session`/`load-session`.
 - **Zero external network calls:** All HTML, JS, CSS, and font assets are
   bundled offline inside `pynumbra/studio/_static/`; no telemetry or cloud
   requests are emitted.
@@ -114,7 +122,8 @@ tabular survival_horizon: 12.0
   enforce containment inside `_static`.
 - **Pseudonymous session exports:** Tabular CSV loaders replace raw patient
   and row IDs with sequential `PAT_0000` / `CASE_0000` pseudonyms before
-  serializing `session.json`.
+  serializing `session.json`, and `StudioCaseBundle.patient_id` persists
+  validated pseudonymous patient IDs across session save/load round-trips.
 
 ## Common Pitfalls
 
@@ -123,8 +132,9 @@ tabular survival_horizon: 12.0
   `Non-numeric value in feature column`.
 - **Passing `--horizon` instead of `--survival-horizon`.** The verified CLI
   flag is `--survival-horizon`.
-- **Binding `--host 0.0.0.0` on a shared workstation.** Keep the default
-  `127.0.0.1` so local workspace routes stay unreachable from external hosts.
+- **Passing `--host 0.0.0.0` or another non-loopback address.**
+  `create_studio_server` refuses non-loopback hosts with `InputError` (CLI
+  exit code `3`); use `127.0.0.1`, `localhost`, or `::1`.
 - **Expecting `cases` to be populated in tabular-only sessions.** Tabular and
   multi-omic sessions have `n_cases == 0` and store their payloads under
   `tabular_cohort` and `analytics`.

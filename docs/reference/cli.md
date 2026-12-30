@@ -274,7 +274,7 @@ pynumbra studio [-h]
 | `--recursive` | bool flag | `False` | Recursively scan subdirectories (`--dicom-dir`). |
 | `--case-id` | str | `DICOM_CASE_01` | Pseudonymous `CaseRef` identifier (`--dicom-dir`). |
 | `--export-demo` | path | `None` | Export the session bundle to a directory and exit without serving. |
-| `--host` | str | `127.0.0.1` | Host interface to bind when serving Studio. |
+| `--host` | str | `127.0.0.1` | Loopback host interface to bind when serving Studio (`127.0.0.1`, `localhost`, `::1`, or loopback IP; non-loopback hosts raise `InputError`). |
 | `--port` | int | `8765` | Port to bind when serving Studio. |
 | `--open-browser` | bool flag | `False` | Open the local Studio URL in the default browser after startup. |
 
