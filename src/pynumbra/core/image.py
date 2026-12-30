@@ -266,6 +266,199 @@ def _require_aligned_mask(
     return np.asarray(mask.array, dtype=np.bool_)
 
 
+_SAFE_FLOAT32_DTYPES: tuple[np.dtype[Any], ...] = (
+    np.dtype(np.float16),
+    np.dtype(np.float32),
+    np.dtype(np.int8),
+    np.dtype(np.uint8),
+    np.dtype(np.int16),
+    np.dtype(np.uint16),
+)
+_NORM_CHUNK_SLICES = 16
+
+
+def _validate_window_bounds(window: tuple[float, float] | None) -> tuple[float, float] | None:
+    if window is None:
+        return None
+    if len(window) != 2:
+        raise InputError("window must be a 2-tuple (low, high).")
+    lo_w = float(window[0])
+    hi_w = float(window[1])
+    if not math.isfinite(lo_w) or not math.isfinite(hi_w) or lo_w >= hi_w:
+        raise InputError("window must contain finite bounds satisfying low < high.")
+    return (lo_w, hi_w)
+
+
+def _validate_clip_percentiles(
+    clip_percentiles: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    if clip_percentiles is None:
+        return None
+    if len(clip_percentiles) != 2:
+        raise InputError("clip_percentiles must be a 2-tuple (low_pct, high_pct).")
+    p_lo = float(clip_percentiles[0])
+    p_hi = float(clip_percentiles[1])
+    if not (0.0 <= p_lo < p_hi <= 100.0):
+        raise InputError("clip_percentiles must satisfy 0 <= low < high <= 100.")
+    return (p_lo, p_hi)
+
+
+_F32_MAX = float(np.finfo(np.float32).max)
+
+
+def _f32_affine_safe(
+    global_min: float,
+    global_max: float,
+    offset: float,
+    scale: float,
+) -> bool:
+    """Return True when ``(x - offset) / scale`` is finite and accurate in float32."""
+    if not (math.isfinite(offset) and math.isfinite(scale)):
+        return False
+    if abs(offset) > _F32_MAX or abs(scale) > _F32_MAX:
+        return False
+    offset32 = float(np.float32(offset))
+    scale32 = float(np.float32(scale))
+    if scale32 <= 0.0:
+        return False
+    if abs(offset32 - offset) > 1e-6 * scale:
+        return False
+    for extreme in (global_min, global_max):
+        shifted = extreme - offset32
+        if not math.isfinite(shifted) or abs(shifted) > _F32_MAX:
+            return False
+        scaled = shifted / scale32
+        if not math.isfinite(scaled) or abs(scaled) > _F32_MAX:
+            return False
+    return True
+
+
+def _normalize_intensity_float64(
+    raw_arr: NDArray[Any],
+    *,
+    method: NormMethod,
+    mask_arr: NDArray[np.bool_] | None,
+    win_bounds: tuple[float, float] | None,
+    pct_bounds: tuple[float, float] | None,
+    zero_outside_mask: bool,
+    stats: dict[str, Any],
+) -> NDArray[np.float32]:
+    """Memory-bounded float64 normalization writing chunked results to float32."""
+    s0 = int(raw_arr.shape[0])
+    if mask_arr is not None:
+        region64 = np.asarray(raw_arr[mask_arr], dtype=np.float64)
+        if not np.all(np.isfinite(region64)):
+            raise InputError("Image intensities inside normalization region must be finite.")
+    else:
+        for z in range(s0):
+            if not np.all(np.isfinite(raw_arr[z])):
+                raise InputError("Image intensities inside normalization region must be finite.")
+        region64 = None
+
+    if win_bounds is not None:
+        lo_w, hi_w = win_bounds
+        if region64 is not None:
+            np.clip(region64, lo_w, hi_w, out=region64)
+        stats["window"] = [lo_w, hi_w]
+
+    v_lo: float | None = None
+    v_hi: float | None = None
+    if pct_bounds is not None:
+        p_lo, p_hi = pct_bounds
+        if region64 is not None:
+            pct_src = region64
+        else:
+            pct_src = np.asarray(raw_arr, dtype=np.float64)
+            if win_bounds is not None:
+                pct_src = np.clip(pct_src, win_bounds[0], win_bounds[1])
+        v_lo, v_hi = (float(v) for v in np.percentile(pct_src, [p_lo, p_hi]))
+        if region64 is not None:
+            np.clip(region64, v_lo, v_hi, out=region64)
+        stats["clip_percentiles"] = [p_lo, p_hi]
+        stats["clip_bounds"] = [v_lo, v_hi]
+
+    mu = 0.0
+    sd = 1.0
+    vmin = 0.0
+    vmax = 1.0
+    span = 1.0
+    if method == "zscore":
+        if region64 is not None:
+            mu = float(np.mean(region64))
+            sd = float(np.std(region64))
+        else:
+            total = int(raw_arr.size)
+            acc_sum = 0.0
+            for z0 in range(0, s0, _NORM_CHUNK_SLICES):
+                z1 = min(z0 + _NORM_CHUNK_SLICES, s0)
+                c = np.array(raw_arr[z0:z1], dtype=np.float64, copy=True)
+                if win_bounds is not None:
+                    np.clip(c, win_bounds[0], win_bounds[1], out=c)
+                if v_lo is not None and v_hi is not None:
+                    np.clip(c, v_lo, v_hi, out=c)
+                acc_sum += float(np.sum(c))
+            mu = acc_sum / float(total)
+            acc_sq = 0.0
+            for z0 in range(0, s0, _NORM_CHUNK_SLICES):
+                z1 = min(z0 + _NORM_CHUNK_SLICES, s0)
+                c = np.array(raw_arr[z0:z1], dtype=np.float64, copy=True)
+                if win_bounds is not None:
+                    np.clip(c, win_bounds[0], win_bounds[1], out=c)
+                if v_lo is not None and v_hi is not None:
+                    np.clip(c, v_lo, v_hi, out=c)
+                c -= mu
+                c *= c
+                acc_sq += float(np.sum(c))
+            sd = math.sqrt(acc_sq / float(total))
+        if sd <= 1e-12:
+            raise InputError("Standard deviation inside normalization region is zero.")
+        stats["mean"] = mu
+        stats["std"] = sd
+    elif method == "minmax":
+        if region64 is not None:
+            vmin = float(np.min(region64))
+            vmax = float(np.max(region64))
+        else:
+            vmin = math.inf
+            vmax = -math.inf
+            for z0 in range(0, s0, _NORM_CHUNK_SLICES):
+                z1 = min(z0 + _NORM_CHUNK_SLICES, s0)
+                c = np.array(raw_arr[z0:z1], dtype=np.float64, copy=True)
+                if win_bounds is not None:
+                    np.clip(c, win_bounds[0], win_bounds[1], out=c)
+                if v_lo is not None and v_hi is not None:
+                    np.clip(c, v_lo, v_hi, out=c)
+                vmin = min(vmin, float(np.min(c)))
+                vmax = max(vmax, float(np.max(c)))
+        span = vmax - vmin
+        if span <= 1e-12:
+            raise InputError("Intensity range inside normalization region is zero.")
+        stats["min"] = vmin
+        stats["max"] = vmax
+
+    out = np.empty(raw_arr.shape, dtype=np.float32)
+    for z0 in range(0, s0, _NORM_CHUNK_SLICES):
+        z1 = min(z0 + _NORM_CHUNK_SLICES, s0)
+        c = np.array(raw_arr[z0:z1], dtype=np.float64, copy=True)
+        if win_bounds is not None:
+            np.clip(c, win_bounds[0], win_bounds[1], out=c)
+        if v_lo is not None and v_hi is not None:
+            np.clip(c, v_lo, v_hi, out=c)
+        if method == "zscore":
+            c -= mu
+            c /= sd
+        elif method == "minmax":
+            c -= vmin
+            c /= span
+        if zero_outside_mask and mask_arr is not None:
+            c[~mask_arr[z0:z1]] = 0.0
+        out[z0:z1] = c.astype(np.float32)
+
+    if zero_outside_mask and mask_arr is not None:
+        stats["zero_outside_mask"] = True
+    return out
+
+
 def normalize_intensity(
     image: SpatialImage,
     *,
@@ -312,72 +505,109 @@ def normalize_intensity(
     if method not in ("zscore", "minmax", "window_clip"):
         raise InputError(f"Unsupported normalization method: {method!r}.")
 
-    x = np.array(image.array, dtype=np.float32, copy=True)
     m: NDArray[np.bool_] | None = None
     if mask is not None:
         m = _require_aligned_mask(image, mask, affine_atol=affine_atol)
         if not np.any(m):
             raise InputError("Normalization mask must contain at least one foreground voxel.")
-        if not np.all(np.isfinite(x[m])):
-            raise InputError("Image intensities inside normalization region must be finite.")
-    else:
-        for z in range(x.shape[0]):
-            if not np.all(np.isfinite(x[z])):
-                raise InputError("Image intensities inside normalization region must be finite.")
 
+    win_bounds = _validate_window_bounds(window)
+    pct_bounds = _validate_clip_percentiles(clip_percentiles)
     stats: dict[str, Any] = {"method": method, "masked": mask is not None}
-
-    if window is not None:
-        if len(window) != 2:
-            raise InputError("window must be a 2-tuple (low, high).")
-        lo_w = float(window[0])
-        hi_w = float(window[1])
-        if not math.isfinite(lo_w) or not math.isfinite(hi_w) or lo_w >= hi_w:
-            raise InputError("window must contain finite bounds satisfying low < high.")
-        np.clip(x, np.float32(lo_w), np.float32(hi_w), out=x)
-        stats["window"] = [lo_w, hi_w]
-
-    if clip_percentiles is not None:
-        if len(clip_percentiles) != 2:
-            raise InputError("clip_percentiles must be a 2-tuple (low_pct, high_pct).")
-        p_lo = float(clip_percentiles[0])
-        p_hi = float(clip_percentiles[1])
-        if not (0.0 <= p_lo < p_hi <= 100.0):
-            raise InputError("clip_percentiles must satisfy 0 <= low < high <= 100.")
-        pct_src = x if m is None else x[m]
-        v_lo, v_hi = (float(v) for v in np.percentile(pct_src, [p_lo, p_hi]))
-        np.clip(x, np.float32(v_lo), np.float32(v_hi), out=x)
-        stats["clip_percentiles"] = [p_lo, p_hi]
-        stats["clip_bounds"] = [v_lo, v_hi]
 
     if method == "window_clip":
         default_unit = image.intensity_unit
     elif method == "zscore":
-        region = x if m is None else x[m]
-        mu = float(np.mean(region, dtype=np.float64))
-        sd = float(np.std(region, dtype=np.float64))
-        if sd <= 1e-12:
-            raise InputError("Standard deviation inside normalization region is zero.")
-        x -= np.float32(mu)
-        x /= np.float32(sd)
-        stats["mean"] = mu
-        stats["std"] = sd
         default_unit = "zscore"
     else:
-        region = x if m is None else x[m]
-        vmin = float(np.min(region))
-        vmax = float(np.max(region))
-        if vmax - vmin <= 1e-12:
-            raise InputError("Intensity range inside normalization region is zero.")
-        x -= np.float32(vmin)
-        x /= np.float32(vmax - vmin)
-        stats["min"] = vmin
-        stats["max"] = vmax
         default_unit = "normalized_0_1"
 
-    if zero_outside_mask and m is not None:
-        x[~m] = np.float32(0.0)
-        stats["zero_outside_mask"] = True
+    raw_arr = np.asarray(image.array)
+    if raw_arr.dtype in _SAFE_FLOAT32_DTYPES:
+        x = np.array(raw_arr, dtype=np.float32, copy=True)
+        if m is not None:
+            if not np.all(np.isfinite(x[m])):
+                raise InputError("Image intensities inside normalization region must be finite.")
+        else:
+            for z in range(x.shape[0]):
+                if not np.all(np.isfinite(x[z])):
+                    raise InputError(
+                        "Image intensities inside normalization region must be finite."
+                    )
+
+        if win_bounds is not None:
+            lo_w, hi_w = win_bounds
+            np.clip(x, np.float32(lo_w), np.float32(hi_w), out=x)
+            stats["window"] = [lo_w, hi_w]
+
+        if pct_bounds is not None:
+            p_lo, p_hi = pct_bounds
+            pct_src = x if m is None else x[m]
+            v_lo, v_hi = (float(v) for v in np.percentile(pct_src, [p_lo, p_hi]))
+            np.clip(x, np.float32(v_lo), np.float32(v_hi), out=x)
+            stats["clip_percentiles"] = [p_lo, p_hi]
+            stats["clip_bounds"] = [v_lo, v_hi]
+
+        use_fallback = False
+        if method == "zscore":
+            region = x if m is None else x[m]
+            mu = float(np.mean(region, dtype=np.float64))
+            sd = float(np.std(region, dtype=np.float64))
+            if sd <= 1e-12:
+                raise InputError("Standard deviation inside normalization region is zero.")
+            global_min = float(np.min(x))
+            global_max = float(np.max(x))
+            if _f32_affine_safe(global_min, global_max, mu, sd):
+                x -= np.float32(mu)
+                x /= np.float32(sd)
+                stats["mean"] = mu
+                stats["std"] = sd
+            else:
+                use_fallback = True
+        elif method == "minmax":
+            region = x if m is None else x[m]
+            vmin = float(np.min(region))
+            vmax = float(np.max(region))
+            span = vmax - vmin
+            if span <= 1e-12:
+                raise InputError("Intensity range inside normalization region is zero.")
+            global_min = float(np.min(x))
+            global_max = float(np.max(x))
+            if _f32_affine_safe(global_min, global_max, vmin, span):
+                x -= np.float32(vmin)
+                x /= np.float32(span)
+                stats["min"] = vmin
+                stats["max"] = vmax
+            else:
+                use_fallback = True
+
+        if use_fallback:
+            fb_stats: dict[str, Any] = {"method": method, "masked": mask is not None}
+            out_arr = _normalize_intensity_float64(
+                raw_arr,
+                method=method,
+                mask_arr=m,
+                win_bounds=win_bounds,
+                pct_bounds=pct_bounds,
+                zero_outside_mask=zero_outside_mask,
+                stats=fb_stats,
+            )
+            stats = fb_stats
+        else:
+            if zero_outside_mask and m is not None:
+                x[~m] = np.float32(0.0)
+                stats["zero_outside_mask"] = True
+            out_arr = x
+    else:
+        out_arr = _normalize_intensity_float64(
+            raw_arr,
+            method=method,
+            mask_arr=m,
+            win_bounds=win_bounds,
+            pct_bounds=pct_bounds,
+            zero_outside_mask=zero_outside_mask,
+            stats=stats,
+        )
 
     out_unit = output_intensity_unit if output_intensity_unit is not None else default_unit
     if type(out_unit) is not str or not out_unit.strip():
@@ -385,7 +615,7 @@ def normalize_intensity(
 
     step = ProcessingStep(name="image.normalize_intensity", parameters=stats)
     return SpatialImage(
-        array=x,
+        array=out_arr,
         geometry=image.geometry,
         intensity_unit=out_unit,
         lineage=(*image.lineage, step),

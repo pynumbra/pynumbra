@@ -664,3 +664,91 @@ def test_aud38_hashing_normalization_rtdose_and_glcm_parity(tmp_path) -> None:
     assert rad_res.features["glcm_homogeneity"] == pytest.approx(
         float(np.sum(p / (1.0 + np.abs(ii - jj)))), abs=1e-12
     )
+
+
+# ---------------------------------------------------------------------------
+# CA-001 & CA-002 remediation regressions
+# ---------------------------------------------------------------------------
+
+
+def test_ca001_normalize_intensity_precision_and_overflow_safety() -> None:
+    geom = SpatialGeometry(shape=(2, 2, 4), affine=np.eye(4))
+
+    # (a) int32 high-offset zscore must match float64 reference without mantissa loss.
+    arr_int32 = (100_000_000 + np.arange(16, dtype=np.int32)).reshape(geom.shape)
+    ref_int32_64 = arr_int32.astype(np.float64)
+    exp_int32 = (
+        (ref_int32_64 - float(np.mean(ref_int32_64))) / float(np.std(ref_int32_64))
+    ).astype(np.float32)
+    got_int32 = normalize_intensity(
+        SpatialImage(array=arr_int32, geometry=geom, intensity_unit="raw"), method="zscore"
+    )
+    assert got_int32.array.dtype == np.float32
+    assert np.all(np.isfinite(got_int32.array))
+    np.testing.assert_allclose(got_int32.array, exp_int32, atol=1e-5, rtol=0.0)
+
+    # (b) float64 narrow-range zscore must match float64 reference without cancellation.
+    arr_narrow = np.linspace(1.0, 1.0 + 1e-6, 16, dtype=np.float64).reshape(geom.shape)
+    exp_narrow = ((arr_narrow - float(np.mean(arr_narrow))) / float(np.std(arr_narrow))).astype(
+        np.float32
+    )
+    got_narrow = normalize_intensity(
+        SpatialImage(array=arr_narrow, geometry=geom, intensity_unit="raw"), method="zscore"
+    )
+    assert got_narrow.array.dtype == np.float32
+    assert np.all(np.isfinite(got_narrow.array))
+    np.testing.assert_allclose(got_narrow.array, exp_narrow, atol=1e-5, rtol=0.0)
+
+    # (c) float64 huge-range zscore (> float32 max) must not overflow or raise InputError.
+    arr_huge = np.linspace(0.0, 1e40, 16, dtype=np.float64).reshape(geom.shape)
+    exp_huge = ((arr_huge - float(np.mean(arr_huge))) / float(np.std(arr_huge))).astype(np.float32)
+    got_huge = normalize_intensity(
+        SpatialImage(array=arr_huge, geometry=geom, intensity_unit="raw"), method="zscore"
+    )
+    assert got_huge.array.dtype == np.float32
+    assert np.all(np.isfinite(got_huge.array))
+    np.testing.assert_allclose(got_huge.array, exp_huge, atol=1e-5, rtol=0.0)
+
+    # (d) float32 extreme-range minmax (span > float32 max) must produce exact [0, 1], zero NaNs.
+    arr_f32_ext = np.linspace(-2e38, 2e38, 16, dtype=np.float32).reshape(geom.shape)
+    ref_ext_64 = arr_f32_ext.astype(np.float64)
+    exp_ext = (
+        (ref_ext_64 - float(np.min(ref_ext_64)))
+        / (float(np.max(ref_ext_64)) - float(np.min(ref_ext_64)))
+    ).astype(np.float32)
+    got_ext = normalize_intensity(
+        SpatialImage(array=arr_f32_ext, geometry=geom, intensity_unit="raw"), method="minmax"
+    )
+    assert got_ext.array.dtype == np.float32
+    assert np.all(np.isfinite(got_ext.array))
+    np.testing.assert_allclose(got_ext.array, exp_ext, atol=1e-5, rtol=0.0)
+
+    # Masked float64 window + clip_percentiles + zero_outside_mask path.
+    mask_arr = np.zeros(geom.shape, dtype=np.bool_)
+    mask_arr[0, :, :] = True
+    mask_img = SpatialImage(array=mask_arr, geometry=geom, intensity_unit="mask")
+    got_masked_f64 = normalize_intensity(
+        SpatialImage(array=arr_huge, geometry=geom, intensity_unit="raw"),
+        method="minmax",
+        mask=mask_img,
+        window=(0.0, 9e39),
+        clip_percentiles=(10.0, 90.0),
+        zero_outside_mask=True,
+    )
+    assert np.all(np.isfinite(got_masked_f64.array))
+    assert np.all(got_masked_f64.array[~mask_arr] == 0.0)
+
+
+def test_ca002_sub_ulp_negative_shift_matches_scipy() -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    ones = np.ones((4, 5, 6), dtype=np.bool_)
+    for eps in (1e-16, 1e-17, 1e-20):
+        vox_shift = (0.0, -eps, 0.0)
+        got = _shift_trilinear_numpy(ones, vox_shift)
+        ref = (
+            ndimage.shift(
+                ones.astype(np.float32), shift=vox_shift, order=1, mode="constant", cval=0.0
+            )
+            >= 0.5
+        )
+        np.testing.assert_array_equal(got, ref)

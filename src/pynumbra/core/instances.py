@@ -375,10 +375,10 @@ def label_connected_components_3d(
     """Label 3D boolean connected components in ``("slice", "row", "column")`` order.
 
     Uses lazy ``scipy.ndimage.label`` with a 3x3x3 structuring element when
-    ``scipy`` is installed, and an exact pure-NumPy/Python flood-fill fallback
-    otherwise. Labels ``1..K`` are re-indexed deterministically by descending
-    voxel count with ties broken by ascending ``(z, y, x)`` centroid, then by
-    ascending flat voxel index; background is ``0``.
+    ``scipy`` is installed, and an exact pure-NumPy/Python 2-pass 3D run-length
+    union-find fallback otherwise. Labels ``1..K`` are re-indexed deterministically
+    by descending voxel count with ties broken by ascending ``(z, y, x)`` centroid,
+    then by ascending flat voxel index; background is ``0``.
 
     Parameters
     ----------

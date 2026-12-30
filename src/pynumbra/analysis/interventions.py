@@ -380,6 +380,9 @@ def _shift_1d_float32(
 
     s_int = math.floor(shift_val)
     frac = shift_val - s_int
+    if frac >= 1.0:
+        s_int += 1
+        frac = 0.0
     if frac == 0.0:
         if s_int == 0:
             np.copyto(dst, src)
@@ -399,35 +402,44 @@ def _shift_1d_float32(
 
     dst_s = max(0, s_int + 1)
     dst_e = min(n, s_int + n)
-    if dst_s >= dst_e:
+    # Match scipy.ndimage.shift when float64 rounding places dst_e - shift_val at n - 1.
+    copy_top = 0 <= dst_e < n and (float(dst_e) - shift_val) <= float(n - 1)
+    if dst_s >= dst_e and not copy_top:
         return
-    lo_s = dst_s - s_int - 1
-    hi_s = dst_s - s_int
-    w_lo = np.float32(frac)
-    w_hi = np.float32(1.0 - frac)
+    if dst_s < dst_e:
+        lo_s = dst_s - s_int - 1
+        hi_s = dst_s - s_int
+        w_lo = np.float32(frac)
+        w_hi = np.float32(1.0 - frac)
 
-    if axis == 0:
-        tmp = np.empty(src.shape[1:], dtype=np.float32)
-        for offset in range(dst_e - dst_s):
-            np.multiply(src[lo_s + offset], w_lo, out=dst[dst_s + offset])
-            np.multiply(src[hi_s + offset], w_hi, out=tmp)
-            dst[dst_s + offset] += tmp
-    elif axis == 1:
-        len_y = dst_e - dst_s
-        tmp = np.empty((len_y, src.shape[2]), dtype=np.float32)
-        for z in range(src.shape[0]):
-            d_view = dst[z, dst_s:dst_e, :]
-            np.multiply(src[z, lo_s : lo_s + len_y, :], w_lo, out=d_view)
-            np.multiply(src[z, hi_s : hi_s + len_y, :], w_hi, out=tmp)
-            d_view += tmp
-    else:
-        len_x = dst_e - dst_s
-        tmp = np.empty((src.shape[1], len_x), dtype=np.float32)
-        for z in range(src.shape[0]):
-            d_view = dst[z, :, dst_s:dst_e]
-            np.multiply(src[z, :, lo_s : lo_s + len_x], w_lo, out=d_view)
-            np.multiply(src[z, :, hi_s : hi_s + len_x], w_hi, out=tmp)
-            d_view += tmp
+        if axis == 0:
+            tmp = np.empty(src.shape[1:], dtype=np.float32)
+            for offset in range(dst_e - dst_s):
+                np.multiply(src[lo_s + offset], w_lo, out=dst[dst_s + offset])
+                np.multiply(src[hi_s + offset], w_hi, out=tmp)
+                dst[dst_s + offset] += tmp
+        elif axis == 1:
+            len_y = dst_e - dst_s
+            tmp = np.empty((len_y, src.shape[2]), dtype=np.float32)
+            for z in range(src.shape[0]):
+                d_view = dst[z, dst_s:dst_e, :]
+                np.multiply(src[z, lo_s : lo_s + len_y, :], w_lo, out=d_view)
+                np.multiply(src[z, hi_s : hi_s + len_y, :], w_hi, out=tmp)
+                d_view += tmp
+        else:
+            len_x = dst_e - dst_s
+            tmp = np.empty((src.shape[1], len_x), dtype=np.float32)
+            for z in range(src.shape[0]):
+                d_view = dst[z, :, dst_s:dst_e]
+                np.multiply(src[z, :, lo_s : lo_s + len_x], w_lo, out=d_view)
+                np.multiply(src[z, :, hi_s : hi_s + len_x], w_hi, out=tmp)
+                d_view += tmp
+    if copy_top:
+        sl_top: list[slice | int] = [slice(None), slice(None), slice(None)]
+        sl_src_top: list[slice | int] = [slice(None), slice(None), slice(None)]
+        sl_top[axis] = dst_e
+        sl_src_top[axis] = n - 1
+        np.copyto(dst[tuple(sl_top)], src[tuple(sl_src_top)])
 
 
 def _shift_trilinear_numpy(
