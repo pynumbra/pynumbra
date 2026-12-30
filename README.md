@@ -5,6 +5,7 @@
 [![Version](https://img.shields.io/badge/version-0.1.0-blue)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/pynumbra/pynumbra/blob/v0.1.0/LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25814279.svg)](https://doi.org/10.5281/zenodo.25814279)
 [Licenses and notices](https://github.com/pynumbra/pynumbra/blob/v0.1.0/docs/architecture/dependency-strategy.md)
 
 **Model-agnostic scientific software infrastructure for biomedical AI research.**

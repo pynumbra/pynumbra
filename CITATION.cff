@@ -11,6 +11,7 @@ authors:
     family-names: "Mina"
 version: "0.1.0"
 date-released: "2026-12-30"
+doi: "10.5281/zenodo.25814279"
 url: "https://docs.pynumbra.org/"
 license: Apache-2.0
 repository-code: "https://github.com/pynumbra/pynumbra"
