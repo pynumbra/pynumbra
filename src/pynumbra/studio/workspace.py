@@ -1594,23 +1594,6 @@ class StudioWorkspace:
         if session.cohort is not None:
             for rec in (*session.cohort.records, *session.cohort.excluded_records):
                 self._patient_ids_by_case[rec.case_ref.case_id] = rec.patient_id
-            return
-        cached_cohort = session.cohort_payload()
-        if isinstance(cached_cohort, Mapping):
-            for list_key in ("records", "excluded_records"):
-                entries = cached_cohort.get(list_key)
-                if not isinstance(entries, list):
-                    continue
-                for entry in cast(list[Any], entries):
-                    if not isinstance(entry, Mapping):
-                        continue
-                    entry_map = cast(Mapping[str, Any], entry)
-                    case_obj = entry_map.get("case")
-                    pid = entry_map.get("patient_id")
-                    if isinstance(case_obj, Mapping) and isinstance(pid, str) and pid:
-                        cid = cast(Mapping[str, Any], case_obj).get("case_id")
-                        if isinstance(cid, str) and cid:
-                            self._patient_ids_by_case[cid] = pid
 
     @staticmethod
     def _dicom_source_token(folder_path: str) -> str:

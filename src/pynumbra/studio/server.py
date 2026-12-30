@@ -7,6 +7,7 @@ import ipaddress
 import json
 import math
 import re
+import socket
 import urllib.parse
 import webbrowser
 from http import HTTPStatus
@@ -41,6 +42,9 @@ _CONTENT_SECURITY_POLICY = (
     "form-action 'self'"
 )
 
+_QUOTED_ABS_PATH_RE = re.compile(
+    r"""(?P<q>['"])(?:[A-Za-z]:(?:\\|/)|\\|/)(?:\\.|(?!(?P=q)).)*?(?P=q)"""
+)
 _ABS_PATH_RE = re.compile(r"(?:[A-Za-z]:[/\\]|/)[^\s'\",;:)\]]+")
 
 _STATIC_MIME_TYPES: dict[str, str] = {
@@ -135,15 +139,27 @@ def _validate_loopback_host(host: str) -> str:
             f"Refusing to bind Studio server to non-loopback host {host!r}; "
             "use '127.0.0.1', 'localhost', or a loopback IP address."
         )
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.scope_id is not None:
+            raise InputError(
+                f"Refusing to bind Studio server to zone-scoped IPv6 host {host!r}; "
+                "use canonical '::1' without a zone identifier."
+            )
+        if addr.ipv4_mapped is not None:
+            raise InputError(
+                f"Refusing to bind Studio server to IPv4-mapped IPv6 host {host!r}; "
+                "use '127.0.0.1' or '::1'."
+            )
     return host
 
 
 def _allowed_hosts_for_bind(host: str, port: int) -> tuple[frozenset[str], frozenset[str]]:
     """Build exact allowed ``Host`` and ``Origin`` header sets for a loopback bind."""
     names = {"127.0.0.1", "localhost", "[::1]"}
-    host_l = host.lower()
-    if host_l != "localhost":
-        names.add(f"[{host_l}]" if ":" in host_l else host_l)
+    if host.lower() != "localhost":
+        addr = ipaddress.ip_address(host)
+        canonical = addr.compressed.lower()
+        names.add(f"[{canonical}]" if addr.version == 6 else canonical)
     allowed_hosts = {f"{name}:{port}" for name in names}
     if port == 80:
         allowed_hosts.update(names)
@@ -176,6 +192,7 @@ def _sanitize_error_message(message: str, raw_path: str | None = None) -> str:
         for candidate in (resolved, raw_path):
             if candidate and candidate in cleaned:
                 cleaned = cleaned.replace(candidate, "<session_path>")
+    cleaned = _QUOTED_ABS_PATH_RE.sub(r"\g<q><path>\g<q>", cleaned)
     return _ABS_PATH_RE.sub("<path>", cleaned)
 
 
@@ -826,7 +843,15 @@ def create_studio_server(
                 )
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": err_msg})
 
-    server = ThreadingHTTPServer((host, port), _StudioHandler)
+    server_cls: type[ThreadingHTTPServer] = ThreadingHTTPServer
+    if host.lower() != "localhost" and ipaddress.ip_address(host).version == 6:
+
+        class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        server_cls = _IPv6ThreadingHTTPServer
+
+    server = server_cls((host, port), _StudioHandler)
     bound_port = int(server.server_address[1])
     allowed_hosts, allowed_origins = _allowed_hosts_for_bind(host, bound_port)
     return server

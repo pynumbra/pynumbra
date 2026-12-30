@@ -137,15 +137,48 @@ def _assert_security_headers(headers: dict[str, str]) -> None:
 
 
 def test_aud16_loopback_bind_enforcement() -> None:
-    """create_studio_server rejects non-loopback hosts and allows loopback addresses."""
+    """create_studio_server rejects non-loopback hosts and serves IPv4/IPv6 loopback."""
     sess = _single_case_session()
-    for bad_host in ("0.0.0.0", "", "   ", "::", "192.168.1.10", "example.com", " 127.0.0.1"):
+    for bad_host in (
+        "0.0.0.0",
+        "",
+        "   ",
+        "::",
+        "192.168.1.10",
+        "example.com",
+        " 127.0.0.1",
+        "::ffff:127.0.0.1",
+        "::1%lo0",
+    ):
         with pytest.raises(InputError):
             create_studio_server(sess, host=bad_host, port=0)
 
     for good_host in ("127.0.0.1", "localhost"):
         srv = create_studio_server(sess, host=good_host, port=0)
         srv.server_close()
+
+    # IPv6 loopback bind and live GET /api/health with Host: [::1]:<port>
+    try:
+        ipv6_srv = create_studio_server(sess, host="::1", port=0)
+    except OSError as exc:
+        pytest.skip(f"OS does not support IPv6 loopback binding: {exc}")
+    ipv6_port = int(ipv6_srv.server_address[1])
+    thread = threading.Thread(target=ipv6_srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, headers, body = _http_request(
+            "::1",
+            ipv6_port,
+            "GET",
+            "/api/health",
+            headers={"Host": f"[::1]:{ipv6_port}"},
+        )
+        assert st == 200
+        assert json.loads(body.decode("utf-8"))["status"] == "ok"
+        _assert_security_headers(headers)
+    finally:
+        ipv6_srv.shutdown()
+        ipv6_srv.server_close()
 
 
 def test_aud01_aud40_csrf_dns_rebinding_content_type_and_headers() -> None:
@@ -393,6 +426,69 @@ def test_aud17_session_path_validation_no_path_leak_and_oserror(
         )
         assert st_inp == 400
         assert str(tmp_path) not in raw_inp.decode("utf-8")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_ca002_load_session_redacts_space_bearing_absolute_array_paths(tmp_path: Path) -> None:
+    """Crafted session.json space-bearing POSIX/Windows array_file values never leak tokens."""
+    ws = StudioWorkspace(_single_case_session())
+    srv = create_studio_server(ws, host="127.0.0.1", port=0)
+    port = int(srv.server_address[1])
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cases = (
+            (
+                "posix_spaces",
+                "/Volumes/PHI Drive/Patient X/secret.npz",
+                ("Volumes", "PHI", "Drive", "Patient", "X", "secret.npz"),
+            ),
+            (
+                "win_spaces",
+                r"C:\PHI Drive\Patient X\secret.npz",
+                ("PHI", "Drive", "Patient", "X", "secret.npz"),
+            ),
+            (
+                "win_apostrophe",
+                r"C:\PHI Drive\Patient O'Brien\secret.npz",
+                ("PHI", "Drive", "Patient", "O'Brien", "secret.npz"),
+            ),
+        )
+        for name, bad_array_file, forbidden_tokens in cases:
+            crafted_dir = tmp_path / name
+            crafted_dir.mkdir()
+            crafted = {
+                "schema": "pynumbra.studio_session",
+                "schema_version": "2.0",
+                "title": "Crafted",
+                "cases": [
+                    {
+                        "case_id": "CASE_01",
+                        "shape": [4, 8, 8],
+                        "affine": np.diag([2.0, 1.5, 1.5, 1.0]).tolist(),
+                        "coordinate_system": "LPS",
+                        "intensity_unit": "HU",
+                        "array_file": bad_array_file,
+                    }
+                ],
+            }
+            (crafted_dir / "session.json").write_text(json.dumps(crafted), encoding="utf-8")
+            st, _, raw = _http_request(
+                "127.0.0.1",
+                port,
+                "POST",
+                "/api/workspace/load-session",
+                body=json.dumps({"path": str(crafted_dir)}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st == 400, f"expected 400 for {name}, got {st}"
+            err_text = json.loads(raw.decode("utf-8"))["error"]
+            for token in forbidden_tokens:
+                assert token not in err_text, (
+                    f"leaked token {token!r} in error {err_text!r} for {name}"
+                )
     finally:
         srv.shutdown()
         srv.server_close()
