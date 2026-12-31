@@ -1646,3 +1646,48 @@ def test_audit_regressions_ca001_to_ca013(tmp_path: Path, monkeypatch: pytest.Mo
         p_env.write_text(json.dumps(env), encoding="utf-8")
         with pytest.raises(InputError, match=match_msg):
             PseudonymRegistry.load_vault(p_env, passphrase="pw")
+
+
+def test_ca015_relative_mode_rejects_dob_in_date_cols(tmp_path: Path) -> None:
+    """DOB-like date columns are rejected under 'relative' as under 'shift' (CA-015)."""
+    csv_path = tmp_path / "ca015.csv"
+    csv_path.write_text(
+        "mrn,dob,study_date\nM1,1930-05-01,2024-06-15\n",
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "ca015_out.csv"
+    with pytest.raises(ContractViolationError, match="date-of-birth") as excinfo:
+        deidentify_tabular_csv(
+            csv_path,
+            out_path,
+            registry=PseudonymRegistry(seed=15),
+            config=TabularDeidConfig(
+                patient_col="mrn",
+                date_cols=("dob", "study_date"),
+                date_mode="relative",
+                index_date_col="study_date",
+            ),
+        )
+    message = str(excinfo.value)
+    assert "relative" in message
+    assert "age_col" in message
+    assert "drop_cols" in message
+    assert not out_path.exists()
+
+    # Dropping the DOB column (or using age_col) remains accepted under 'relative'.
+    ok_csv = tmp_path / "ca015_ok.csv"
+    ok_csv.write_text("mrn,dob,study_date\nM1,1930-05-01,2024-06-15\n", encoding="utf-8")
+    ok_out = tmp_path / "ca015_ok_out.csv"
+    deidentify_tabular_csv(
+        ok_csv,
+        ok_out,
+        registry=PseudonymRegistry(seed=15),
+        config=TabularDeidConfig(
+            patient_col="mrn",
+            drop_cols=("dob",),
+            date_cols=("study_date",),
+            date_mode="relative",
+            index_date_col="study_date",
+        ),
+    )
+    assert "1930" not in ok_out.read_text(encoding="utf-8")

@@ -1480,12 +1480,19 @@ def deidentify_tabular_csv(
     if cfg.date_mode == "drop":
         drop_set |= date_set
 
-    if cfg.date_mode == "shift" and date_set:
-        dob_in_shift = sorted(col for col in date_set if _header_is_dob(col))
-        if dob_in_shift:
+    if cfg.date_mode in ("shift", "relative") and date_set:
+        dob_retained = sorted(col for col in date_set if _header_is_dob(col))
+        if dob_retained:
+            if cfg.date_mode == "relative":
+                raise ContractViolationError(
+                    "Fail-closed: date-of-birth column(s) cannot be retained under "
+                    f"date_mode='relative' ({dob_retained}); relative offsets from an index date "
+                    "would expose exact age in days (HIPAA Safe Harbor, patients over 89). "
+                    "Use age_col to report age (capped) or add the column(s) to drop_cols."
+                )
             raise ContractViolationError(
                 "Fail-closed: date-of-birth column(s) cannot be retained under date_mode='shift' "
-                f"({dob_in_shift}). Add to drop_cols (or compute age with age_col instead)."
+                f"({dob_retained}). Add to drop_cols (or compute age with age_col instead)."
             )
 
     if cfg.date_mode == "shift" and date_set and cfg.patient_col is None and cfg.case_col is None:

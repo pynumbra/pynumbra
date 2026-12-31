@@ -11,6 +11,7 @@ Exit codes
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import numbers
@@ -3192,6 +3193,12 @@ def _handle_deid(args: argparse.Namespace) -> int:
     out_backup_path: Path | None = None
     out_committed = False
     vault_committed = False
+    # Snapshot --quarantine-dir so files newly copied during this run can be removed
+    # if any later step (tabular, vault, receipt, commit) fails.
+    q_dir_existed = q_dir is not None and q_dir.exists()
+    q_preexisting: frozenset[Path] = (
+        frozenset(q_dir.iterdir()) if q_dir is not None and q_dir_existed else frozenset()
+    )
 
     try:
         emitted_files: dict[str, str] = {}
@@ -3323,6 +3330,13 @@ def _handle_deid(args: argparse.Namespace) -> int:
         if vault_backup_path is not None and vault_backup_path.exists():
             vault_backup_path.unlink(missing_ok=True)
     except Exception:
+        if q_dir is not None and q_dir.is_dir():
+            for q_item in q_dir.iterdir():
+                if q_item not in q_preexisting and q_item.is_file():
+                    q_item.unlink(missing_ok=True)
+            if not q_dir_existed:
+                with contextlib.suppress(OSError):
+                    q_dir.rmdir()
         if staging_root.exists():
             shutil.rmtree(staging_root, ignore_errors=True)
         if staged_vault_path is not None and staged_vault_path.exists():

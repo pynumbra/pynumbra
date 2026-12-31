@@ -459,3 +459,70 @@ def test_deid_cli_ca001_ca009_ca010_regressions(
         == 0
     )
     assert len(list((rec_out / "dicom").glob("*.dcm"))) == 1
+
+
+def test_deid_cli_ca014_quarantine_dir_clean_after_cross_step_failure(
+    tmp_path: Path,
+) -> None:
+    raw_dcm = tmp_path / "raw_dcm"
+    raw_dcm.mkdir()
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = UID("1.2.840.10008.5.1.4.1.1.7")
+    meta.MediaStorageSOPInstanceUID = UID(generate_uid(entropy_srcs=["ca014-sc"]))
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    meta.ImplementationClassUID = UID(generate_uid(entropy_srcs=["ca014-impl"]))
+    sc = Dataset()
+    sc.file_meta = meta
+    sc.SOPClassUID = meta.MediaStorageSOPClassUID
+    sc.SOPInstanceUID = meta.MediaStorageSOPInstanceUID
+    sc.StudyInstanceUID = UID(generate_uid(entropy_srcs=["ca014-study"]))
+    sc.SeriesInstanceUID = UID(generate_uid(entropy_srcs=["ca014-series"]))
+    sc.Modality = "SC"
+    sc.BurnedInAnnotation = "YES"
+    sc.PatientID = "MRN-CA014"
+    sc.Rows = 2
+    sc.Columns = 2
+    sc.BitsAllocated = 8
+    sc.BitsStored = 8
+    sc.HighBit = 7
+    sc.PixelRepresentation = 0
+    sc.SamplesPerPixel = 1
+    sc.PhotometricInterpretation = "MONOCHROME2"
+    sc.PixelData = b"\x00\x00\x00\x00"
+    save_rt_dataset(sc, raw_dcm / "screenshot.dcm")
+
+    # Tabular step fails (DOB retained under shift) after DICOM quarantine copied a file.
+    raw_csv = tmp_path / "bad.csv"
+    raw_csv.write_text("mrn,dob\nMRN-CA014,1930-01-01\n", encoding="utf-8")
+
+    q_dir = tmp_path / "quarantine"
+    out_dir = tmp_path / "out"
+    argv_base = [
+        "deid",
+        "--dicom-in",
+        str(raw_dcm),
+        "--csv-in",
+        str(raw_csv),
+        "--out",
+        str(out_dir),
+        "--no-vault",
+        "--quarantine-dir",
+        str(q_dir),
+        "--patient-col",
+        "mrn",
+        "--date-cols",
+        "dob",
+        "--date-mode",
+        "shift",
+    ]
+    assert main(argv_base) == 3
+    assert not out_dir.exists()
+    assert not q_dir.exists() or list(q_dir.iterdir()) == []
+
+    # Pre-existing quarantine content is preserved; only newly copied files are removed.
+    q_dir.mkdir(exist_ok=True)
+    keep = q_dir / "preexisting.dcm"
+    keep.write_bytes(b"keep")
+    assert main(argv_base) == 3
+    assert sorted(p.name for p in q_dir.iterdir()) == ["preexisting.dcm"]
+    assert keep.read_bytes() == b"keep"
