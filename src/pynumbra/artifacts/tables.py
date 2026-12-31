@@ -575,6 +575,7 @@ def _extract_cohort_audit_table1(
     rows.append(_pad(["Unique patients (N)", _fmt_count(n_patients, small_cell_k)]))
 
     # Numeric covariate shift summaries.
+    n_omitted = False
     for field_name in sorted(cov_shift):
         entry = cov_shift[field_name]
         site_stats = cast(Mapping[str, Mapping[str, Any]], entry.get("site_stats", {}))
@@ -588,9 +589,15 @@ def _extract_cohort_audit_table1(
             valid_n = sum(n for _, n in valid_entries)
             if valid_n > 0:
                 weighted_mean = sum(m * n for m, n in valid_entries) / valid_n
-                overall_text = (
-                    f"mean {weighted_mean:.{decimals}f} (n={_fmt_count(valid_n, small_cell_k)})"
-                )
+                missing_implied = n_rows - valid_n
+                if small_cell_k > 0 and 0 < missing_implied < small_cell_k:
+                    # Omit (n=...) so Samples (N) - valid_n cannot invert a masked '<k' cell.
+                    overall_text = f"mean {weighted_mean:.{decimals}f}"
+                    n_omitted = True
+                else:
+                    overall_text = (
+                        f"mean {weighted_mean:.{decimals}f} (n={_fmt_count(valid_n, small_cell_k)})"
+                    )
         row_cells = [field_name, overall_text]
         if stratified:
             for s in sites:
@@ -774,6 +781,11 @@ def _extract_cohort_audit_table1(
     if pct_omitted:
         footnotes.append(
             "Percentages omitted in rows or columns containing suppressed small cells "
+            "to prevent back-calculation."
+        )
+    if n_omitted:
+        footnotes.append(
+            "Valid sample counts (n) omitted for covariates with suppressed missingness "
             "to prevent back-calculation."
         )
     if suppressed_total > 0:

@@ -192,8 +192,13 @@ def test_build_table1_feature_table_and_smd_math() -> None:
     ca_audit = audit_cohort_integrity(ca_rows)
     t1_ca = build_table1_cohort_summary(ca_audit, small_cell_k=5)
     ca_by_key = {r[0]: r for r in t1_ca.rows}
+    assert ca_by_key["Samples (N)"][1] == "23"
     assert ca_by_key["Samples (N)"][2] == "20"
     assert ca_by_key["Samples (N)"][3] == "<5"
+    # CA-012: omit '(n=22)' so Samples (N) - valid_n cannot invert masked Missing: age='<5'.
+    assert "(n=22)" not in ca_by_key["age"][1]
+    assert ca_by_key["age"][1].startswith("mean ")
+    assert any("Valid sample counts (n) omitted" in note for note in t1_ca.footnotes)
     assert ca_by_key["Class: 0"][2] == "<5"
     assert ca_by_key["Class: 1"][2] == "19"  # no "(95.0%)" back-calculation leak
     assert ca_by_key["Missing: age"][1] == "<5"

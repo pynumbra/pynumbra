@@ -154,6 +154,7 @@ def _check_privacy_texts(
         return
     if privacy_checker is not None:
         privacy_checker(clean_texts)
+        return
     found_codes: set[str] = set()
     for text in clean_texts:
         for match in scan_string_for_leaks(text):

@@ -513,6 +513,52 @@ def test_cli_report_publish_bundle_end_to_end(tmp_path: Path) -> None:
             },
         )
 
+    # CA-011: caller PrivacyGateConfig(allow_iso_dates=True) is honored end-to-end
+    # without _check_privacy_texts re-running scan_string_for_leaks with hardcoded defaults.
+    iso_rep = build_audit_report(
+        report_id="rep_figs_iso",
+        title="ISO Date Label Report",
+        task_type="survival",
+        signal_audit={
+            "n_samples": 20,
+            "feature_reports": [
+                {
+                    "feature_name": "cohort_2024-07-19",
+                    "within_site_auroc": 0.78,
+                    "conditional_site_separability_auroc": 0.51,
+                    "shortcut_tier": "biological_consistent",
+                }
+            ],
+        },
+    )
+    iso_fig_dir = tmp_path / "iso_figs"
+    iso_fig_dir.mkdir()
+    with pytest.raises(ContractViolationError, match="privacy_iso_date_detected"):
+        _render_report_figures(
+            iso_fig_dir,
+            iso_rep,
+            {
+                "figure_formats": ("svg",),
+                "journal_preset": "single_column",
+                "small_cell_k": 5,
+                "privacy_config": PrivacyGateConfig(
+                    small_cell_k=5, strict=True, allow_iso_dates=False
+                ),
+            },
+        )
+    iso_rendered = _render_report_figures(
+        iso_fig_dir,
+        iso_rep,
+        {
+            "figure_formats": ("svg",),
+            "journal_preset": "single_column",
+            "small_cell_k": 5,
+            "privacy_config": PrivacyGateConfig(small_cell_k=5, strict=True, allow_iso_dates=True),
+        },
+    )
+    assert "signal_audit.svg" in iso_rendered
+    assert (iso_fig_dir / "signal_audit.svg").exists()
+
 
 def test_blocked_optional_imports_pure_numpy_smoke(tmp_path: Path) -> None:
     code = f"""
