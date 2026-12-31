@@ -22,4 +22,4 @@ studio-api
 | [Architecture Overview](../architecture/overview.md) | Strict package layering, dependency policy, and module boundaries. | **Live** |
 | [Coordinate Conventions](../architecture/coordinate-conventions.md) | Canonical `("slice", "row", "column")` arrays, DICOM LPS affines, and NIfTI/Slicer RAS conversions. | **Live** |
 | [Case Manifest Specification](../architecture/case-manifest.md) | Deterministic JSON manifest schema and privacy guarantees. | **Live** |
-| [Architecture Decision Records (ADRs 0001–0028)](../adr/README.md) | Design rationale and status of every major architectural and scientific commitment. | **Live** |
+| [Architecture Decision Records (ADRs 0001–0030)](../adr/README.md) | Design rationale and status of every major architectural and scientific commitment. | **Live** |

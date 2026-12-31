@@ -184,6 +184,85 @@ uv run pynumbra report \
   --csv-dir /tmp/audit_csv
 ```
 
+## 5. Outbound Privacy Gate, Publication Tables/Figures & Audit Bundles
+
+Before exporting manuscript tables, figures, or supplement bundles, enforce
+outbound privacy checks and small-cell suppression (`ADR-0030`):
+
+- **Outbound privacy gate (`pynumbra.artifacts`):** `PrivacyGateConfig`,
+  `audit_export_privacy`, and `suppress_small_cells` scan nested JSON payloads,
+  tables, captions, axis labels, and emitted UTF-8 text/SVG files for host
+  paths, raw DICOM UIDs, ISO calendar dates, email/phone/SSN patterns, raw PHI
+  keys, and non-pseudonymous identifiers—failing closed with redacted
+  `ContractViolationError` diagnostics under `strict=True`. `suppress_small_cells`
+  masks counts `0 < n < k` (default `k = 5`; `0` disables for public synthetic
+  data only) as `"<k"`, detects complementary subtraction risks on visible
+  marginals (`privacy_complementary_suppression_risk`), and supports iterative
+  secondary suppression (`apply_complementary=True`).
+- **Publication tables (`pynumbra.artifacts`):** `build_table1_cohort_summary`
+  (accepting `FeatureTable`, `CohortAuditResult`, or cohort mappings with
+  continuous `median_iqr`/`mean_sd`/`both`, categorical `n (%)`, missingness,
+  optional site stratification with max pairwise `|SMD|`, and small-cell
+  suppression) and `build_table2_evaluation_summary` (accepting `AuditReport`,
+  `SiteGeneralizationReport`, `SiteSurvivalResult`,
+  `CohortInstanceSegmentationResult`, or metric mappings) return immutable
+  `PublicationTable` objects exported via `export_publication_table` (`.csv`,
+  `.md`, LaTeX `booktabs` `.tex`, and optional metadata-stripped `.docx` when
+  `python-docx` is installed).
+- **Journal-ready figures (`pynumbra.viz`, optional `[viz]` extra):**
+  Headless `FigureCanvasAgg` templates (`JOURNAL_PRESETS` for `single_column`
+  85 mm and `double_column` 174 mm; Okabe-Ito colorblind-safe palette
+  `OKABE_ITO_PALETTE`) include `plot_calibration_publication`,
+  `plot_kaplan_meier_publication`, `plot_decision_curve_publication`,
+  `plot_risk_coverage_publication`, `plot_signal_audit_dotplot`, and
+  `plot_slice_montage_publication`, saved via metadata-stripped deterministic
+  `export_publication_figure` (`.svg`, `.pdf`, `.png`).
+- **Staged atomic publication bundles (`publish_audit_bundle`):** Stages
+  `tables/`, `figures/`, `checklists/`, `report.json`, and `report.md` in a
+  temporary directory, runs `audit_export_privacy` across structured payloads
+  and emitted text/SVG files, records `privacy_gate.json` and SHA-256 digests
+  (including an optional upstream `deid_receipt` hook via
+  `load_and_verify_deid_receipt`) in `run_manifest.json`, and commits atomically
+  only when the gate passes.
+
+```python
+from pynumbra.artifacts import (
+    PrivacyGateConfig,
+    build_table2_evaluation_summary,
+    publish_audit_bundle,
+)
+
+with tempfile.TemporaryDirectory() as tmp:
+    bundle_dir = Path(tmp) / "published_bundle"
+    table2 = build_table2_evaluation_summary(report, small_cell_k=5)
+    result = publish_audit_bundle(
+        report,
+        bundle_dir,
+        table2=table2,
+        table_formats=("csv", "md", "tex"),
+        skip_figures=True,  # core-only mode without matplotlib
+        privacy_config=PrivacyGateConfig(small_cell_k=5, strict=True),
+    )
+    print("bundle passed:", result.privacy_gate.passed, "files:", len(result.files))
+```
+
+From the CLI, pass `--publish-bundle` to `pynumbra report` (add `--skip-figures`
+in core-only environments without `[viz]`):
+
+```sh
+uv run pynumbra report \
+  --report-id audit_exp_2026_01 \
+  --title "Synthetic Multi-Site Survival Audit" \
+  --task-type survival \
+  --manifest /tmp/run.manifest.json \
+  --survival-calibration /tmp/survival_calibration.json \
+  --publish-bundle /tmp/audit_bundle \
+  --small-cell-k 5 \
+  --table-formats csv,md,tex \
+  --figure-formats svg,pdf,png \
+  --journal-preset single_column
+```
+
 ## Common Pitfalls
 
 - **Adding wall-clock timestamps into `parameters` or `outputs`.** Doing so
@@ -204,4 +283,6 @@ uv run pynumbra report \
 - [Case Manifest Specification](../../architecture/case-manifest.md)
 - [CLI Reference (`pynumbra report`)](../../reference/cli.md)
 - [ADR-0028: AuditReport and Reporting-Checklist Provenance](../../adr/0028-audit-report-and-reporting-checklist-provenance.md)
+- [ADR-0030: Outbound Privacy Gate, Small-Cell Suppression, and Publication Bundles](../../adr/0030-outbound-privacy-gate-and-publication-bundles.md)
+- [Method Card: Outbound Privacy Gate, Publication Tables, and Staged Audit Bundles](../../methods/outbound-privacy-and-publication-bundles.md)
 - [Launch PyNumbra Studio CLI and Manage Sessions](studio-cli-and-sessions.md)

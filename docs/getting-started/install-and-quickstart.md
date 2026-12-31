@@ -51,7 +51,7 @@ Most tutorials in this section work with the **core** install alone. Add optiona
 | `monai` | `monai>=1.4`, `torch>=2.4,<2.16` | `MonaiSlidingWindowAdapter` for tiled 3D sliding-window inference |
 | `nifti` | `nibabel>=5.0` | NIfTI-1 I/O (`save_nifti`, `load_nifti`) and 3D Slicer export (`ct export-nifti`, `rt export-slicer`) |
 | `sklearn` | `scikit-learn>=1.5` | `ScikitLearnModelAdapter` for tabular and multi-omic estimators |
-| `viz` | `matplotlib>=3.8` | Lazy plotting helpers (`plot_orthogonal_slices`, `plot_dvh_curves`, `plot_decision_curve`) |
+| `viz` | `matplotlib>=3.8` | Lazy plotting helpers (`plot_orthogonal_slices`, `plot_dvh_curves`, `plot_decision_curve`) and headless publication figures (`export_publication_figure`, `plot_calibration_publication`, `plot_kaplan_meier_publication`, `plot_decision_curve_publication`, `plot_risk_coverage_publication`, `plot_signal_audit_dotplot`, `plot_slice_montage_publication`) |
 | `tcia` | `tcia-data-retriever>=0.1` | `.tcia` manifest downloads via `pynumbra tcia download` |
 
 Combine any extras you need:

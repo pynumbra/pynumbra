@@ -38,7 +38,7 @@ pynumbra [-h] [--version] {discover,ct,tcia,rt,studio,report} ...
 | `pynumbra rt dvh` | Rasterize an `RTSTRUCT` ROI onto an `RTDOSE` grid and compute a cumulative DVH. | Yes |
 | `pynumbra rt export-slicer` | Align a DICOM directory (`CT`/`MR`/`PT` + optional `RTSTRUCT`/`RTDOSE`/`SEG`) and export a NIfTI-1 bundle + `case.manifest.json`. | Yes |
 | `pynumbra studio` | Launch or export a localhost PyNumbra Studio session. | Export via `--export-demo` |
-| `pynumbra report` | Compile a deterministic `AuditReport` and reporting checklists from serialized JSON artifacts. | Yes (stdout or `--json`) |
+| `pynumbra report` | Compile a deterministic `AuditReport`, reporting checklists, and optional privacy-gated publication bundle from serialized JSON artifacts. | Yes (stdout or `--json`) |
 
 ## Shared TCIA Input Options
 
@@ -280,11 +280,12 @@ pynumbra studio [-h]
 
 ## `pynumbra report`
 
-Compile a deterministic `AuditReport` (`pynumbra.artifacts.report.AuditReport`)
-and reporting-checklist provenance (across TRIPOD+AI (BMJ 2024), CLAIM 2024,
-FUTURE-AI (BMJ 2025), and PROBAST+AI (BMJ 2025)) from serialized JSON
-artifacts. When none of `--json`, `--markdown`, or `--csv-dir` is given,
-canonical JSON is written to `stdout`.
+Compile a deterministic `AuditReport` (`pynumbra.artifacts.report.AuditReport`),
+reporting-checklist provenance (across TRIPOD+AI (BMJ 2024), CLAIM 2024,
+FUTURE-AI (BMJ 2025), and PROBAST+AI (BMJ 2025)), and an optional
+privacy-gated publication bundle (`--publish-bundle`) from serialized JSON
+artifacts. When none of `--json`, `--markdown`, `--csv-dir`, or
+`--publish-bundle` is given, canonical JSON is written to `stdout`.
 
 ```text
 pynumbra report [-h] --report-id REPORT_ID --title TITLE
@@ -303,7 +304,13 @@ pynumbra report [-h] --report-id REPORT_ID --title TITLE
                 [--decision-flip-audit DECISION_FLIP_AUDIT]
                 [--attribution-sanity ATTRIBUTION_SANITY]
                 [--json JSON_OUT] [--markdown MARKDOWN]
-                [--csv-dir CSV_DIR] [--overwrite]
+                [--csv-dir CSV_DIR] [--publish-bundle PUBLISH_BUNDLE]
+                [--small-cell-k SMALL_CELL_K]
+                [--table-formats TABLE_FORMATS]
+                [--figure-formats FIGURE_FORMATS]
+                [--journal-preset {single_column,double_column}]
+                [--deid-receipt DEID_RECEIPT] [--skip-figures]
+                [--overwrite]
 ```
 
 | Option | Type / Choices | Default | Description |
@@ -328,6 +335,13 @@ pynumbra report [-h] --report-id REPORT_ID --title TITLE
 | `--json JSON_OUT` | path | `None` | Write canonical JSON audit report to this path. |
 | `--markdown MARKDOWN` | path | `None` | Write Markdown audit report to this path. |
 | `--csv-dir CSV_DIR` | path | `None` | Write RFC-4180 CSV tables into this directory. |
+| `--publish-bundle PUBLISH_BUNDLE` | path | `None` | Write a privacy-gated publication bundle (`tables/`, `figures/`, `checklists/`, `report.{md,json}`, `privacy_gate.json`, `run_manifest.json`) to this directory. |
+| `--small-cell-k SMALL_CELL_K` | int | `5` | Small-cell suppression threshold (`0` disables; for public synthetic data only). |
+| `--table-formats TABLE_FORMATS` | str | `csv,md,tex` | Comma-separated table export formats for `--publish-bundle` (subset of `csv,md,tex,docx`). |
+| `--figure-formats FIGURE_FORMATS` | str | `svg,pdf,png` | Comma-separated figure export formats for `--publish-bundle` (subset of `svg,pdf,png`). |
+| `--journal-preset` | `{single_column,double_column}` | `single_column` | Journal figure width preset for `--publish-bundle`. |
+| `--deid-receipt DEID_RECEIPT` | path | `None` | Optional upstream `deid_receipt.json` path for Phase 2 SHA-256 provenance. |
+| `--skip-figures` | bool flag | `False` | Skip rendering publication figures in `--publish-bundle` (core-only mode without `matplotlib`). |
 | `--overwrite` | bool flag | `False` | Overwrite existing output files. |
 
 ## Privacy Contract for `--json` Outputs

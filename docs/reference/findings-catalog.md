@@ -15,7 +15,7 @@ Finding(code: str, message: str, severity: Literal["info", "warning", "error", "
 - `severity`: `"info"`, `"warning"`, `"error"`, or `"critical"`.
 - `.to_dict()`: returns `{"code": str, "severity": str, "message": str}`.
 
-Total AST call sites across cataloged emitting subsystems: **155** (141 static literal unique codes + 2 dynamic forwarding/skip helper call sites in `cli/main.py`).
+Total AST `Finding(...)` call sites across cataloged emitting subsystems: **164** (143 static literal unique codes in `Finding(...)` calls plus dynamic forwarding/rehydration/skip helper call sites, and 9 additional static literal privacy-leak/violation codes emitted via `PrivacyViolation.to_finding()`).
 
 ## `core` (18 call sites)
 
@@ -194,3 +194,20 @@ Total AST call sites across cataloged emitting subsystems: **155** (141 static l
 | `seg_series_ambiguous_omitted` | `warning` | `_load_and_align_dicom_case` | Multiple `SEG` series found without `--seg-series`. | Pass `--seg-series <key>` (or `'none'`) explicitly. |
 | `<prefix>_skipped_<reason>` *(dynamic helper)* | `info` | `_skip_track_b_finding` | Track B survival/recalibration/DCA skipped (`site_survival`, `survival_recalibration`, `survival_dca`) due to `invalid_horizon`, `missing_site_values`, `missing_scores`, `patient_site_leakage`, `fold_fit_failed`, `insufficient_data`, or `scores_out_of_unit_interval`. | Check message text for missing columns, horizon, or site-leakage error. |
 | *forwarded manifest code* *(dynamic helper)* | `info` / `warning` | `_export_case_for_slicer_from_studio` | Preserves upstream `CaseManifest` findings during Studio Slicer export. | Address the underlying upstream finding code. |
+
+## `artifacts` (9 `Finding` call sites + `PrivacyViolation.to_finding()` leak codes)
+
+| Code | Severity | Emitting Function | Trigger Summary | Recommended Action |
+| --- | --- | --- | --- | --- |
+| `privacy_complementary_suppression_risk` | `warning` | `suppress_small_cells`, `audit_export_privacy` | Row or column with a visible marginal total contains a single suppressed cell, risking back-calculation by subtraction. | Enable `apply_complementary=True` or suppress/omit the marginal total before publication. |
+| `privacy_dicom_uid_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Raw DICOM UID prefix (`1.2.840.*` or `2.25.*`) detected in outbound text or file. | Replace raw DICOM UIDs with pseudonymous keys or SHA-256 digests. |
+| `privacy_email_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Email address pattern detected in outbound text or file. | Remove personal contact strings from outbound tables, captions, and reports. |
+| `privacy_forbidden_term_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Case-insensitive term configured in `PrivacyGateConfig.extra_forbidden_terms` detected. | Redact or rename the flagged term before publishing. |
+| `privacy_host_path_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Host filesystem path (`/Users/...`, `/home/...`, `/var/folders/...`, `/private/var/...`, or Windows drive path) detected. | Strip local filesystem paths from provenance fields, titles, and captions. |
+| `privacy_iso_date_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | ISO calendar date (`YYYY-MM-DD`) detected when `allow_iso_dates=False`. | Replace calendar dates with relative study intervals or disable only when non-PHI. |
+| `privacy_non_pseudonymous_id` | `error` | `audit_export_privacy` (via `_scan_nested` & `scan_string_for_leaks`) | Identifier value under `pseudonym_id_keys` lacks an allowed prefix, is non-string, or text contains labeled `MRN` / `Patient ID`. | Map identifiers to pseudonymous prefixes (e.g., `PAT_`, `CASE_`, `SITE_`) before export. |
+| `privacy_phi_key_detected` | `error` | `audit_export_privacy` | Forbidden raw PHI or DICOM identifier key (e.g., `PatientName`, `PatientID`, `StudyDate`, `InstitutionName`) present in mapping. | Drop forbidden raw keys before compiling `AuditReport` or publication bundles. |
+| `privacy_phone_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Phone number pattern detected in outbound text or file. | Remove contact numbers from outbound strings and files. |
+| `privacy_small_cell_suppressed` | `info` | `suppress_small_cells`, `build_table1_cohort_summary` | Non-zero count `0 < n < small_cell_k` masked as `<k`. | Retain `<k` masking in published tables and review any complementary risk warnings. |
+| `privacy_ssn_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | SSN-like pattern detected in outbound text or file. | Remove or redact sensitive numeric strings prior to export. |
+| *rehydrated finding code* *(dynamic helper)* | `info` / `warning` / `error` / `critical` | `_normalize_finding` (`report.py`) | Validates and rehydrates upstream `Finding` entries into `AuditReport.findings`. | Inspect and resolve the underlying upstream finding code. |
