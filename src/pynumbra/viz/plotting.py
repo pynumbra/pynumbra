@@ -36,6 +36,21 @@ def _import_pyplot() -> Any:
         ) from exc
 
 
+def _import_matplotlib_headless() -> tuple[Any, Any, Any, Any]:  # pyright: ignore[reportUnusedFunction]  # Shared internally with pynumbra.viz.publication to keep lazy matplotlib imports consolidated.
+    """Lazily import ``matplotlib``, ``Figure``, ``FigureCanvasAgg``, and ``patches``."""
+    try:
+        mpl = importlib.import_module("matplotlib")
+        mpl_fig = importlib.import_module("matplotlib.figure")
+        mpl_agg = importlib.import_module("matplotlib.backends.backend_agg")
+        mpl_patches = importlib.import_module("matplotlib.patches")
+        return mpl, mpl_fig.Figure, mpl_agg.FigureCanvasAgg, mpl_patches
+    except ImportError as exc:
+        raise UnsupportedInputError(
+            "Publication figure helpers require the optional 'viz' extra (matplotlib). "
+            'Install it with `uv sync --extra viz` or `pip install "pynumbra[viz]"`.'
+        ) from exc
+
+
 def _validate_same_grid(base: SpatialImage, overlay: SpatialImage, label: str) -> None:
     if overlay.geometry.shape != base.geometry.shape:
         raise GeometryError(

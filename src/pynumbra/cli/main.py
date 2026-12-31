@@ -28,7 +28,10 @@ from numpy.typing import NDArray
 from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.hashing import sha256_file
 from pynumbra.artifacts.manifest import CaseManifest, write_json_atomic, write_manifest
+from pynumbra.artifacts.privacy_gate import PrivacyGateConfig
+from pynumbra.artifacts.publish import publish_audit_bundle
 from pynumbra.artifacts.report import (
+    AuditReport,
     build_audit_report,
     write_audit_report_csv_dir,
     write_audit_report_json,
@@ -590,6 +593,48 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Write RFC-4180 CSV tables into this directory.",
+    )
+    report_p.add_argument(
+        "--publish-bundle",
+        type=Path,
+        default=None,
+        help=(
+            "Write a privacy-gated publication bundle (tables/, figures/, checklists/, "
+            "report.{md,json}, privacy_gate.json, run_manifest.json) to this directory."
+        ),
+    )
+    report_p.add_argument(
+        "--small-cell-k",
+        type=int,
+        default=5,
+        help="Small-cell suppression threshold (0 disables; default: 5).",
+    )
+    report_p.add_argument(
+        "--table-formats",
+        default="csv,md,tex",
+        help="Comma-separated table export formats for --publish-bundle (default: csv,md,tex).",
+    )
+    report_p.add_argument(
+        "--figure-formats",
+        default="svg,pdf,png",
+        help="Comma-separated figure export formats for --publish-bundle (default: svg,pdf,png).",
+    )
+    report_p.add_argument(
+        "--journal-preset",
+        choices=("single_column", "double_column"),
+        default="single_column",
+        help="Journal figure width preset for --publish-bundle (default: single_column).",
+    )
+    report_p.add_argument(
+        "--deid-receipt",
+        type=Path,
+        default=None,
+        help="Optional upstream deid_receipt.json path for Phase 2 SHA-256 provenance.",
+    )
+    report_p.add_argument(
+        "--skip-figures",
+        action="store_true",
+        help="Skip rendering publication figures in --publish-bundle (core-only mode).",
     )
     report_p.add_argument(
         "--overwrite",
@@ -2673,6 +2718,104 @@ def _load_json_object(path: Path, label: str) -> dict[str, Any]:
     return cast(dict[str, Any], payload)
 
 
+def _render_report_figures(
+    figures_dir: Path,
+    report: AuditReport,
+    ctx: dict[str, Any],
+) -> dict[str, Path]:
+    """Render journal-ready publication figures for sections present in ``report``."""
+    from pynumbra.viz.publication import (
+        plot_calibration_publication,
+        plot_decision_curve_publication,
+        plot_risk_coverage_publication,
+        plot_signal_audit_dotplot,
+    )
+
+    formats = tuple(ctx.get("figure_formats", ("svg", "pdf", "png")))
+    preset = str(ctx.get("journal_preset", "single_column"))
+    small_cell_k = int(ctx.get("small_cell_k", 5))
+    written: dict[str, Path] = {}
+
+    if "calibration" in report.sections:
+        plot_calibration_publication(
+            report.sections["calibration"],
+            preset=preset,
+            small_cell_k=small_cell_k,
+            output_dir=figures_dir,
+            name="calibration",
+            formats=formats,
+            overwrite=True,
+        )
+        for fmt in formats:
+            written[f"calibration.{fmt}"] = figures_dir / f"calibration.{fmt}"
+    if "survival_calibration" in report.sections:
+        plot_calibration_publication(
+            report.sections["survival_calibration"],
+            preset=preset,
+            small_cell_k=small_cell_k,
+            output_dir=figures_dir,
+            name="survival_calibration",
+            formats=formats,
+            overwrite=True,
+        )
+        for fmt in formats:
+            written[f"survival_calibration.{fmt}"] = figures_dir / f"survival_calibration.{fmt}"
+    if "decision_curve" in report.sections:
+        plot_decision_curve_publication(
+            report.sections["decision_curve"],
+            preset=preset,
+            output_dir=figures_dir,
+            name="decision_curve",
+            formats=formats,
+            overwrite=True,
+        )
+        for fmt in formats:
+            written[f"decision_curve.{fmt}"] = figures_dir / f"decision_curve.{fmt}"
+    if "survival_decision_curve" in report.sections:
+        plot_decision_curve_publication(
+            report.sections["survival_decision_curve"],
+            preset=preset,
+            output_dir=figures_dir,
+            name="survival_decision_curve",
+            formats=formats,
+            overwrite=True,
+        )
+        for fmt in formats:
+            written[f"survival_decision_curve.{fmt}"] = (
+                figures_dir / f"survival_decision_curve.{fmt}"
+            )
+    if "signal_audit" in report.sections and report.sections["signal_audit"].get("feature_reports"):
+        plot_signal_audit_dotplot(
+            report.sections["signal_audit"],
+            preset="double_column",
+            output_dir=figures_dir,
+            name="signal_audit",
+            formats=formats,
+            overwrite=True,
+        )
+        for fmt in formats:
+            written[f"signal_audit.{fmt}"] = figures_dir / f"signal_audit.{fmt}"
+    if "risk_coverage" in report.sections:
+        plot_risk_coverage_publication(
+            report.sections["risk_coverage"],
+            preset=preset,
+            output_dir=figures_dir,
+            name="risk_coverage",
+            formats=formats,
+            overwrite=True,
+        )
+        for fmt in formats:
+            written[f"risk_coverage.{fmt}"] = figures_dir / f"risk_coverage.{fmt}"
+    return written
+
+
+def _parse_csv_formats(raw: str) -> tuple[str, ...]:
+    items = tuple(part.strip().lower() for part in raw.split(",") if part.strip())
+    if not items:
+        raise InputError("Format list must contain at least one comma-separated format.")
+    return items
+
+
 def _handle_report(args: argparse.Namespace) -> int:
     manifests = [
         _load_json_object(manifest_path, f"--manifest[{idx}]")
@@ -2712,6 +2855,25 @@ def _handle_report(args: argparse.Namespace) -> int:
         wrote_any = True
     if args.csv_dir is not None:
         write_audit_report_csv_dir(report, args.csv_dir, overwrite=bool(args.overwrite))
+        wrote_any = True
+    if args.publish_bundle is not None:
+        small_cell_k = int(args.small_cell_k)
+        table_formats = _parse_csv_formats(str(args.table_formats))
+        figure_formats = _parse_csv_formats(str(args.figure_formats))
+        privacy_cfg = PrivacyGateConfig(small_cell_k=small_cell_k, strict=True)
+        publish_audit_bundle(
+            report,
+            args.publish_bundle,
+            table_formats=table_formats,
+            figure_formats=figure_formats,
+            journal_preset=str(args.journal_preset),
+            small_cell_k=small_cell_k,
+            skip_figures=bool(args.skip_figures),
+            figure_renderer=_render_report_figures,
+            privacy_config=privacy_cfg,
+            deid_receipt=args.deid_receipt,
+            overwrite=bool(args.overwrite),
+        )
         wrote_any = True
 
     if not wrote_any:

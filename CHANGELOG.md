@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Phase 1 outbound privacy-to-publication pipeline (ADR-0030, zero new required dependencies, zero `pyproject.toml` changes):
+  - `src/pynumbra/core/_privacy.py`: shared pure-stdlib leak-detection primitives (host paths, raw DICOM UIDs, ISO dates, email/phone/SSN, labeled MRN patterns, forbidden PHI keys, default pseudonymous prefixes) reused across `artifacts/` and `viz/` without retaining matched raw values.
+  - `src/pynumbra/artifacts/privacy_gate.py`: frozen `slots=True` `PrivacyGateConfig`, `PrivacyViolation`, `SmallCellSuppressionResult`, and `PrivacyGateResult` (strict RFC-8259 JSON, `.to_markdown()`, static literal `Finding` codes); `suppress_small_cells(...)` with primary `<k` masking (`0 < n < k`, `0` disables), complementary suppression risk detection on visible marginals, and optional iterative secondary suppression; fail-closed `audit_export_privacy(...)` scanning strings, nested JSON, tables, captions, axis labels, and emitted text/SVG files.
+  - `src/pynumbra/artifacts/tables.py`: frozen `slots=True` `PublicationTable`, `escape_latex`, `build_table1_cohort_summary` (accepting `FeatureTable`, `CohortAuditResult`, or cohort mappings with continuous median [IQR]/mean (SD), categorical `n (%)`, missingness, site stratification with max `|SMD|`, and automatic small-cell suppression), `build_table2_evaluation_summary` (accepting `AuditReport`, `SiteGeneralizationReport`, `SiteSurvivalResult`, `CohortInstanceSegmentationResult`, or canonical metric mappings formatted as `point (95% CI)`), `export_publication_table` (`.csv`, `.md`, LaTeX `booktabs` `.tex`, and optional lazy `.docx` stripping core metadata), and `export_table_docx`.
+  - `src/pynumbra/viz/publication.py` (with lazy headless `matplotlib` Agg helpers in `src/pynumbra/viz/plotting.py`): `JOURNAL_PRESETS` (`single_column` 85 mm, `double_column` 174 mm), Okabe-Ito palette, metadata-stripped deterministic `export_publication_figure` (`.svg`, `.pdf`, 300/600 DPI `.png`, `svg.hashsalt`, privacy-checked labels), plus `plot_calibration_publication`, `plot_kaplan_meier_publication` (with small-cell-checked number-at-risk table), `plot_decision_curve_publication` (distinct binary vs. survival DCA), `plot_risk_coverage_publication`, `plot_signal_audit_dotplot`, and `plot_slice_montage_publication` (scale bar, orientation letters from `SpatialGeometry`, unit colorbar, zero DICOM header text).
+  - `src/pynumbra/artifacts/publish.py` & `src/pynumbra/cli/main.py`: staged atomic `publish_audit_bundle(...)` writing `tables/`, `figures/`, `checklists/` (`TRIPOD+AI`, `CLAIM 2024`, `FUTURE-AI`, `PROBAST+AI`, `checklist_all.json`), `report.{md,json}`, `privacy_gate.json`, and `run_manifest.json` (SHA-256 digests of every emitted file plus optional Phase 2 `deid_receipt` hook via `load_and_verify_deid_receipt`), keeping `artifacts/` decoupled from `viz/` via injectable `figure_renderer`. Extended `pynumbra report` (backward-compatible) with `--publish-bundle`, `--small-cell-k`, `--table-formats`, `--figure-formats`, `--journal-preset`, `--deid-receipt`, and `--skip-figures`.
+  - Exported all new public symbols from `pynumbra.artifacts`, `pynumbra.viz`, and top-level `pynumbra` with exact `__all__` parity.
+  - Added `docs/adr/0030-outbound-privacy-gate-and-publication-bundles.md` (indexed in `docs/adr/README.md`).
+
 ## [0.1.0] - 2026-12-30
 
 ### Changed
