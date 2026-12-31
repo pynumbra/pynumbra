@@ -14,8 +14,11 @@ import argparse
 import json
 import math
 import numbers
+import os
 import re
+import shutil
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -25,6 +28,16 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from pynumbra.artifacts.deid import (
+    DeidPolicy,
+    PseudonymRegistry,
+    TabularDeidConfig,
+    TabularDeidResult,
+    build_deid_receipt,
+    deidentify_tabular_csv,
+    validate_vault_path,
+    write_deid_receipt,
+)
 from pynumbra.artifacts.environment import package_version
 from pynumbra.artifacts.hashing import sha256_file
 from pynumbra.artifacts.manifest import CaseManifest, write_json_atomic, write_manifest
@@ -77,6 +90,7 @@ from pynumbra.evaluation.survival import (
 )
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.datasets import load_cbioportal_study_json, load_cohort_csv
+from pynumbra.imaging.deid import DicomDeidResult, deidentify_dicom_directory
 from pynumbra.imaging.dicom_discovery import (
     DicomSeriesSummary,
     discover_dicom_series,
@@ -640,6 +654,162 @@ def _build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         help="Overwrite existing output files.",
+    )
+
+    deid_p = subparsers.add_parser(
+        "deid",
+        help=(
+            "Run local PS3.15 Annex E DICOM and HIPAA Safe Harbor tabular de-identification "
+            "with a separated linkage vault and verified deid_receipt.json."
+        ),
+    )
+    deid_p.add_argument(
+        "--dicom-in",
+        type=Path,
+        default=None,
+        help="Input directory containing DICOM files.",
+    )
+    deid_p.add_argument(
+        "--csv-in",
+        type=Path,
+        default=None,
+        help="Input clinical or omics CSV file.",
+    )
+    deid_p.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="Clean output workspace directory for scrubbed outputs and deid_receipt.json.",
+    )
+    vault_grp = deid_p.add_mutually_exclusive_group()
+    vault_grp.add_argument(
+        "--vault-out",
+        type=Path,
+        default=None,
+        help="Separated linkage vault file path (must resolve outside --out and inputs).",
+    )
+    vault_grp.add_argument(
+        "--no-vault",
+        action="store_true",
+        help="One-way irreversible mode: do not persist a re-identification linkage vault.",
+    )
+    deid_p.add_argument(
+        "--vault-format",
+        choices=("encrypted", "json"),
+        default="encrypted",
+        help="Linkage vault format (default: encrypted; requires optional cryptography).",
+    )
+    deid_p.add_argument(
+        "--vault-passphrase-env",
+        default=None,
+        help=(
+            "Environment variable holding the passphrase for --vault-format encrypted "
+            "(defaults to PYNUMBRA_VAULT_PASSPHRASE)."
+        ),
+    )
+    deid_p.add_argument(
+        "--quarantine-dir",
+        type=Path,
+        default=None,
+        help="Optional directory strictly outside --out to receive quarantined DICOM copies.",
+    )
+    deid_p.add_argument(
+        "--patient-col",
+        default=None,
+        help="CSV column containing raw patient IDs (mapped to PAT_0001 across modalities).",
+    )
+    deid_p.add_argument(
+        "--id-cols",
+        default="",
+        help="Comma-separated additional CSV identifier columns to pseudonymize.",
+    )
+    deid_p.add_argument(
+        "--date-cols",
+        default="",
+        help="Comma-separated CSV date columns to shift, make relative, or drop.",
+    )
+    deid_p.add_argument(
+        "--age-col",
+        default=None,
+        help="CSV numeric age column (ages > 89 aggregated to '90+').",
+    )
+    deid_p.add_argument(
+        "--zip-col",
+        default=None,
+        help="CSV US ZIP code column (truncated to 3 digits; 17 restricted prefixes -> '000').",
+    )
+    deid_p.add_argument(
+        "--drop-cols",
+        default="",
+        help="Comma-separated CSV columns to drop unconditionally.",
+    )
+    deid_p.add_argument(
+        "--free-text-cols",
+        default="",
+        help="Comma-separated CSV columns declared as free text.",
+    )
+    deid_p.add_argument(
+        "--allow-free-text-cols",
+        default="",
+        help="Comma-separated free-text columns retained with mandatory human-QA warning.",
+    )
+    deid_p.add_argument(
+        "--date-mode",
+        choices=("shift", "relative", "drop"),
+        default="shift",
+        help="Date transformation mode for --date-cols (default: shift).",
+    )
+    deid_p.add_argument(
+        "--index-date-col",
+        default=None,
+        help="Reference date column when --date-mode relative.",
+    )
+    deid_p.add_argument(
+        "--retain-modified-dates",
+        action="store_true",
+        help="Enable DICOM CID 7050 113107 (retain per-patient randomly shifted dates).",
+    )
+    deid_p.add_argument(
+        "--retain-patient-characteristics",
+        action="store_true",
+        help="Enable DICOM CID 7050 113108 (retain sex/size/weight; ages > 89 -> 090Y).",
+    )
+    deid_p.add_argument(
+        "--retain-device-identity",
+        action="store_true",
+        help="Enable DICOM CID 7050 113109 (retain device/institution metadata).",
+    )
+    deid_p.add_argument(
+        "--clean-descriptors",
+        action="store_true",
+        help="Enable DICOM CID 7050 113105 (retain descriptors passing leak scan).",
+    )
+    deid_p.add_argument(
+        "--pixel-phi-verified",
+        action="store_true",
+        help="Attest pixel-level PHI review passed (required before setting (0012,0062)='YES').",
+    )
+    deid_p.add_argument(
+        "--recursive",
+        action="store_true",
+        default=True,
+        help="Recursively scan --dicom-in (default: true).",
+    )
+    deid_p.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Optional deterministic PRNG seed strictly for reproducible synthetic testing.",
+    )
+    deid_p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing output workspace directory or vault file.",
+    )
+    deid_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit verified deid_receipt.json payload to stdout.",
     )
 
     return parser
@@ -2898,6 +3068,224 @@ def _handle_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_optional_col_list(raw: str) -> tuple[str, ...]:
+    if not raw.strip():
+        return ()
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _handle_deid(args: argparse.Namespace) -> int:
+    if args.dicom_in is None and args.csv_in is None:
+        raise InputError("pynumbra deid requires at least one of --dicom-in or --csv-in.")
+
+    if not args.no_vault and args.vault_out is None:
+        raise InputError(
+            "Explicit linkage vault choice required: pass --vault-out PATH or --no-vault "
+            "(one-way irreversible mode)."
+        )
+
+    out_root = Path(args.out).resolve(strict=False)
+    if out_root.exists():
+        if not out_root.is_dir():
+            raise InputError("Output destination exists and is not a directory.")
+        if not args.overwrite:
+            raise InputError("Output directory already exists (pass --overwrite).")
+
+    input_boundaries: list[Path] = []
+    if args.dicom_in is not None:
+        input_boundaries.append(Path(args.dicom_in))
+    if args.csv_in is not None:
+        input_boundaries.append(Path(args.csv_in))
+
+    q_dir: Path | None = None
+    if args.quarantine_dir is not None:
+        q_dir = Path(args.quarantine_dir).resolve(strict=False)
+        if q_dir == out_root or q_dir.is_relative_to(out_root) or out_root.is_relative_to(q_dir):
+            raise ContractViolationError(
+                "--quarantine-dir must be strictly separated outside --out."
+            )
+        for inp in input_boundaries:
+            inp_res = inp.resolve(strict=False)
+            if inp_res.exists() and inp_res.is_file():
+                if q_dir == inp_res or inp_res.is_relative_to(q_dir):
+                    raise ContractViolationError(
+                        "--quarantine-dir must be strictly separated from input files."
+                    )
+            elif q_dir == inp_res or q_dir.is_relative_to(inp_res):
+                raise ContractViolationError(
+                    "--quarantine-dir must be strictly separated outside input paths."
+                )
+
+    vault_target: Path | None = None
+    passphrase: str | None = None
+    if args.vault_out is not None:
+        vault_target = validate_vault_path(
+            args.vault_out,
+            input_dirs=input_boundaries,
+            output_dir=out_root,
+            quarantine_dir=q_dir,
+        )
+        if vault_target.exists() and not args.overwrite:
+            raise InputError("Linkage vault already exists (pass --overwrite).")
+        if args.vault_format == "encrypted":
+            env_name = str(args.vault_passphrase_env or "PYNUMBRA_VAULT_PASSPHRASE")
+            passphrase = os.environ.get(env_name)
+            if not passphrase or not passphrase.strip():
+                raise InputError(
+                    f"Encrypted vault passphrase not found in environment variable '{env_name}'. "
+                    "Set it or use explicit opt-in --vault-format json / --no-vault."
+                )
+            # Fail fast before staging if optional cryptography is unavailable.
+            import importlib
+
+            try:
+                importlib.import_module("cryptography.hazmat.primitives.ciphers.aead")
+            except ModuleNotFoundError as exc:
+                raise UnsupportedInputError(
+                    "Encrypted linkage vault format requires optional 'cryptography' "
+                    "(install with 'pip install cryptography')."
+                ) from exc
+
+    policy = DeidPolicy(
+        retain_modified_dates=bool(args.retain_modified_dates),
+        retain_patient_characteristics=bool(args.retain_patient_characteristics),
+        retain_device_identity=bool(args.retain_device_identity),
+        clean_descriptors=bool(args.clean_descriptors),
+        pixel_phi_verified=bool(args.pixel_phi_verified),
+    )
+    registry = PseudonymRegistry(
+        date_shift_min_days=policy.date_shift_min_days,
+        date_shift_max_days=policy.date_shift_max_days,
+        seed=args.seed,
+    )
+
+    out_root.parent.mkdir(parents=True, exist_ok=True)
+    staging_root = Path(tempfile.mkdtemp(prefix=".pynumbra_deid_", dir=out_root.parent))
+    wrote_vault_path: Path | None = None
+    existed_vault_before = bool(vault_target is not None and vault_target.exists())
+
+    try:
+        emitted_files: dict[str, str] = {}
+        all_findings: list[Finding] = []
+        extra_canaries: list[str] = []
+        dicom_res: DicomDeidResult | None = None
+        tabular_summaries: list[TabularDeidResult] = []
+
+        if args.dicom_in is not None:
+            dicom_out = staging_root / "dicom"
+            dicom_res = deidentify_dicom_directory(
+                args.dicom_in,
+                dicom_out,
+                registry=registry,
+                policy=policy,
+                quarantine_dir=q_dir,
+                recursive=bool(args.recursive),
+                overwrite=True,
+            )
+            for rel_name, digest in dicom_res.emitted_files.items():
+                emitted_files[f"dicom/{rel_name}"] = digest
+            all_findings.extend(dicom_res.findings)
+            extra_canaries.extend(dicom_res.raw_canary_tokens)
+
+        if args.csv_in is not None:
+            tab_out_dir = staging_root / "tabular"
+            tab_out_dir.mkdir(parents=True, exist_ok=True)
+            tab_out_file = tab_out_dir / "table_01.csv"
+            tab_cfg = TabularDeidConfig(
+                patient_col=args.patient_col,
+                id_cols=_parse_optional_col_list(str(args.id_cols)),
+                date_cols=_parse_optional_col_list(str(args.date_cols)),
+                age_col=args.age_col,
+                zip_col=args.zip_col,
+                drop_cols=_parse_optional_col_list(str(args.drop_cols)),
+                free_text_cols=_parse_optional_col_list(str(args.free_text_cols)),
+                allow_free_text_cols=_parse_optional_col_list(str(args.allow_free_text_cols)),
+                date_mode=args.date_mode,
+                index_date_col=args.index_date_col,
+            )
+            tab_res = deidentify_tabular_csv(
+                args.csv_in,
+                tab_out_file,
+                registry=registry,
+                config=tab_cfg,
+                overwrite=True,
+            )
+            tabular_summaries.append(tab_res)
+            emitted_files["tabular/table_01.csv"] = tab_res.sha256
+            all_findings.extend(tab_res.findings)
+
+        vault_mode: str = "none"
+        vault_digest: str | None = None
+        if vault_target is not None:
+            vault_mode = str(args.vault_format)
+            wrote_vault_path, vault_digest, vault_findings = registry.save_vault(
+                vault_target,
+                vault_format=args.vault_format,
+                passphrase=passphrase,
+                input_dirs=input_boundaries,
+                output_dir=out_root,
+                quarantine_dir=q_dir,
+                overwrite=bool(args.overwrite),
+            )
+            all_findings.extend(vault_findings)
+
+        receipt = build_deid_receipt(
+            policy=policy,
+            registry=registry,
+            emitted_files=emitted_files,
+            n_cases=dicom_res.n_cases if dicom_res is not None else 0,
+            n_series=dicom_res.n_series if dicom_res is not None else 0,
+            tags_stripped=dicom_res.tags_stripped if dicom_res is not None else 0,
+            tags_remapped=dicom_res.tags_remapped if dicom_res is not None else 0,
+            private_tags_stripped=(dicom_res.private_tags_stripped if dicom_res is not None else 0),
+            overlay_groups_stripped=(
+                dicom_res.overlay_groups_stripped if dicom_res is not None else 0
+            ),
+            curve_groups_stripped=(dicom_res.curve_groups_stripped if dicom_res is not None else 0),
+            quarantined_items=dicom_res.quarantined_items if dicom_res is not None else (),
+            tabular_summaries=tabular_summaries,
+            vault_mode=cast(Any, vault_mode),
+            vault_digest=vault_digest,
+            findings=all_findings,
+            extra_forbidden_terms=extra_canaries,
+            patient_identity_removed=(
+                dicom_res.patient_identity_removed if dicom_res is not None else None
+            ),
+        )
+        write_deid_receipt(receipt, staging_root / "deid_receipt.json", overwrite=True)
+
+        if out_root.exists():
+            backup = Path(tempfile.mkdtemp(prefix=f".{out_root.name}.bak.", dir=out_root.parent))
+            backup.rmdir()
+            out_root.rename(backup)
+            try:
+                staging_root.rename(out_root)
+            except Exception:
+                if backup.exists() and not out_root.exists():
+                    backup.rename(out_root)
+                raise
+            shutil.rmtree(backup, ignore_errors=True)
+        else:
+            staging_root.rename(out_root)
+    except Exception:
+        if staging_root.exists():
+            shutil.rmtree(staging_root, ignore_errors=True)
+        if wrote_vault_path is not None and not existed_vault_before and wrote_vault_path.exists():
+            wrote_vault_path.unlink(missing_ok=True)
+        raise
+
+    if args.json:
+        sys.stdout.write(receipt.to_json())
+    else:
+        print(
+            f"De-identification {receipt.status}: patients={receipt.n_patients}, "
+            f"cases={receipt.n_cases}, series={receipt.n_series}, files={receipt.n_files}, "
+            f"quarantined={len(receipt.quarantined_items)}, "
+            f"(0012,0062)={receipt.patient_identity_removed}, vault_mode={receipt.vault_mode}"
+        )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the PyNumbra command-line interface and return an integer exit status."""
     parser = _build_parser()
@@ -2921,6 +3309,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_studio(args)
         if args.command == "report":
             return _handle_report(args)
+        if args.command == "deid":
+            return _handle_deid(args)
     except PyNumbraError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3

@@ -12,6 +12,7 @@ from pynumbra.imaging.datasets import (
     load_cohort_csv,
     load_openkbp_case_csv,
 )
+from pynumbra.imaging.deid import DicomDeidResult, deidentify_dicom_directory
 from pynumbra.imaging.dicom_discovery import (
     CT_IMAGE_STORAGE_UID,
     MR_IMAGE_STORAGE_UID,
@@ -84,6 +85,7 @@ __all__ = [
     "AlignedRTVolume",
     "CBioportalCohort",
     "CTSeries",
+    "DicomDeidResult",
     "DicomSegment",
     "DicomSegmentation",
     "DicomSeriesSummary",
@@ -105,6 +107,7 @@ __all__ = [
     "align_rt_volume",
     "build_case_manifest",
     "build_synthetic_ct_datasets",
+    "deidentify_dicom_directory",
     "discover_dicom_series",
     "download_tcia_manifest",
     "export_for_slicer",
