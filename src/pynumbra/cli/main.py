@@ -2724,6 +2724,7 @@ def _render_report_figures(
     ctx: dict[str, Any],
 ) -> dict[str, Path]:
     """Render journal-ready publication figures for sections present in ``report``."""
+    from pynumbra.artifacts.privacy_gate import audit_export_privacy
     from pynumbra.viz.publication import (
         plot_calibration_publication,
         plot_decision_curve_publication,
@@ -2734,6 +2735,16 @@ def _render_report_figures(
     formats = tuple(ctx.get("figure_formats", ("svg", "pdf", "png")))
     preset = str(ctx.get("journal_preset", "single_column"))
     small_cell_k = int(ctx.get("small_cell_k", 5))
+    raw_privacy_cfg = ctx.get("privacy_config")
+    privacy_cfg = raw_privacy_cfg if isinstance(raw_privacy_cfg, PrivacyGateConfig) else None
+
+    def _privacy_checker(texts: Sequence[str]) -> None:
+        audit_export_privacy(
+            strings=texts,
+            config=privacy_cfg,
+            strict=privacy_cfg.strict if privacy_cfg is not None else True,
+        )
+
     written: dict[str, Path] = {}
 
     if "calibration" in report.sections:
@@ -2741,6 +2752,7 @@ def _render_report_figures(
             report.sections["calibration"],
             preset=preset,
             small_cell_k=small_cell_k,
+            privacy_checker=_privacy_checker,
             output_dir=figures_dir,
             name="calibration",
             formats=formats,
@@ -2753,6 +2765,7 @@ def _render_report_figures(
             report.sections["survival_calibration"],
             preset=preset,
             small_cell_k=small_cell_k,
+            privacy_checker=_privacy_checker,
             output_dir=figures_dir,
             name="survival_calibration",
             formats=formats,
@@ -2764,6 +2777,7 @@ def _render_report_figures(
         plot_decision_curve_publication(
             report.sections["decision_curve"],
             preset=preset,
+            privacy_checker=_privacy_checker,
             output_dir=figures_dir,
             name="decision_curve",
             formats=formats,
@@ -2775,6 +2789,7 @@ def _render_report_figures(
         plot_decision_curve_publication(
             report.sections["survival_decision_curve"],
             preset=preset,
+            privacy_checker=_privacy_checker,
             output_dir=figures_dir,
             name="survival_decision_curve",
             formats=formats,
@@ -2787,7 +2802,8 @@ def _render_report_figures(
     if "signal_audit" in report.sections and report.sections["signal_audit"].get("feature_reports"):
         plot_signal_audit_dotplot(
             report.sections["signal_audit"],
-            preset="double_column",
+            preset=preset,
+            privacy_checker=_privacy_checker,
             output_dir=figures_dir,
             name="signal_audit",
             formats=formats,
@@ -2799,6 +2815,7 @@ def _render_report_figures(
         plot_risk_coverage_publication(
             report.sections["risk_coverage"],
             preset=preset,
+            privacy_checker=_privacy_checker,
             output_dir=figures_dir,
             name="risk_coverage",
             formats=formats,

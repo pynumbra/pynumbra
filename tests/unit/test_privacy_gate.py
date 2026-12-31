@@ -203,6 +203,16 @@ def test_audit_export_privacy_pseudonyms_phi_keys_files_and_warnings(tmp_path: P
     with pytest.raises(ContractViolationError, match="privacy_non_pseudonymous_id"):
         audit_export_privacy({"patient_id": "JohnSmith_99"}, strict=True)
 
+    # CA-006: non-string scalar IDs under pseudonym_id_keys are blocked without echoing value.
+    for bad_id in (9876543, 123.45, True):
+        with pytest.raises(ContractViolationError, match="privacy_non_pseudonymous_id") as exc_num:
+            audit_export_privacy({"patient_id": bad_id}, strict=True)
+        assert str(bad_id) not in str(exc_num.value)
+    with pytest.raises(ContractViolationError, match="privacy_non_pseudonymous_id") as exc_list:
+        audit_export_privacy({"case_id": [1001, 1002]}, strict=True)
+    assert "1001" not in str(exc_list.value)
+    assert "1002" not in str(exc_list.value)
+
     # Raw DICOM PHI key is blocked without echoing value.
     with pytest.raises(ContractViolationError, match="privacy_phi_key_detected") as exc_phi:
         audit_export_privacy({"PatientID": "PAT_0001"}, strict=True)

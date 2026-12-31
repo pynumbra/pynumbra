@@ -154,6 +154,102 @@ def test_build_table1_feature_table_and_smd_math() -> None:
     assert rows_raw["stage: early"][2] == "2 (33.3%)"
     assert t1_raw.findings == ()
 
+    # CA-001: sibling percentages omitted when a row/column has a suppressed small cell.
+    assert rows_by_key["stage: early"][3] == "6"
+    assert "%" not in rows_by_key["stage: late"][2]
+    assert "%" not in rows_by_key["  Missing (biomarker)"][1]
+    assert t1.suppressed_cell_count >= 2
+
+    # CA-004: LaTeX \label emits literal underscores without \_.
+    t1_tex = t1.to_latex()
+    assert r"\label{tab:table1_cohort_summary}" in t1_tex
+    assert r"\label{tab:table1\_cohort\_summary}" not in t1_tex
+    with pytest.raises(ContractViolationError, match="LaTeX label"):
+        t1.to_latex(label="bad label$")
+
+    # CA-001 & CA-009: CohortAuditResult suppresses small implied missingness rates,
+    # omits sibling percentages in columns with suppressed cells, shows per-site N,
+    # and computes weighted_mean over valid finite-mean sites only.
+    ca_rows = [
+        CohortRow(
+            case_id=f"CASE_{i:02d}",
+            patient_id=f"PAT_{i:02d}",
+            site_id="SITE_A",
+            label=(0 if i == 0 else 1),
+            metadata={"age": (None if i == 0 else float(50 + i))},
+        )
+        for i in range(20)
+    ] + [
+        CohortRow(
+            case_id=f"CASE_{20 + i:02d}",
+            patient_id=f"PAT_{20 + i:02d}",
+            site_id="SITE_B",
+            label=(0 if i == 0 else 1),
+            metadata={"age": float(60 + i)},
+        )
+        for i in range(3)
+    ]
+    ca_audit = audit_cohort_integrity(ca_rows)
+    t1_ca = build_table1_cohort_summary(ca_audit, small_cell_k=5)
+    ca_by_key = {r[0]: r for r in t1_ca.rows}
+    assert ca_by_key["Samples (N)"][2] == "20"
+    assert ca_by_key["Samples (N)"][3] == "<5"
+    assert ca_by_key["Class: 0"][2] == "<5"
+    assert ca_by_key["Class: 1"][2] == "19"  # no "(95.0%)" back-calculation leak
+    assert ca_by_key["Missing: age"][1] == "<5"
+    assert ca_by_key["Missing: age"][2] == "<5"
+    assert "5.0%" not in ca_by_key["Missing: age"][2]
+    assert "4.3%" not in ca_by_key["Missing: age"][1]
+
+    # CA-008: categorical missingness routes through suppress_small_cells with findings.
+    t1_cat_miss = build_table1_cohort_summary(
+        {
+            "continuous": {"x": list(range(12))},
+            "categorical": {"stage": [None, *(["early"] * 5), *(["late"] * 6)]},
+            "site_ids": ["SITE_A"] * 6 + ["SITE_B"] * 6,
+        },
+        small_cell_k=5,
+    )
+    cm_by_key = {r[0]: r for r in t1_cat_miss.rows}
+    assert cm_by_key["  Missing (stage)"][2] == "<5"
+    assert any(f.code == "privacy_small_cell_suppressed" for f in t1_cat_miss.findings)
+    assert any(f.code == "privacy_complementary_suppression_risk" for f in t1_cat_miss.findings)
+
+    # CA-009: weighted_mean ignores sites whose mean is None/non-finite.
+    t1_wm = build_table1_cohort_summary(
+        {
+            "sites": ["SITE_A", "SITE_B"],
+            "n_rows": 20,
+            "n_unique_patients": 20,
+            "numeric_covariate_shift": {
+                "score": {
+                    "site_stats": {
+                        "SITE_A": {
+                            "n_finite": 10,
+                            "mean": 4.0,
+                            "median": 4.0,
+                            "iqr": 1.0,
+                            "std": 1.0,
+                        },
+                        "SITE_B": {
+                            "n_finite": 10,
+                            "mean": None,
+                            "median": None,
+                            "iqr": None,
+                            "std": None,
+                        },
+                    },
+                    "max_abs_smd": None,
+                }
+            },
+            "overall_missingness": {"score": 0.5},
+            "site_missingness": {"SITE_A": {"score": 0.0}, "SITE_B": {"score": 1.0}},
+        },
+        small_cell_k=5,
+    )
+    wm_row = {r[0]: r for r in t1_wm.rows}["score"]
+    assert wm_row[1] == "mean 4.00 (n=10)"
+
     # CohortAuditResult direct input in all continuous formats.
     audit_rows = [
         CohortRow(

@@ -244,11 +244,12 @@ def test_publish_audit_bundle_end_to_end_and_fail_closed(tmp_path: Path) -> None
         title="Table 1",
         headers=("Characteristic", "Overall", "SITE_A", "SITE_B"),
         rows=(("Cat", "12", "<5", "10"),),
+        suppressed_cell_count=3,
         findings=(
             Finding(
                 code="privacy_small_cell_suppressed",
                 severity="info",
-                message="Suppressed 1 small cell.",
+                message="Suppressed 3 small cells.",
             ),
             Finding(
                 code="privacy_complementary_suppression_risk",
@@ -265,8 +266,39 @@ def test_publish_audit_bundle_end_to_end_and_fail_closed(tmp_path: Path) -> None
         table2=extra_tbl,
         skip_figures=True,
     )
-    assert res_comp.privacy_gate.suppressed_cells == 1
+    # CA-005: exact suppressed_cell_count (3), NOT Finding count (1).
+    assert res_comp.privacy_gate.suppressed_cells == 3
     assert res_comp.privacy_gate.complementary_risk_count == 1
+
+    # CA-005: conflicting small_cell_k vs privacy_config.small_cell_k fails loudly.
+    with pytest.raises(InputError, match="Conflicting small_cell_k"):
+        publish_audit_bundle(
+            report,
+            tmp_path / "bundle_conflict_k",
+            small_cell_k=5,
+            privacy_config=PrivacyGateConfig(small_cell_k=10, strict=True),
+            skip_figures=True,
+        )
+    # Omitting small_cell_k inherits privacy_config.small_cell_k consistently everywhere.
+    out_cfg_k = tmp_path / "bundle_cfg_k"
+    res_cfg_k = publish_audit_bundle(
+        report,
+        out_cfg_k,
+        privacy_config=PrivacyGateConfig(small_cell_k=8, strict=True),
+        skip_figures=True,
+    )
+    assert res_cfg_k.privacy_gate.small_cell_k == 8
+    assert res_cfg_k.manifest.outputs["small_cell_k"] == 8
+
+    # CA-007: reject NaN/Infinity JSON and boolean n_* count fields in deid_receipt.
+    nan_receipt = tmp_path / "nan_receipt.json"
+    nan_receipt.write_text('{"schema": "pynumbra.deid_receipt", "x": NaN}', encoding="utf-8")
+    with pytest.raises(InputError, match="Non-standard JSON"):
+        load_and_verify_deid_receipt(nan_receipt)
+    with pytest.raises(InputError, match="non-RFC-8259"):
+        load_and_verify_deid_receipt({"schema": "pynumbra.deid_receipt", "x": float("nan")})
+    with pytest.raises(InputError, match="non-negative integer"):
+        load_and_verify_deid_receipt({"schema": "pynumbra.deid_receipt", "n_cases": True})
 
     # _commit_staged_dir rejects file target and overwrite=False on existing directory.
     stage_tmp = tmp_path / "stage_tmp"
@@ -381,6 +413,105 @@ def test_cli_report_publish_bundle_end_to_end(tmp_path: Path) -> None:
             assert (bundle_full / "figures" / f"{stem}.{ext}").exists()
     manifest = json.loads((bundle_full / "run_manifest.json").read_text(encoding="utf-8"))
     assert manifest["outputs"]["deid_receipt_sha256"] == sha256_file(receipt_path)
+
+    # CA-011: exercise survival_calibration, survival_decision_curve, signal_audit,
+    # and risk_coverage branches in _render_report_figures with PrivacyGateConfig & preset.
+    from pynumbra.cli.main import _render_report_figures
+
+    extra_rep = build_audit_report(
+        report_id="rep_figs_all",
+        title="All Figures Report",
+        task_type="survival",
+        survival_calibration={
+            "n_samples": 30,
+            "horizon_time": 12.0,
+            "oe_ratio": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_slope": 1.0,
+            "ipcw_brier_score": 0.15,
+            "bins": [
+                {
+                    "bin_index": 0,
+                    "n_samples": 15,
+                    "mean_predicted_event_probability": 0.2,
+                    "km_observed_event_probability": 0.22,
+                },
+                {
+                    "bin_index": 1,
+                    "n_samples": 15,
+                    "mean_predicted_event_probability": 0.7,
+                    "km_observed_event_probability": 0.68,
+                },
+            ],
+        },
+        survival_decision_curve={
+            "thresholds": [0.1, 0.3, 0.5],
+            "net_benefit_model": [0.25, 0.18, 0.10],
+            "net_benefit_all": [0.20, 0.05, -0.10],
+            "net_benefit_none": [0.0, 0.0, 0.0],
+            "horizon_time": 12.0,
+            "observed_event_probability": 0.35,
+            "censoring_fraction_before_horizon": 0.15,
+        },
+        signal_audit={
+            "n_samples": 30,
+            "feature_reports": [
+                {
+                    "feature_name": "bio_a",
+                    "within_site_auroc": 0.82,
+                    "conditional_site_separability_auroc": 0.52,
+                    "shortcut_tier": "biological_consistent",
+                }
+            ],
+        },
+        extra_sections={
+            "risk_coverage": {
+                "coverages": [0.2, 0.6, 1.0],
+                "risks": [0.05, 0.12, 0.20],
+                "aurc": 0.13,
+                "n_samples": 30,
+            }
+        },
+    )
+    all_fig_dir = tmp_path / "all_figs"
+    all_fig_dir.mkdir()
+    rendered = _render_report_figures(
+        all_fig_dir,
+        extra_rep,
+        {
+            "figure_formats": ("svg",),
+            "journal_preset": "single_column",
+            "small_cell_k": 5,
+            "privacy_config": PrivacyGateConfig(small_cell_k=5, strict=True),
+        },
+    )
+    assert set(rendered) == {
+        "survival_calibration.svg",
+        "survival_decision_curve.svg",
+        "signal_audit.svg",
+        "risk_coverage.svg",
+    }
+    # Caller's journal_preset is honored (single_column ~ 85 mm = 241 pt, not ~ 493 pt).
+    import re
+
+    sig_svg = (all_fig_dir / "signal_audit.svg").read_text(encoding="utf-8")
+    width_match = re.search(r'width="([0-9.]+)pt"', sig_svg)
+    assert width_match is not None
+    assert float(width_match.group(1)) < 400.0
+    # PrivacyGateConfig extra_forbidden_terms blocks forbidden text inside _render_report_figures.
+    with pytest.raises(ContractViolationError, match="privacy_forbidden_term_detected"):
+        _render_report_figures(
+            all_fig_dir,
+            extra_rep,
+            {
+                "figure_formats": ("svg",),
+                "journal_preset": "single_column",
+                "small_cell_k": 5,
+                "privacy_config": PrivacyGateConfig(
+                    small_cell_k=5, strict=True, extra_forbidden_terms=("bio_a",)
+                ),
+            },
+        )
 
 
 def test_blocked_optional_imports_pure_numpy_smoke(tmp_path: Path) -> None:

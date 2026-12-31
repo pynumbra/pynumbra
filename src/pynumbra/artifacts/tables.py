@@ -15,6 +15,7 @@ import importlib
 import io
 import math
 import os
+import re
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ TableFormat = Literal["csv", "md", "tex", "docx"]
 
 _VALID_TABLE_FORMATS: frozenset[str] = frozenset({"csv", "md", "tex", "docx"})
 _VALID_CONTINUOUS_FORMATS: frozenset[str] = frozenset({"median_iqr", "mean_sd", "both"})
+_LATEX_LABEL_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 
 _LATEX_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("\\", r"\textbackslash{}"),
@@ -257,6 +259,7 @@ class PublicationTable:
     caption: str = ""
     small_cell_k: int = 5
     findings: tuple[Finding, ...] = ()
+    suppressed_cell_count: int = 0
 
     def __post_init__(self) -> None:
         """Validate identifier, header width, row rectangularity, and tuple immutability."""
@@ -276,6 +279,7 @@ class PublicationTable:
                 )
             norm_rows.append(norm_row)
         _validate_small_cell_k(self.small_cell_k)
+        _validate_small_cell_k(self.suppressed_cell_count)
         object.__setattr__(self, "headers", headers)
         object.__setattr__(self, "rows", tuple(norm_rows))
         object.__setattr__(self, "footnotes", tuple(str(fn) for fn in self.footnotes))
@@ -293,6 +297,7 @@ class PublicationTable:
             "rows": [list(row) for row in self.rows],
             "footnotes": list(self.footnotes),
             "small_cell_k": self.small_cell_k,
+            "suppressed_cell_count": self.suppressed_cell_count,
             "findings": [f.to_dict() for f in self.findings],
         }
 
@@ -336,12 +341,16 @@ class PublicationTable:
         col_spec = column_spec or ("l" + "r" * (n_cols - 1))
         cap_text = escape_latex(self.caption if self.caption else self.title)
         lbl = label if label is not None else f"tab:{self.table_id}"
+        if not _LATEX_LABEL_RE.match(lbl):
+            raise ContractViolationError(
+                f"LaTeX label {lbl!r} must match ^[A-Za-z0-9._:-]+$ without special characters."
+            )
 
         lines = [
             r"\begin{table}[htbp]",
             r"\centering",
             rf"\caption{{{cap_text}}}",
-            rf"\label{{{escape_latex(lbl)}}}",
+            rf"\label{{{lbl}}}",
             rf"\begin{{tabular}}{{{col_spec}}}",
             r"\toprule",
             " & ".join(escape_latex(h) for h in self.headers) + r" \\",
@@ -519,35 +528,68 @@ def _extract_cohort_audit_table1(
     rows: list[tuple[str, ...]] = []
     findings: list[Finding] = []
     suppressed_total = 0
+    pct_omitted = False
 
     def _pad(row: list[str]) -> tuple[str, ...]:
         while len(row) < len(headers):
             row.append("")
         return tuple(row)
 
-    # Overview sample rows.
-    rows.append(_pad(["Samples (N)", _fmt_count(n_rows, small_cell_k)]))
+    # Infer per-site sample counts when available (used for Samples row and missingness counts).
+    site_n_map: dict[str, int] = {}
+    if site_class_counts:
+        for s in sites:
+            s_counts = site_class_counts.get(s)
+            if s_counts:
+                site_n_map[s] = sum(int(v) for v in s_counts.values())
+
+    cov_shift = cast(Mapping[str, Mapping[str, Any]], audit_map.get("numeric_covariate_shift", {}))
+    site_miss_raw = cast(Mapping[str, Mapping[str, Any]], audit_map.get("site_missingness", {}))
+    for s in sites:
+        if s in site_n_map:
+            continue
+        for field_name, entry in cov_shift.items():
+            st = cast(Mapping[str, Mapping[str, Any]], entry.get("site_stats", {})).get(s)
+            m_rate = _to_float_or_none(site_miss_raw.get(s, {}).get(field_name))
+            if st and m_rate is not None and 0.0 <= m_rate < 1.0:
+                n_fin = int(st.get("n_finite", 0))
+                if n_fin > 0:
+                    site_n_map[s] = round(n_fin / (1.0 - m_rate))
+                    break
+
+    # Overview sample rows (with per-site N when known).
+    if stratified and all(s in site_n_map for s in sites):
+        site_ns = [site_n_map[s] for s in sites]
+        n_supp = suppress_small_cells(
+            [site_ns],
+            small_cell_k=small_cell_k,
+            row_totals=[n_rows],
+            row_labels=["Samples (N)"],
+            col_labels=sites,
+        )
+        suppressed_total += n_supp.n_primary_suppressed
+        findings.extend(n_supp.findings)
+        rows.append(_pad(["Samples (N)", _fmt_count(n_rows, small_cell_k), *n_supp.rows[0]]))
+    else:
+        rows.append(_pad(["Samples (N)", _fmt_count(n_rows, small_cell_k)]))
     rows.append(_pad(["Unique patients (N)", _fmt_count(n_patients, small_cell_k)]))
 
     # Numeric covariate shift summaries.
-    cov_shift = cast(Mapping[str, Mapping[str, Any]], audit_map.get("numeric_covariate_shift", {}))
     for field_name in sorted(cov_shift):
         entry = cov_shift[field_name]
         site_stats = cast(Mapping[str, Mapping[str, Any]], entry.get("site_stats", {}))
         overall_text = "N/A"
         if site_stats:
-            total_n = sum(int(s.get("n_finite", 0)) for s in site_stats.values())
-            if total_n > 0:
-                weighted_mean = (
-                    sum(
-                        float(s["mean"]) * int(s.get("n_finite", 0))
-                        for s in site_stats.values()
-                        if _is_finite_number(s.get("mean"))
-                    )
-                    / total_n
-                )
+            valid_entries = [
+                (float(s["mean"]), int(s.get("n_finite", 0)))
+                for s in site_stats.values()
+                if _is_finite_number(s.get("mean")) and int(s.get("n_finite", 0)) > 0
+            ]
+            valid_n = sum(n for _, n in valid_entries)
+            if valid_n > 0:
+                weighted_mean = sum(m * n for m, n in valid_entries) / valid_n
                 overall_text = (
-                    f"mean {weighted_mean:.{decimals}f} (n={_fmt_count(total_n, small_cell_k)})"
+                    f"mean {weighted_mean:.{decimals}f} (n={_fmt_count(valid_n, small_cell_k)})"
                 )
         row_cells = [field_name, overall_text]
         if stratified:
@@ -579,6 +621,7 @@ def _extract_cohort_audit_table1(
         rows.append(_pad(row_cells))
 
     # Categorical site_class_counts with small-cell & complementary suppression check.
+    pct_omitted = False
     if site_class_counts:
         all_labels = sorted({str(lbl) for counts in site_class_counts.values() for lbl in counts})
         site_order = sites if stratified else sorted(site_class_counts)
@@ -602,14 +645,33 @@ def _extract_cohort_audit_table1(
         suppressed_total += supp.n_primary_suppressed
         findings.extend(supp.findings)
         total_overall = sum(row_totals)
+        row_has_supp = [
+            any(supp.rows[r][c].startswith("<") for c in range(len(site_order)))
+            or (small_cell_k > 0 and 0 < row_totals[r] < small_cell_k)
+            for r in range(len(all_labels))
+        ]
+        col_has_supp = [
+            any(supp.rows[r][c].startswith("<") for r in range(len(all_labels)))
+            or (small_cell_k > 0 and 0 < col_totals[c] < small_cell_k)
+            for c in range(len(site_order))
+        ]
+        any_supp_table = any(row_has_supp) or any(col_has_supp)
         for r_idx, lbl in enumerate(all_labels):
-            overall_cell = _fmt_count_pct(row_totals[r_idx], total_overall, small_cell_k)
+            if row_has_supp[r_idx] or (not stratified and any_supp_table):
+                overall_cell = _fmt_count(row_totals[r_idx], small_cell_k)
+                pct_omitted = True
+            else:
+                overall_cell = _fmt_count_pct(row_totals[r_idx], total_overall, small_cell_k)
             row_cells = [f"Class: {lbl}", overall_cell]
             if stratified:
                 for c_idx, _site in enumerate(site_order):
                     raw_c = matrix[r_idx][c_idx]
                     if supp.rows[r_idx][c_idx].startswith("<"):
                         row_cells.append(supp.rows[r_idx][c_idx])
+                    elif col_has_supp[c_idx] or row_has_supp[r_idx]:
+                        # Omit percentage so masked counts/totals cannot be recovered by n/pct.
+                        row_cells.append(str(raw_c))
+                        pct_omitted = True
                     else:
                         denom = col_totals[c_idx]
                         row_cells.append(
@@ -617,18 +679,86 @@ def _extract_cohort_audit_table1(
                         )
             rows.append(_pad(row_cells))
 
-    # Missingness summary.
+    # Missingness summary (suppress small implied counts and block rate back-calculation).
     if include_missingness:
         overall_miss = cast(Mapping[str, Any], audit_map.get("overall_missingness", {}))
-        site_miss = cast(Mapping[str, Mapping[str, Any]], audit_map.get("site_missingness", {}))
+        site_miss = site_miss_raw
         for field_name in sorted(overall_miss):
             rate = _to_float_or_none(overall_miss.get(field_name))
-            ov_str = f"{100.0 * rate:.1f}%" if rate is not None else "N/A"
-            row_cells = [f"Missing: {field_name}", ov_str]
+            ov_count: int | None = (
+                round(rate * n_rows) if (rate is not None and n_rows > 0) else None
+            )
+            ov_small = small_cell_k > 0 and ov_count is not None and 0 < ov_count < small_cell_k
+
+            site_counts_m: list[int | None] = []
             if stratified:
                 for s in sites:
                     s_rate = _to_float_or_none(site_miss.get(s, {}).get(field_name))
-                    row_cells.append(f"{100.0 * s_rate:.1f}%" if s_rate is not None else "N/A")
+                    s_n = site_n_map.get(s)
+                    if s_rate is not None and s_n is not None and s_n > 0:
+                        site_counts_m.append(round(s_rate * s_n))
+                    else:
+                        site_counts_m.append(None)
+
+            m_supp_rows: tuple[str, ...] | None = None
+            row_has_m_supp = ov_small
+            if stratified and all(c is not None for c in site_counts_m):
+                non_null_counts = [int(c) for c in site_counts_m if c is not None]
+                m_supp = suppress_small_cells(
+                    [non_null_counts],
+                    small_cell_k=small_cell_k,
+                    row_totals=[ov_count] if ov_count is not None else None,
+                    row_labels=[f"Missing: {field_name}"],
+                    col_labels=sites,
+                )
+                suppressed_total += m_supp.n_primary_suppressed
+                findings.extend(m_supp.findings)
+                m_supp_rows = m_supp.rows[0]
+                row_has_m_supp = row_has_m_supp or m_supp.n_primary_suppressed > 0
+            elif ov_small:
+                suppressed_total += 1
+                findings.append(
+                    Finding(
+                        code="privacy_small_cell_suppressed",
+                        severity="info",
+                        message=(
+                            f"Suppressed small missingness cell for '{field_name}' "
+                            f"as '<{small_cell_k}'."
+                        ),
+                    )
+                )
+
+            if ov_small:
+                ov_str = f"<{small_cell_k}"
+            elif rate is None:
+                ov_str = "N/A"
+            elif row_has_m_supp and ov_count is not None:
+                ov_str = str(ov_count)
+                pct_omitted = True
+            else:
+                ov_str = f"{100.0 * rate:.1f}%"
+
+            row_cells = [f"Missing: {field_name}", ov_str]
+            if stratified:
+                for c_idx, s in enumerate(sites):
+                    s_rate = _to_float_or_none(site_miss.get(s, {}).get(field_name))
+                    if s_rate is None:
+                        row_cells.append("N/A")
+                    elif m_supp_rows is not None:
+                        cell_tok = m_supp_rows[c_idx]
+                        if cell_tok.startswith("<"):
+                            row_cells.append(cell_tok)
+                        elif row_has_m_supp:
+                            row_cells.append(cell_tok)
+                            pct_omitted = True
+                        else:
+                            row_cells.append(f"{100.0 * s_rate:.1f}%")
+                    elif small_cell_k > 0 and s_rate > 0.0:
+                        # Fail closed when per-site denominator is unknown.
+                        row_cells.append("suppressed")
+                        pct_omitted = True
+                    else:
+                        row_cells.append(f"{100.0 * s_rate:.1f}%")
             rows.append(_pad(row_cells))
 
     footnotes = [
@@ -641,6 +771,11 @@ def _extract_cohort_audit_table1(
         ),
         "Research use only; not a medical device or clinical decision-support tool.",
     ]
+    if pct_omitted:
+        footnotes.append(
+            "Percentages omitted in rows or columns containing suppressed small cells "
+            "to prevent back-calculation."
+        )
     if suppressed_total > 0:
         footnotes.append(f"Primary small cells suppressed: {suppressed_total}.")
 
@@ -653,6 +788,7 @@ def _extract_cohort_audit_table1(
         footnotes=tuple(footnotes),
         small_cell_k=small_cell_k,
         findings=tuple(findings),
+        suppressed_cell_count=suppressed_total,
     )
 
 
@@ -692,6 +828,7 @@ def _build_table1_from_arrays(
     rows: list[tuple[str, ...]] = []
     findings: list[Finding] = []
     suppressed_total = 0
+    pct_omitted = False
 
     def _pad(cells: list[str]) -> tuple[str, ...]:
         while len(cells) < len(headers):
@@ -737,10 +874,7 @@ def _build_table1_from_arrays(
         if include_missingness:
             n_miss = int(np.count_nonzero(~np.isfinite(arr)))
             if n_miss > 0:
-                miss_cells = [
-                    f"  Missing ({var_name})",
-                    _fmt_count_pct(n_miss, n_samples, small_cell_k),
-                ]
+                ov_small = small_cell_k > 0 and 0 < n_miss < small_cell_k
                 if stratified and site_arr is not None:
                     site_miss = [
                         int(np.count_nonzero(~np.isfinite(arr[site_arr == s]))) for s in sites
@@ -754,17 +888,45 @@ def _build_table1_from_arrays(
                     )
                     suppressed_total += m_supp.n_primary_suppressed
                     findings.extend(m_supp.findings)
+                    row_has_m_supp = ov_small or m_supp.n_primary_suppressed > 0
+                    ov_cell = (
+                        _fmt_count(n_miss, small_cell_k)
+                        if row_has_m_supp
+                        else _fmt_count_pct(n_miss, n_samples, small_cell_k)
+                    )
+                    if row_has_m_supp:
+                        pct_omitted = True
+                    miss_cells = [f"  Missing ({var_name})", ov_cell]
                     for c_idx, s in enumerate(sites):
                         denom = int(np.count_nonzero(site_arr == s))
                         raw_m = site_miss[c_idx]
                         if m_supp.rows[0][c_idx].startswith("<"):
                             miss_cells.append(m_supp.rows[0][c_idx])
+                        elif row_has_m_supp:
+                            miss_cells.append(str(raw_m))
                         else:
                             miss_cells.append(
                                 f"{raw_m} ({100.0 * raw_m / denom:.1f}%)"
                                 if denom > 0
                                 else "0 (0.0%)"
                             )
+                else:
+                    if ov_small:
+                        suppressed_total += 1
+                        findings.append(
+                            Finding(
+                                code="privacy_small_cell_suppressed",
+                                severity="info",
+                                message=(
+                                    f"Suppressed small missingness cell for '{var_name}' "
+                                    f"as '<{small_cell_k}'."
+                                ),
+                            )
+                        )
+                    miss_cells = [
+                        f"  Missing ({var_name})",
+                        _fmt_count_pct(n_miss, n_samples, small_cell_k),
+                    ]
                 rows.append(_pad(miss_cells))
 
     # Categorical variables.
@@ -809,15 +971,33 @@ def _build_table1_from_arrays(
                 )
                 suppressed_total += supp.n_primary_suppressed
                 findings.extend(supp.findings)
+                row_has_supp = [
+                    any(supp.rows[r][c].startswith("<") for c in range(len(sites)))
+                    or (small_cell_k > 0 and 0 < row_totals[r] < small_cell_k)
+                    for r in range(len(levels))
+                ]
+                col_has_supp = [
+                    any(supp.rows[r][c].startswith("<") for r in range(len(levels)))
+                    or (small_cell_k > 0 and 0 < col_totals[c] < small_cell_k)
+                    for c in range(len(sites))
+                ]
                 for r_idx, lvl in enumerate(levels):
-                    row_cells = [
-                        f"{cat_name}: {lvl}",
-                        _fmt_count_pct(row_totals[r_idx], n_samples - n_miss, small_cell_k),
-                    ]
+                    if row_has_supp[r_idx]:
+                        ov_cell = _fmt_count(row_totals[r_idx], small_cell_k)
+                        pct_omitted = True
+                    else:
+                        ov_cell = _fmt_count_pct(
+                            row_totals[r_idx], n_samples - n_miss, small_cell_k
+                        )
+                    row_cells = [f"{cat_name}: {lvl}", ov_cell]
                     for c_idx, _s in enumerate(sites):
                         raw_c = matrix[r_idx][c_idx]
                         if supp.rows[r_idx][c_idx].startswith("<"):
                             row_cells.append(supp.rows[r_idx][c_idx])
+                        elif col_has_supp[c_idx] or row_has_supp[r_idx]:
+                            # Omit percentage so masked counts/totals cannot be recovered by n/pct.
+                            row_cells.append(str(raw_c))
+                            pct_omitted = True
                         else:
                             denom = col_totals[c_idx]
                             row_cells.append(
@@ -827,8 +1007,9 @@ def _build_table1_from_arrays(
                             )
                     rows.append(_pad(row_cells))
         else:
-            for lvl in levels:
-                cnt = sum(1 for v in norm_vals if v == lvl)
+            lvl_counts = [sum(1 for v in norm_vals if v == lvl) for lvl in levels]
+            any_cat_supp = small_cell_k > 0 and any(0 < cnt < small_cell_k for cnt in lvl_counts)
+            for lvl, cnt in zip(levels, lvl_counts, strict=True):
                 if small_cell_k > 0 and 0 < cnt < small_cell_k:
                     suppressed_total += 1
                     findings.append(
@@ -841,25 +1022,66 @@ def _build_table1_from_arrays(
                             ),
                         )
                     )
-                rows.append(
-                    _pad(
-                        [
-                            f"{cat_name}: {lvl}",
-                            _fmt_count_pct(cnt, n_samples - n_miss, small_cell_k),
-                        ]
-                    )
-                )
+                if any_cat_supp:
+                    cell_txt = _fmt_count(cnt, small_cell_k)
+                    pct_omitted = True
+                else:
+                    cell_txt = _fmt_count_pct(cnt, n_samples - n_miss, small_cell_k)
+                rows.append(_pad([f"{cat_name}: {lvl}", cell_txt]))
 
         if include_missingness and n_miss > 0:
-            miss_cells = [
-                f"  Missing ({cat_name})",
-                _fmt_count_pct(n_miss, n_samples, small_cell_k),
-            ]
+            ov_small = small_cell_k > 0 and 0 < n_miss < small_cell_k
             if stratified and site_arr is not None:
-                for s in sites:
-                    idxs = [i for i in range(n_samples) if site_arr[i] == s]
-                    m_cnt = sum(1 for i in idxs if norm_vals[i] is None)
-                    miss_cells.append(_fmt_count_pct(m_cnt, len(idxs), small_cell_k))
+                site_cat_miss = [
+                    sum(1 for i in range(n_samples) if site_arr[i] == s and norm_vals[i] is None)
+                    for s in sites
+                ]
+                m_supp = suppress_small_cells(
+                    [site_cat_miss],
+                    small_cell_k=small_cell_k,
+                    row_totals=[n_miss],
+                    row_labels=[f"Missing ({cat_name})"],
+                    col_labels=sites,
+                )
+                suppressed_total += m_supp.n_primary_suppressed
+                findings.extend(m_supp.findings)
+                row_has_m_supp = ov_small or m_supp.n_primary_suppressed > 0
+                ov_cell = (
+                    _fmt_count(n_miss, small_cell_k)
+                    if row_has_m_supp
+                    else _fmt_count_pct(n_miss, n_samples, small_cell_k)
+                )
+                if row_has_m_supp:
+                    pct_omitted = True
+                miss_cells = [f"  Missing ({cat_name})", ov_cell]
+                for c_idx, s in enumerate(sites):
+                    denom = int(np.count_nonzero(site_arr == s))
+                    raw_m = site_cat_miss[c_idx]
+                    if m_supp.rows[0][c_idx].startswith("<"):
+                        miss_cells.append(m_supp.rows[0][c_idx])
+                    elif row_has_m_supp:
+                        miss_cells.append(str(raw_m))
+                    else:
+                        miss_cells.append(
+                            f"{raw_m} ({100.0 * raw_m / denom:.1f}%)" if denom > 0 else "0 (0.0%)"
+                        )
+            else:
+                if ov_small:
+                    suppressed_total += 1
+                    findings.append(
+                        Finding(
+                            code="privacy_small_cell_suppressed",
+                            severity="info",
+                            message=(
+                                f"Suppressed small missingness cell for '{cat_name}' "
+                                f"as '<{small_cell_k}'."
+                            ),
+                        )
+                    )
+                miss_cells = [
+                    f"  Missing ({cat_name})",
+                    _fmt_count_pct(n_miss, n_samples, small_cell_k),
+                ]
             rows.append(_pad(miss_cells))
 
     fmt_desc = {
@@ -877,6 +1099,11 @@ def _build_table1_from_arrays(
         ),
         "Research use only; not a medical device or clinical decision-support tool.",
     ]
+    if pct_omitted:
+        footnotes.append(
+            "Percentages omitted in rows or columns containing suppressed small cells "
+            "to prevent back-calculation."
+        )
     if suppressed_total > 0:
         footnotes.append(f"Primary small cells suppressed: {suppressed_total}.")
 
@@ -889,6 +1116,7 @@ def _build_table1_from_arrays(
         footnotes=tuple(footnotes),
         small_cell_k=small_cell_k,
         findings=tuple(findings),
+        suppressed_cell_count=suppressed_total,
     )
 
 

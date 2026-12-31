@@ -627,6 +627,11 @@ def plot_kaplan_meier_publication(
         raise InputError(f"small_cell_k must be a non-negative integer; got {small_cell_k!r}.")
 
     first = next(iter(curve_map.values()))
+    units = sorted({c.time_unit for c in curve_map.values()})
+    if len(units) > 1:
+        raise ContractViolationError(
+            f"Kaplan-Meier curves must share the same time_unit; got {units}."
+        )
     time_unit = first.time_unit
     fig_title = title or "Kaplan-Meier Survival Curve"
     _check_privacy_texts(
@@ -1015,13 +1020,18 @@ def _axis_orientation_pair(geometry: Any, axis_idx: int) -> tuple[str, str]:
 
 
 def _choose_scale_bar_mm(width_mm: float) -> float:
+    max_bar = width_mm * 0.45
     target = width_mm * 0.22
-    candidates = (1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0)
-    best = candidates[0]
-    for c in candidates:
-        if c <= target:
-            best = c
-    return best
+    candidates = (0.05, 0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0)
+    fitting = [c for c in candidates if c <= max_bar]
+    if not fitting:
+        # Tiny sub-millimeter FOV fallback rounded to 1 significant digit <= 0.45 * width_mm.
+        if width_mm <= 0.0:
+            return 0.0
+        exp = math.floor(math.log10(max_bar))
+        return max(10.0 ** (exp - 1), math.floor(max_bar / (10.0**exp)) * (10.0**exp))
+    preferred = [c for c in fitting if c <= target]
+    return preferred[-1] if preferred else fitting[-1]
 
 
 def plot_slice_montage_publication(
@@ -1060,6 +1070,13 @@ def plot_slice_montage_publication(
         _validate_same_grid(image, mask, "mask")
     if dose is not None:
         _validate_same_grid(image, dose, "dose")
+        dose_arr_full = np.asarray(dose.array, dtype=np.float64)
+        if not bool(np.all(np.isfinite(dose_arr_full))):
+            raise ContractViolationError(
+                "dose volume contains non-finite (NaN or Inf) values; clean before plotting."
+            )
+    else:
+        dose_arr_full = None
     if instances is not None:
         _validate_same_grid(image, instances, "instances")
 
@@ -1096,7 +1113,7 @@ def plot_slice_montage_publication(
             "Axial",
             arr[k, :, :],
             mask.array[k, :, :] if mask else None,
-            dose.array[k, :, :] if dose else None,
+            dose_arr_full[k, :, :] if dose_arr_full is not None else None,
             instances.array[k, :, :] if instances else None,
             sp1,
             sp2,
@@ -1107,7 +1124,7 @@ def plot_slice_montage_publication(
             "Coronal",
             arr[:, j, :],
             mask.array[:, j, :] if mask else None,
-            dose.array[:, j, :] if dose else None,
+            dose_arr_full[:, j, :] if dose_arr_full is not None else None,
             instances.array[:, j, :] if instances else None,
             sp0,
             sp2,
@@ -1118,7 +1135,7 @@ def plot_slice_montage_publication(
             "Sagittal",
             arr[:, :, i],
             mask.array[:, :, i] if mask else None,
-            dose.array[:, :, i] if dose else None,
+            dose_arr_full[:, :, i] if dose_arr_full is not None else None,
             instances.array[:, :, i] if instances else None,
             sp0,
             sp1,
@@ -1126,6 +1143,10 @@ def plot_slice_montage_publication(
             1,
         ),
     )
+
+    global_dose_max = 0.0
+    if dose_arr_full is not None:
+        global_dose_max = max(float(np.max(v[3])) for v in views if v[3] is not None)
 
     colorbar_mappable: Any = None
     colorbar_label = intensity_unit or "Intensity"
@@ -1144,14 +1165,13 @@ def plot_slice_montage_publication(
         if colorbar_mappable is None:
             colorbar_mappable = base_im
 
-        if d_sl is not None and float(np.max(d_sl)) > 0.0:
-            d_max = float(np.max(d_sl))
+        if d_sl is not None and global_dose_max > 0.0:
             dose_im = ax.imshow(
-                np.ma.masked_where(d_sl < 0.1 * d_max, d_sl),
+                np.ma.masked_where(d_sl < 0.1 * global_dose_max, d_sl),
                 cmap="viridis",
                 alpha=0.45,
                 vmin=0.0,
-                vmax=d_max,
+                vmax=global_dose_max,
                 origin="lower",
                 aspect=sp_row / sp_col,
             )
@@ -1191,12 +1211,21 @@ def plot_slice_montage_publication(
         ax.text(0.50, 0.04, row_neg, transform=ax.transAxes, ha="center", va="bottom", **txt_kw)
         ax.text(0.50, 0.96, row_pos, transform=ax.transAxes, ha="center", va="top", **txt_kw)
 
-        # Physical scale bar in mm.
+        # Physical scale bar in mm (label always matches exact drawn patch width).
         fov_col_mm = sl.shape[1] * sp_col
-        bar_mm = (
-            float(scale_bar_mm) if scale_bar_mm is not None else _choose_scale_bar_mm(fov_col_mm)
-        )
-        bar_px = min(bar_mm / sp_col, sl.shape[1] * 0.45)
+        max_drawable_mm = fov_col_mm * 0.84
+        if scale_bar_mm is not None:
+            bar_mm = float(scale_bar_mm)
+            if not math.isfinite(bar_mm) or bar_mm <= 0.0:
+                raise InputError(f"scale_bar_mm must be finite and positive; got {scale_bar_mm!r}.")
+            if bar_mm > max_drawable_mm:
+                raise InputError(
+                    f"scale_bar_mm ({bar_mm:g} mm) exceeds drawable slice width "
+                    f"({max_drawable_mm:.2f} mm for FOV {fov_col_mm:.2f} mm)."
+                )
+        else:
+            bar_mm = _choose_scale_bar_mm(fov_col_mm)
+        bar_px = bar_mm / sp_col
         x0 = sl.shape[1] * 0.08
         y0 = sl.shape[0] * 0.08
         bar_h = max(0.8, sl.shape[0] * 0.025)

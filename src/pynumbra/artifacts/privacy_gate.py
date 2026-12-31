@@ -11,7 +11,6 @@ export. Never echoes raw offending values in violations, findings, or errors.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -736,13 +735,22 @@ def _scan_nested(
     in_id_key: bool = False,
 ) -> int:
     """Recursively scan nested payloads and return count of inspected items."""
-    if value is None or isinstance(value, bool):
+    if value is None:
         return 1
-    if isinstance(value, int):
-        return 1
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            return 1
+    if isinstance(value, (bool, int, float)):
+        if in_id_key and cfg.check_pseudonym_prefixes:
+            violations.append(
+                PrivacyViolation(
+                    code="privacy_non_pseudonymous_id",
+                    location=location,
+                    message=(
+                        "Non-string scalar value detected under identifier key (value redacted)."
+                    ),
+                    severity="error",
+                    count=1,
+                    hard=True,
+                )
+            )
         return 1
     if isinstance(value, str):
         _scan_text_value(value, location, cfg, violations)

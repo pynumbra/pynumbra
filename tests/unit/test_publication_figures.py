@@ -238,6 +238,64 @@ def test_publication_figure_privacy_rejection_and_missing_matplotlib(
         img_ras, center_kji=(2, 4, 6), scale_bar_mm=5.0, preset="double_column"
     )
     assert len(fig_ras.axes) >= 3
+    # CA-002: drawn scale-bar patch width * spacing matches rendered label mm exactly.
+    import re
+
+    for ax_idx, sp_col in ((0, 1.0), (1, 1.0), (2, 1.0)):
+        ax_m = fig_ras.axes[ax_idx]
+        rect = ax_m.patches[0]
+        mm_labels = [t.get_text() for t in ax_m.texts if t.get_text().endswith(" mm")]
+        assert len(mm_labels) == 1
+        parsed_mm = float(re.match(r"^([0-9.]+)\s+mm$", mm_labels[0]).group(1))  # type: ignore[union-attr]
+        assert abs(rect.get_width() * sp_col - parsed_mm) < 1e-6
+
+    # Explicit scale_bar_mm exceeding drawable slice width raises InputError.
+    with pytest.raises(InputError, match="exceeds drawable"):
+        plot_slice_montage_publication(img_ras, scale_bar_mm=50.0)
+    with pytest.raises(InputError, match="finite and positive"):
+        plot_slice_montage_publication(img_ras, scale_bar_mm=0.0)
+
+    # Tiny FOV auto-selects sub-mm scale bar whose label still equals drawn width * sp_col.
+    geom_tiny = SpatialGeometry(
+        shape=(6, 6, 6), affine=np.diag([0.2, 0.2, 0.2, 1.0]), coordinate_system="LPS"
+    )
+    img_tiny = SpatialImage(
+        array=np.linspace(0.0, 1.0, 216, dtype=np.float32).reshape(6, 6, 6),
+        geometry=geom_tiny,
+        intensity_unit="a.u.",
+    )
+    fig_tiny = plot_slice_montage_publication(img_tiny)
+    tiny_rect = fig_tiny.axes[0].patches[0]
+    tiny_lbl = next(t.get_text() for t in fig_tiny.axes[0].texts if t.get_text().endswith(" mm"))
+    tiny_mm = float(re.match(r"^([0-9.]+)\s+mm$", tiny_lbl).group(1))  # type: ignore[union-attr]
+    assert abs(tiny_rect.get_width() * 0.2 - tiny_mm) < 1e-6
+
+    # CA-003: global dose scaling across all 3 views matches colorbar; NaN/Inf fails loudly.
+    dose_diff = np.zeros((8, 12, 12), dtype=np.float32)
+    dose_diff[2, :, :] = 10.0  # Axial slice (k=2) max 10 Gy
+    dose_diff[5, 4, 6] = 60.0  # Coronal (j=4) and Sagittal (i=6) max 60 Gy
+    fig_dose = plot_slice_montage_publication(
+        img_ras,
+        dose=SpatialImage(array=dose_diff, geometry=geom_ras, intensity_unit="Gy"),
+        center_kji=(2, 4, 6),
+    )
+    dose_clims = [ax_d.images[1].get_clim() for ax_d in fig_dose.axes[:3]]
+    assert dose_clims == [(0.0, 60.0), (0.0, 60.0), (0.0, 60.0)]
+    dose_nan = dose_diff.copy()
+    dose_nan[2, 2, 2] = np.nan
+    with pytest.raises(ContractViolationError, match="non-finite"):
+        plot_slice_montage_publication(
+            img_ras,
+            dose=SpatialImage(array=dose_nan, geometry=geom_ras, intensity_unit="Gy"),
+            center_kji=(2, 4, 6),
+        )
+
+    # CA-010: mismatched time_unit across Kaplan-Meier curves fails loudly.
+    km_days = compute_kaplan_meier([1.0, 2.0, 3.0], [1, 0, 1], time_unit="days")
+    km_months = compute_kaplan_meier([1.0, 2.0, 3.0], [1, 0, 1], time_unit="months")
+    with pytest.raises(ContractViolationError, match="time_unit"):
+        plot_kaplan_meier_publication({"A": km_days, "B": km_months})
+
     with pytest.raises(ContractViolationError, match="SpatialImage"):
         plot_slice_montage_publication(object())  # type: ignore[arg-type]
 

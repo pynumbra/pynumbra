@@ -69,6 +69,11 @@ _SAFE_RECEIPT_SUMMARY_KEYS: tuple[str, ...] = (
     "n_patients",
     "vault_digest",
 )
+_RECEIPT_COUNT_KEYS: frozenset[str] = frozenset({"n_cases", "n_series", "n_files", "n_patients"})
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise InputError(f"Non-standard JSON constant {token!r} is not allowed in deid_receipt.")
 
 
 def _write_text_atomic(payload: str, path: Path) -> Path:
@@ -184,13 +189,16 @@ def load_and_verify_deid_receipt(
     payload: Mapping[str, Any]
     if isinstance(receipt, Mapping):
         payload = receipt
-        canonical = json.dumps(
-            dict(payload),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
-        )
+        try:
+            canonical = json.dumps(
+                dict(payload),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+                allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise InputError(f"Invalid non-RFC-8259 value in deid_receipt: {exc}") from exc
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     else:
         path = Path(receipt)
@@ -209,7 +217,7 @@ def load_and_verify_deid_receipt(
         except UnicodeDecodeError as exc:
             raise InputError("deid_receipt file is not valid UTF-8 JSON.") from exc
         try:
-            parsed = json.loads(raw_text)
+            parsed = json.loads(raw_text, parse_constant=_reject_json_constant)
         except json.JSONDecodeError as exc:
             raise InputError(f"Invalid JSON in deid_receipt file: {exc.msg}") from exc
         if not isinstance(parsed, Mapping):
@@ -227,7 +235,13 @@ def load_and_verify_deid_receipt(
     for key in _SAFE_RECEIPT_SUMMARY_KEYS:
         if key in payload:
             val = payload[key]
-            if val is None or isinstance(val, (str, bool, int)):
+            if key in _RECEIPT_COUNT_KEYS:
+                if isinstance(val, bool) or type(val) is not int or val < 0:
+                    raise InputError(
+                        f"deid_receipt.{key} must be a non-negative integer; got {val!r}."
+                    )
+                summary[key] = val
+            elif val is None or isinstance(val, (str, bool, int)):
                 summary[key] = val
     return digest, summary
 
@@ -313,7 +327,7 @@ def publish_audit_bundle(
     table_formats: Sequence[str] = ("csv", "md", "tex"),
     figure_formats: Sequence[str] = ("svg", "pdf", "png"),
     journal_preset: str = "single_column",
-    small_cell_k: int = 5,
+    small_cell_k: int | None = None,
     skip_figures: bool = False,
     figure_renderer: FigureRendererFn | None = None,
     privacy_config: PrivacyGateConfig | None = None,
@@ -371,8 +385,26 @@ def publish_audit_bundle(
     """
     if not isinstance(cast(Any, report), AuditReport):
         raise ContractViolationError("report must be an AuditReport instance.")
-    if isinstance(small_cell_k, bool) or type(small_cell_k) is not int or small_cell_k < 0:
+    if small_cell_k is not None and (
+        isinstance(small_cell_k, bool) or type(small_cell_k) is not int or small_cell_k < 0
+    ):
         raise InputError(f"small_cell_k must be a non-negative integer; got {small_cell_k!r}.")
+
+    if (
+        privacy_config is not None
+        and small_cell_k is not None
+        and small_cell_k != privacy_config.small_cell_k
+    ):
+        raise InputError(
+            f"Conflicting small_cell_k ({small_cell_k}) and "
+            f"privacy_config.small_cell_k ({privacy_config.small_cell_k}); "
+            "specify matching values or omit small_cell_k."
+        )
+    effective_k = (
+        privacy_config.small_cell_k
+        if privacy_config is not None
+        else (5 if small_cell_k is None else small_cell_k)
+    )
 
     target = Path(output_dir).resolve()
     if target.exists():
@@ -384,7 +416,7 @@ def publish_audit_bundle(
     cfg = (
         privacy_config
         if privacy_config is not None
-        else PrivacyGateConfig(small_cell_k=small_cell_k, strict=True)
+        else PrivacyGateConfig(small_cell_k=effective_k, strict=True)
     )
 
     deid_digest: str | None = None
@@ -403,9 +435,9 @@ def publish_audit_bundle(
     if resolved_table1 is None and "cohort_audit" in report.sections:
         resolved_table1 = build_table1_cohort_summary(
             report.sections["cohort_audit"],
-            small_cell_k=small_cell_k,
+            small_cell_k=effective_k,
         )
-    resolved_table2 = table2 or build_table2_evaluation_summary(report, small_cell_k=small_cell_k)
+    resolved_table2 = table2 or build_table2_evaluation_summary(report, small_cell_k=effective_k)
 
     tables_to_write: dict[str, PublicationTable] = {}
     if resolved_table1 is not None:
@@ -439,17 +471,17 @@ def publish_audit_bundle(
                 overwrite=True,
             )
             all_table_findings.extend(tbl.findings)
+            suppressed_cells += tbl.suppressed_cell_count
             for f in tbl.findings:
-                if f.code == "privacy_small_cell_suppressed":
-                    suppressed_cells += 1
-                elif f.code == "privacy_complementary_suppression_risk":
+                if f.code == "privacy_complementary_suppression_risk":
                     comp_risks.append(f.message)
 
         # 2. Export figures via injectable renderer (keeps artifacts/ free of viz/).
-        figure_context = {
+        figure_context: dict[str, Any] = {
             "figure_formats": tuple(figure_formats),
             "journal_preset": journal_preset,
-            "small_cell_k": small_cell_k,
+            "small_cell_k": effective_k,
+            "privacy_config": cfg,
         }
         if not skip_figures and figure_renderer is not None:
             figure_renderer(figures_dir, report, figure_context)
@@ -532,7 +564,7 @@ def publish_audit_bundle(
             "table_formats": list(table_formats),
             "figure_formats": list(figure_formats),
             "journal_preset": journal_preset,
-            "small_cell_k": small_cell_k,
+            "small_cell_k": effective_k,
             "skip_figures": bool(skip_figures),
             "privacy_gate_strict": cfg.strict,
         }
@@ -552,7 +584,7 @@ def publish_audit_bundle(
                 "bundle_aggregate_sha256": aggregate_sha256(file_digests.values()),
                 "n_files": len(file_digests),
                 "privacy_gate_passed": privacy_result.passed,
-                "small_cell_k": small_cell_k,
+                "small_cell_k": effective_k,
                 "deid_receipt_sha256": deid_digest,
             },
             findings=(*report.findings, *all_table_findings, *privacy_result.findings),
