@@ -15,7 +15,7 @@ Finding(code: str, message: str, severity: Literal["info", "warning", "error", "
 - `severity`: `"info"`, `"warning"`, `"error"`, or `"critical"`.
 - `.to_dict()`: returns `{"code": str, "severity": str, "message": str}`.
 
-Total AST `Finding(...)` call sites across cataloged emitting subsystems: **164** (143 static literal unique codes in `Finding(...)` calls plus dynamic forwarding/rehydration/skip helper call sites, and 9 additional static literal privacy-leak/violation codes emitted via `PrivacyViolation.to_finding()`).
+Total AST `Finding(...)` call sites across cataloged emitting subsystems: **175** (154 static literal unique codes in `Finding(...)` calls plus dynamic forwarding/rehydration/skip helper call sites, and 9 additional static literal privacy-leak/violation codes emitted via `PrivacyViolation.to_finding()`).
 
 ## `core` (18 call sites)
 
@@ -40,12 +40,17 @@ Total AST `Finding(...)` call sites across cataloged emitting subsystems: **164*
 | `tg263_ambiguous_rois` | `warning` | `audit_tg263_names` | ROI names are ambiguous (e.g., paired organ missing `_L`/`_R`). | Provide an explicit unambiguous ROI mapping before batch analysis. |
 | `tg263_noncompliant_rois` | `warning` | `audit_tg263_names` | ROI names do not match canonical TG-263 nomenclature. | Standardize structure names or document crosswalk table. |
 
-## `imaging` (20 call sites)
+## `imaging` (25 call sites)
 
 | Code | Severity | Emitting Function | Trigger Summary | Recommended Action |
 | --- | --- | --- | --- | --- |
 | `cbct_hu_calibration_caveat` | `warning` | `load_cbct_series` | CBCT HU values can drift due to scatter/truncation relative to fan-beam CT. | Verify HU stability before direct dose calculation or radiomics. |
+| `dicom_high_risk_files_quarantined` | `warning` | `deidentify_dicom_directory` | One or more high-risk (`SC`/`US`/`DOC`), unreadable, or `BurnedInAnnotation='YES'` DICOM files were quarantined and excluded from output. | Review quarantined items in `quarantine_dir` or `deid_receipt.json` digests; `(0012,0062)` remains `'NO'`. |
+| `dicom_missing_patient_id_scoped_to_study` | `warning` | `deidentify_dicom_directory` | One or more DICOM instances omitted `PatientID`; pseudonyms were scoped per `StudyInstanceUID`. | Verify multi-study patient grouping before cohort modeling or longitudinal joins. |
+| `dicom_modified_dates_retained` | `info` | `deidentify_dicom_directory` | Per-patient randomly shifted longitudinal dates were retained under CID 7050 code `113107`. | Confirm shifted calendar dates satisfy institutional governance requirements. |
+| `dicom_safe_private_retained` | `info` | `deidentify_dicom_directory` | Explicitly allowlisted private DICOM tags were retained under CID 7050 code `113111`. | Verify each allowlisted `(group, element)` tag contains no PHI. |
 | `dicom_seg_duplicate_labels_disambiguated` | `info` | `load_dicom_seg` | Duplicate `SegmentLabel` entries were suffixed with `SegmentNumber`. | Inspect segment mapping to select the intended binary mask. |
+| `facial_anatomy_defacing_review_required` | `warning` | `deidentify_dicom_directory` | Head/neck or facial anatomical descriptors were detected during DICOM de-identification. | Evaluate 3D surface defacing and institutional approval before external sharing. |
 | `inconsistent_slice_thickness` | `warning` | `_collect_findings` (`ct.py`) | `SliceThickness` tag varies across slices in the series. | Confirm slice spacing from geometric `ImagePositionPatient` projections. |
 | `instance_number_gaps` | `warning` | `_collect_findings` (`ct.py`) | `InstanceNumber` values are non-consecutive or duplicated. | Verify end slices are not missing (geometry alone cannot detect missing end slices). |
 | `instance_number_order_differs` | `info` | `_collect_findings` (`ct.py`) | Physical slice-normal order differs from ascending `InstanceNumber`. | Informational; PyNumbra always orders slices physically. |
@@ -195,10 +200,12 @@ Total AST `Finding(...)` call sites across cataloged emitting subsystems: **164*
 | `<prefix>_skipped_<reason>` *(dynamic helper)* | `info` | `_skip_track_b_finding` | Track B survival/recalibration/DCA skipped (`site_survival`, `survival_recalibration`, `survival_dca`) due to `invalid_horizon`, `missing_site_values`, `missing_scores`, `patient_site_leakage`, `fold_fit_failed`, `insufficient_data`, or `scores_out_of_unit_interval`. | Check message text for missing columns, horizon, or site-leakage error. |
 | *forwarded manifest code* *(dynamic helper)* | `info` / `warning` | `_export_case_for_slicer_from_studio` | Preserves upstream `CaseManifest` findings during Studio Slicer export. | Address the underlying upstream finding code. |
 
-## `artifacts` (9 `Finding` call sites + `PrivacyViolation.to_finding()` leak codes)
+## `artifacts` (15 call sites + `PrivacyViolation.to_finding()` leak codes)
 
 | Code | Severity | Emitting Function | Trigger Summary | Recommended Action |
 | --- | --- | --- | --- | --- |
+| `dicom_patient_identity_removed_no` | `info` | `build_deid_receipt` | DICOM `(0012,0062) Patient Identity Removed` remained `'NO'` because pixel-level PHI verification was not attested, zero files were written, or files were quarantined. | Complete pixel/quarantine review before setting `pixel_phi_verified=True`. |
+| `free_text_human_qa_required` | `warning` | `deidentify_tabular_csv` | One or more explicitly allowlisted free-text CSV columns were retained. | Perform manual human QA for residual PHI before sharing outputs. |
 | `privacy_complementary_suppression_risk` | `warning` | `suppress_small_cells`, `audit_export_privacy` | Row or column with a visible marginal total contains a single suppressed cell, risking back-calculation by subtraction. | Enable `apply_complementary=True` or suppress/omit the marginal total before publication. |
 | `privacy_dicom_uid_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Raw DICOM UID prefix (`1.2.840.*` or `2.25.*`) detected in outbound text or file. | Replace raw DICOM UIDs with pseudonymous keys or SHA-256 digests. |
 | `privacy_email_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Email address pattern detected in outbound text or file. | Remove personal contact strings from outbound tables, captions, and reports. |
@@ -210,4 +217,8 @@ Total AST `Finding(...)` call sites across cataloged emitting subsystems: **164*
 | `privacy_phone_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | Phone number pattern detected in outbound text or file. | Remove contact numbers from outbound strings and files. |
 | `privacy_small_cell_suppressed` | `info` | `suppress_small_cells`, `build_table1_cohort_summary` | Non-zero count `0 < n < small_cell_k` masked as `<k`. | Retain `<k` masking in published tables and review any complementary risk warnings. |
 | `privacy_ssn_detected` | `error` | `audit_export_privacy` (via `scan_string_for_leaks`) | SSN-like pattern detected in outbound text or file. | Remove or redact sensitive numeric strings prior to export. |
+| `pseudonym_rng_seeded` | `info` | `build_deid_receipt` | Deterministic PRNG seed was used for pseudonyms, date offsets, or UID remappings. | Omit `seed` on real cohorts (reserved strictly for reproducible synthetic testing). |
+| `tabular_shifted_dates_retained` | `info` | `deidentify_tabular_csv` | Shifted calendar dates were retained (`date_mode="shift"`) to preserve intra-patient intervals. | Confirm whether `date_mode="relative"` or `"drop"` is required under your protocol. |
+| `vault_not_persisted_one_way` | `info` | `build_deid_receipt` | One-way irreversible mode selected (`vault_mode="none"`); no linkage vault was persisted. | Confirm irreversible de-identification is intended before discarding source access. |
+| `vault_unencrypted_json_os_encryption_required` | `warning` | `PseudonymRegistry.save_vault` | Linkage vault saved in plaintext JSON format with POSIX `0o600` permissions. | Store only on full-disk encrypted OS storage controlled by the honest broker, or use `vault_format="encrypted"`. |
 | *rehydrated finding code* *(dynamic helper)* | `info` / `warning` / `error` / `critical` | `_normalize_finding` (`report.py`) | Validates and rehydrates upstream `Finding` entries into `AuditReport.findings`. | Inspect and resolve the underlying upstream finding code. |

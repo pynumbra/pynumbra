@@ -101,7 +101,7 @@ studio-and-reproducibility/reproducible-manifests
 | Guide | Core Verified Contracts | Status |
 | --- | --- | --- |
 | {doc}`studio-and-reproducibility/studio-cli-and-sessions` | `pynumbra studio`, `StudioSession`, `build_demo_session`, `create_studio_server`, localhost security & PHI boundaries | **Live** |
-| {doc}`studio-and-reproducibility/reproducible-manifests` | `sha256_file`, `sha256_array`, `aggregate_sha256`, `software_environment`, `RunManifest`, `build_run_manifest`, `write_run_manifest`, `AuditReport`, `build_audit_report`, `write_audit_report_json`, `write_audit_report_markdown`, `write_audit_report_csv_dir`, `PrivacyGateConfig`, `audit_export_privacy`, `suppress_small_cells`, `build_table1_cohort_summary`, `build_table2_evaluation_summary`, `publish_audit_bundle`, `pynumbra report` | **Live** |
+| {doc}`studio-and-reproducibility/reproducible-manifests` | `sha256_file`, `sha256_array`, `aggregate_sha256`, `software_environment`, `RunManifest`, `build_run_manifest`, `write_run_manifest`, `AuditReport`, `build_audit_report`, `write_audit_report_json`, `write_audit_report_markdown`, `write_audit_report_csv_dir`, `PrivacyGateConfig`, `audit_export_privacy`, `suppress_small_cells`, `build_table1_cohort_summary`, `build_table2_evaluation_summary`, `publish_audit_bundle`, `pynumbra report`, `DeidPolicy`, `PseudonymRegistry`, `deidentify_tabular_csv`, `deidentify_dicom_directory`, `build_deid_receipt`, `write_deid_receipt`, `pynumbra deid` | **Live** |
 
 **Related references:**
 - [Case Manifest Specification](../architecture/case-manifest.md)

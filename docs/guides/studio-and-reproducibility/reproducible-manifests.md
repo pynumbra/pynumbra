@@ -263,6 +263,47 @@ uv run pynumbra report \
   --journal-preset single_column
 ```
 
+## 6. Upstream Broker-Ready De-Identification & Receipt Chaining
+
+Before analysis or publication, teams operating under honest-broker protocols
+can run the local upstream de-identification pipeline (`ADR-0031`) to convert
+raw DICOM directories and linked clinical/omics CSV tables into a clean
+workspace with a physically separated linkage vault and a privacy-verified
+`deid_receipt.json` that chains directly into `pynumbra report --publish-bundle`:
+
+```sh
+# 1. Scrub raw DICOM and/or CSV into a clean workspace (one-way or separated vault):
+uv run pynumbra deid \
+  --dicom-in /path/to/raw_dicom \
+  --csv-in /path/to/raw_cohort.csv \
+  --patient-col patient_id \
+  --date-cols enroll_date \
+  --date-mode relative \
+  --index-date-col enroll_date \
+  --age-col age_years \
+  --zip-col zip_code \
+  --out /path/to/clean_workspace \
+  --vault-out /path/to/broker_only/linkage_vault.enc \
+  --quarantine-dir /path/to/broker_only/quarantine
+
+# 2. Chain the verified deid_receipt.json into an ADR-0030 publication bundle:
+uv run pynumbra report \
+  --report-id audit_exp_2026_01 \
+  --title "Synthetic Multi-Site Survival Audit" \
+  --publish-bundle /path/to/audit_bundle \
+  --deid-receipt /path/to/clean_workspace/deid_receipt.json
+```
+
+In Python, pass a shared `PseudonymRegistry` to both
+`deidentify_dicom_directory` (`pynumbra.imaging`) and `deidentify_tabular_csv`
+(`pynumbra.artifacts`), persist the separated vault via `validate_vault_path`
+/ `registry.save_vault(...)` (default AES-256-GCM + scrypt via optional
+`cryptography`, explicit opt-in `vault_format="json"`, or one-way mode), and
+write the verified `DeidAuditReceipt` via `build_deid_receipt` and
+`write_deid_receipt`. Note that software de-identification does not certify
+legal anonymization or substitute for an independent institutional honest
+broker.
+
 ## Common Pitfalls
 
 - **Adding wall-clock timestamps into `parameters` or `outputs`.** Doing so
@@ -284,5 +325,7 @@ uv run pynumbra report \
 - [CLI Reference (`pynumbra report`)](../../reference/cli.md)
 - [ADR-0028: AuditReport and Reporting-Checklist Provenance](../../adr/0028-audit-report-and-reporting-checklist-provenance.md)
 - [ADR-0030: Outbound Privacy Gate, Small-Cell Suppression, and Publication Bundles](../../adr/0030-outbound-privacy-gate-and-publication-bundles.md)
+- [ADR-0031: Broker-Ready De-Identification Pipeline and Separated Linkage Vault](../../adr/0031-broker-ready-deidentification-and-linkage-vault.md)
 - [Method Card: Outbound Privacy Gate, Publication Tables, and Staged Audit Bundles](../../methods/outbound-privacy-and-publication-bundles.md)
+- [Method Card: Broker-Ready De-Identification Pipeline and Separated Linkage Vault](../../methods/broker-ready-deidentification-and-linkage-vault.md)
 - [Launch PyNumbra Studio CLI and Manage Sessions](studio-cli-and-sessions.md)

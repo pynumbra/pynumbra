@@ -7,7 +7,7 @@ verified against `pynumbra --help` and each subcommand's `--help`.
 ## Invocation & Top-Level Flags
 
 ```text
-pynumbra [-h] [--version] {discover,ct,tcia,rt,studio,report} ...
+pynumbra [-h] [--version] {discover,ct,tcia,rt,studio,report,deid} ...
 ```
 
 | Flag | Description |
@@ -39,6 +39,7 @@ pynumbra [-h] [--version] {discover,ct,tcia,rt,studio,report} ...
 | `pynumbra rt export-slicer` | Align a DICOM directory (`CT`/`MR`/`PT` + optional `RTSTRUCT`/`RTDOSE`/`SEG`) and export a NIfTI-1 bundle + `case.manifest.json`. | Yes |
 | `pynumbra studio` | Launch or export a localhost PyNumbra Studio session. | Export via `--export-demo` |
 | `pynumbra report` | Compile a deterministic `AuditReport`, reporting checklists, and optional privacy-gated publication bundle from serialized JSON artifacts. | Yes (stdout or `--json`) |
+| `pynumbra deid` | Run local DICOM PS3.15 Annex E and HIPAA Safe Harbor tabular de-identification with a separated linkage vault and verified `deid_receipt.json`. | Yes (`--json`) |
 
 ## Shared TCIA Input Options
 
@@ -343,6 +344,69 @@ pynumbra report [-h] --report-id REPORT_ID --title TITLE
 | `--deid-receipt DEID_RECEIPT` | path | `None` | Optional upstream `deid_receipt.json` path for Phase 2 SHA-256 provenance. |
 | `--skip-figures` | bool flag | `False` | Skip rendering publication figures in `--publish-bundle` (core-only mode without `matplotlib`). |
 | `--overwrite` | bool flag | `False` | Overwrite existing output files. |
+
+## `pynumbra deid`
+
+Run local DICOM PS3.15 Annex E (`DCM 113100`) and HIPAA Safe Harbor tabular
+CSV de-identification using a shared non-hash `PseudonymRegistry`, a strictly
+separated linkage vault, and a privacy-verified `deid_receipt.json` that chains
+directly into `pynumbra report --publish-bundle --deid-receipt`. At least one
+of `--dicom-in` or `--csv-in` is required, and an explicit vault choice
+(`--vault-out PATH` or `--no-vault`) is mandatory.
+
+Outputs are staged in a sibling temporary directory and committed atomically
+with rollback on failure. `--out`, `--quarantine-dir`, and `--vault-out` must
+be strictly separated from one another and from all input paths.
+
+```text
+pynumbra deid [-h] [--dicom-in DICOM_IN] [--csv-in CSV_IN] --out OUT
+              [--vault-out VAULT_OUT | --no-vault]
+              [--vault-format {encrypted,json}]
+              [--vault-passphrase-env VAULT_PASSPHRASE_ENV]
+              [--quarantine-dir QUARANTINE_DIR]
+              [--patient-col PATIENT_COL] [--id-cols ID_COLS]
+              [--date-cols DATE_COLS] [--age-col AGE_COL] [--zip-col ZIP_COL]
+              [--drop-cols DROP_COLS] [--free-text-cols FREE_TEXT_COLS]
+              [--allow-free-text-cols ALLOW_FREE_TEXT_COLS]
+              [--date-mode {shift,relative,drop}]
+              [--index-date-col INDEX_DATE_COL]
+              [--retain-modified-dates] [--retain-patient-characteristics]
+              [--retain-device-identity] [--retain-institution-identity]
+              [--clean-descriptors] [--pixel-phi-verified]
+              [--recursive | --no-recursive] [--seed SEED] [--overwrite]
+              [--json]
+```
+
+| Option | Type / Choices | Default | Description |
+| --- | --- | --- | --- |
+| `--dicom-in` | path | `None` | Input directory containing DICOM files. |
+| `--csv-in` | path | `None` | Input clinical or omics CSV file (written to `<out>/tabular/table_01.csv`). |
+| `--out` | path | required | Clean output workspace directory for scrubbed outputs and `deid_receipt.json`. |
+| `--vault-out` | path | `None` | Separated linkage vault file path (must resolve outside `--out`, `--quarantine-dir`, and inputs). Mutually exclusive with `--no-vault`. |
+| `--no-vault` | bool flag | `False` | One-way irreversible mode: do not persist a re-identification linkage vault. Mutually exclusive with `--vault-out`. |
+| `--vault-format` | `{encrypted,json}` | `encrypted` | Linkage vault format (`encrypted` requires optional `cryptography`; `json` emits `vault_unencrypted_json_os_encryption_required`). |
+| `--vault-passphrase-env` | str | `None` | Environment variable holding the passphrase for `--vault-format encrypted` (defaults to `PYNUMBRA_VAULT_PASSPHRASE`). |
+| `--quarantine-dir` | path | `None` | Optional directory strictly outside `--out` and inputs to receive quarantined DICOM copies. |
+| `--patient-col` | str | `None` | CSV column containing raw patient IDs (mapped to `PAT_0001` across modalities). |
+| `--id-cols` | str | `""` | Comma-separated additional CSV identifier columns to pseudonymize. |
+| `--date-cols` | str | `""` | Comma-separated CSV date columns to shift, make relative, or drop. |
+| `--age-col` | str | `None` | CSV numeric age column (ages `> 89` aggregated to `'90+'`). |
+| `--zip-col` | str | `None` | CSV US ZIP code column (truncated to 3 digits; 17 restricted prefixes mapped to `'000'`). |
+| `--drop-cols` | str | `""` | Comma-separated CSV columns to drop unconditionally. |
+| `--free-text-cols` | str | `""` | Comma-separated CSV columns declared as free text. |
+| `--allow-free-text-cols` | str | `""` | Comma-separated free-text columns retained with mandatory human-QA warning (`free_text_human_qa_required`). |
+| `--date-mode` | `{shift,relative,drop}` | `shift` | Date transformation mode for `--date-cols`. |
+| `--index-date-col` | str | `None` | Reference date column when `--date-mode relative`. |
+| `--retain-modified-dates` | bool flag | `False` | Enable DICOM CID 7050 `113107` (retain per-patient randomly shifted dates). |
+| `--retain-patient-characteristics` | bool flag | `False` | Enable DICOM CID 7050 `113108` (retain sex/size/weight; ages `> 89` mapped to `090Y`). |
+| `--retain-device-identity` | bool flag | `False` | Enable DICOM CID 7050 `113109` (retain scanner manufacturer/model/serial/station/software/detector only; does **not** retain institution identity). |
+| `--retain-institution-identity` | bool flag | `False` | Enable DICOM CID 7050 `113112` (retain `InstitutionName`, `InstitutionCodeSequence`, and `InstitutionalDepartmentName`). |
+| `--clean-descriptors` | bool flag | `False` | Enable DICOM CID 7050 `113105` (retain descriptors passing leak scan). |
+| `--pixel-phi-verified` | bool flag | `False` | Attest pixel-level PHI review passed (required before setting `(0012,0062)` to `'YES'`; still stays `'NO'` if no files were written or any file was quarantined). |
+| `--recursive` / `--no-recursive` | bool flag | `True` | Recursively scan `--dicom-in` (pass `--no-recursive` to scan top level only). |
+| `--seed` | int | `None` | Optional deterministic PRNG seed strictly for reproducible synthetic testing (emits `pseudonym_rng_seeded`). |
+| `--overwrite` | bool flag | `False` | Overwrite existing output workspace directory or vault file. |
+| `--json` | bool flag | `False` | Emit verified `deid_receipt.json` payload to `stdout`. |
 
 ## Privacy Contract for `--json` Outputs
 
