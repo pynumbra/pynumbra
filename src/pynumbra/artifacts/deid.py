@@ -45,6 +45,7 @@ from typing import Any, Literal, cast
 
 from pynumbra.artifacts.hashing import sha256_file
 from pynumbra.artifacts.privacy_gate import PrivacyGateConfig, audit_export_privacy
+from pynumbra.core._privacy import FORBIDDEN_PHI_KEYS_LOWER
 from pynumbra.core.findings import Finding
 from pynumbra.errors import ContractViolationError, InputError, UnsupportedInputError
 
@@ -89,6 +90,7 @@ DICOM_CID_7050_MEANINGS: dict[str, str] = {
     "113108": "Retain Patient Characteristics Option",
     "113109": "Retain Device Identity Option",
     "113111": "Retain Safe Private Option",
+    "113112": "Retain Institution Identity Option",
 }
 
 # HIPAA 45 CFR 164.514(b)(2)(i)(B) 17 low-population 3-digit Census ZIP prefixes.
@@ -150,12 +152,15 @@ _FREE_TEXT_HEADER_TOKENS: frozenset[str] = frozenset(
 _PHI_HEADER_TOKENS: frozenset[str] = frozenset(
     {
         "mrn",
+        "uid",
         "patientname",
         "firstname",
         "lastname",
         "fullname",
+        "birth",
         "dob",
         "birthdate",
+        "physician",
         "ssn",
         "email",
         "phone",
@@ -164,37 +169,40 @@ _PHI_HEADER_TOKENS: frozenset[str] = frozenset(
         "street",
         "zipcode",
         "postalcode",
+        "studydate",
+        "seriesdate",
+        "acquisitiondate",
+        "medicalrecordnumber",
     }
 )
 
-_PHI_HEADER_EXACT_LOWER: frozenset[str] = frozenset(
-    {
-        "name",
-        "patient_name",
-        "first_name",
-        "last_name",
-        "full_name",
-        "date_of_birth",
-        "birth_date",
-        "medical_record_number",
-        "social_security_number",
-        "email_address",
-        "phone_number",
-        "street_address",
-        "zip_code",
-        "postal_code",
-        "patient_id",
-        "patientid",
-        "accession_number",
-        "accessionnumber",
-        "institution_name",
-        "institutionname",
-        "referring_physician",
-        "referring_physician_name",
-    }
+_PHI_HEADER_EXACT_LOWER: frozenset[str] = (
+    FORBIDDEN_PHI_KEYS_LOWER
+    | frozenset(re.sub(r"[^a-z0-9]+", "", k) for k in FORBIDDEN_PHI_KEYS_LOWER)
+    | frozenset(
+        {
+            "name",
+            "first_name",
+            "last_name",
+            "full_name",
+            "birth_date",
+            "street_address",
+            "zip_code",
+            "postal_code",
+            "referring_physician",
+            "consulting_physician",
+            "frameofreferenceuid",
+            "frame_of_reference_uid",
+            "acquisitiondate",
+            "acquisition_date",
+        }
+    )
 )
+
+_DOB_TOKENS: frozenset[str] = frozenset({"dob", "birth", "birthdate"})
 
 _HEADER_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _DATE_YMD_RE = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2})$")
 _DATE_COMPACT_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
 _ZIP_RE = re.compile(r"^(\d{5})(?:-\d{4})?$")
@@ -238,15 +246,24 @@ def _validate_tag_pair(entry: Any) -> tuple[int, int]:
 
 
 def _header_has_token(col_name: str, tokens: frozenset[str]) -> bool:
-    parts = [p for p in _HEADER_SPLIT_RE.split(col_name.strip().lower()) if p]
+    expanded = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", col_name.strip())
+    parts = [p for p in _HEADER_SPLIT_RE.split(expanded.lower()) if p]
     return any(part in tokens for part in parts)
 
 
 def _header_is_suspected_phi(col_name: str) -> bool:
     low = col_name.strip().lower()
-    if low in _PHI_HEADER_EXACT_LOWER:
+    compact = _HEADER_SPLIT_RE.sub("", low)
+    if low in _PHI_HEADER_EXACT_LOWER or compact in _PHI_HEADER_EXACT_LOWER:
         return True
     return _header_has_token(col_name, _PHI_HEADER_TOKENS)
+
+
+def _header_is_dob(col_name: str) -> bool:
+    compact = _HEADER_SPLIT_RE.sub("", col_name.strip().lower())
+    if compact in ("dob", "dateofbirth", "patientbirthdate", "birthdate"):
+        return True
+    return _header_has_token(col_name, _DOB_TOKENS)
 
 
 def _header_is_suspected_free_text(col_name: str) -> bool:
@@ -342,7 +359,13 @@ class DeidPolicy:
         Enable CID 7050 ``113108`` (Retain Patient Characteristics Option).
         Ages above 89 are aggregated to ``090Y``.
     retain_device_identity : bool, optional
-        Enable CID 7050 ``113109`` (Retain Device Identity Option).
+        Enable CID 7050 ``113109`` (Retain Device Identity Option:
+        manufacturer/model/serial/station/software/detector only; institution
+        identity is governed separately by ``retain_institution_identity``).
+    retain_institution_identity : bool, optional
+        Enable CID 7050 ``113112`` (Retain Institution Identity Option:
+        ``InstitutionName``, ``InstitutionCodeSequence``,
+        ``InstitutionalDepartmentName``). Defaults to ``False``.
     clean_descriptors : bool, optional
         Enable CID 7050 ``113105`` (Clean Descriptors Option).
     retain_safe_private : bool, optional
@@ -381,6 +404,7 @@ class DeidPolicy:
     retain_modified_dates: bool = False
     retain_patient_characteristics: bool = False
     retain_device_identity: bool = False
+    retain_institution_identity: bool = False
     clean_descriptors: bool = False
     retain_safe_private: bool = False
     safe_private_allowlist: tuple[tuple[int, int], ...] = ()
@@ -432,6 +456,8 @@ class DeidPolicy:
             codes.append("113109")
         if self.retain_safe_private:
             codes.append("113111")
+        if self.retain_institution_identity:
+            codes.append("113112")
         return tuple(codes)
 
     def to_dict(self) -> dict[str, Any]:
@@ -443,6 +469,7 @@ class DeidPolicy:
             "retain_modified_dates": self.retain_modified_dates,
             "retain_patient_characteristics": self.retain_patient_characteristics,
             "retain_device_identity": self.retain_device_identity,
+            "retain_institution_identity": self.retain_institution_identity,
             "clean_descriptors": self.clean_descriptors,
             "retain_safe_private": self.retain_safe_private,
             "safe_private_allowlist_count": len(self.safe_private_allowlist),
@@ -1107,32 +1134,15 @@ class PseudonymRegistry:
         reg._used_uids = set(reg._uid_map.values())
         return reg
 
-    def save_vault(
+    def _serialize_vault_bytes(
         self,
-        vault_path: str | Path,
         *,
-        vault_format: VaultFormat = "encrypted",
+        vault_format: VaultFormat,
         passphrase: str | bytes | None = None,
-        input_dirs: Sequence[str | Path] = (),
-        output_dir: str | Path | None = None,
-        quarantine_dir: str | Path | None = None,
-        overwrite: bool = False,
-    ) -> tuple[Path, str, tuple[Finding, ...]]:
-        """Persist the linkage mapping to a strictly separated vault file.
-
-        Returns ``(resolved_path, sha256_hex_digest, findings)``.
-        """
+    ) -> tuple[bytes, tuple[Finding, ...]]:
+        """Serialize the linkage mapping into encrypted or plaintext JSON bytes."""
         if vault_format not in ("encrypted", "json"):
             raise InputError(f"vault_format must be 'encrypted' or 'json'; got {vault_format!r}.")
-        target = validate_vault_path(
-            vault_path,
-            input_dirs=input_dirs,
-            output_dir=output_dir,
-            quarantine_dir=quarantine_dir,
-        )
-        if target.exists() and not overwrite:
-            raise InputError(f"Linkage vault already exists (pass overwrite=True): {target}")
-
         raw_json = (
             json.dumps(
                 self.to_vault_dict(),
@@ -1191,7 +1201,36 @@ class PseudonymRegistry:
                     ),
                 )
             )
+        return payload_bytes, tuple(findings)
 
+    def save_vault(
+        self,
+        vault_path: str | Path,
+        *,
+        vault_format: VaultFormat = "encrypted",
+        passphrase: str | bytes | None = None,
+        input_dirs: Sequence[str | Path] = (),
+        output_dir: str | Path | None = None,
+        quarantine_dir: str | Path | None = None,
+        overwrite: bool = False,
+    ) -> tuple[Path, str, tuple[Finding, ...]]:
+        """Persist the linkage mapping to a strictly separated vault file.
+
+        Returns ``(resolved_path, sha256_hex_digest, findings)``.
+        """
+        target = validate_vault_path(
+            vault_path,
+            input_dirs=input_dirs,
+            output_dir=output_dir,
+            quarantine_dir=quarantine_dir,
+        )
+        if target.exists() and not overwrite:
+            raise InputError(f"Linkage vault already exists (pass overwrite=True): {target}")
+
+        payload_bytes, findings = self._serialize_vault_bytes(
+            vault_format=vault_format,
+            passphrase=passphrase,
+        )
         _write_bytes_atomic(payload_bytes, target, mode=0o600)
         if os.name == "posix":
             actual_mode = stat.S_IMODE(target.stat().st_mode)
@@ -1200,7 +1239,7 @@ class PseudonymRegistry:
                     f"Failed to enforce 0600 permissions on linkage vault (got {oct(actual_mode)})."
                 )
         digest = hashlib.sha256(payload_bytes).hexdigest()
-        return target, digest, tuple(findings)
+        return target, digest, findings
 
     @classmethod
     def load_vault(
@@ -1226,11 +1265,48 @@ class PseudonymRegistry:
             return cls.from_vault_dict(parsed_map)
         if fmt == _ENCRYPTED_VAULT_FORMAT:
             pw_bytes = _coerce_passphrase(passphrase)
-            scrypt_cls, aesgcm_cls = _load_cryptography_aead()
+            version = parsed_map.get("version")
+            if (
+                isinstance(version, bool)
+                or type(version) is not int
+                or (version != _ENCRYPTED_VAULT_VERSION)
+            ):
+                raise InputError(f"Unsupported encrypted linkage vault version: {version!r}.")
+            if parsed_map.get("kdf") != "scrypt":
+                raise InputError(
+                    f"Unsupported encrypted linkage vault KDF: {parsed_map.get('kdf')!r}."
+                )
+            if parsed_map.get("cipher") != "AES-256-GCM":
+                raise InputError(
+                    f"Unsupported encrypted linkage vault cipher: {parsed_map.get('cipher')!r}."
+                )
             raw_kdf = parsed_map.get("kdf_params")
             if not isinstance(raw_kdf, Mapping):
                 raise InputError("Encrypted linkage vault missing valid kdf_params.")
             kdf_params = cast(Mapping[str, Any], raw_kdf)
+            kdf_n = kdf_params.get("n")
+            kdf_r = kdf_params.get("r")
+            kdf_p = kdf_params.get("p")
+            kdf_len = kdf_params.get("length", _SCRYPT_LEN)
+            if (
+                isinstance(kdf_n, bool)
+                or type(kdf_n) is not int
+                or kdf_n < 1024
+                or kdf_n > (1 << 20)
+                or (kdf_n & (kdf_n - 1)) != 0
+            ):
+                raise InputError(
+                    "Encrypted linkage vault kdf_params.n must be a power of 2 in 1024..1048576."
+                )
+            if isinstance(kdf_r, bool) or type(kdf_r) is not int or not (1 <= kdf_r <= 32):
+                raise InputError("Encrypted linkage vault kdf_params.r must be an int in 1..32.")
+            if isinstance(kdf_p, bool) or type(kdf_p) is not int or not (1 <= kdf_p <= 16):
+                raise InputError("Encrypted linkage vault kdf_params.p must be an int in 1..16.")
+            if isinstance(kdf_len, bool) or type(kdf_len) is not int or kdf_len != _SCRYPT_LEN:
+                raise InputError(
+                    f"Encrypted linkage vault kdf_params.length must be {_SCRYPT_LEN}."
+                )
+            scrypt_cls, aesgcm_cls = _load_cryptography_aead()
             try:
                 salt = base64.b64decode(str(parsed_map["salt_b64"]), validate=True)
                 nonce = base64.b64decode(str(parsed_map["nonce_b64"]), validate=True)
@@ -1239,11 +1315,11 @@ class PseudonymRegistry:
                     scrypt_cls,
                     pw_bytes,
                     salt,
-                    n=int(kdf_params["n"]),
-                    r=int(kdf_params["r"]),
-                    p=int(kdf_params["p"]),
+                    n=kdf_n,
+                    r=kdf_r,
+                    p=kdf_p,
                 )
-                aad = f"{_ENCRYPTED_VAULT_FORMAT}:v{int(parsed_map['version'])}".encode("ascii")
+                aad = f"{_ENCRYPTED_VAULT_FORMAT}:v{version}".encode("ascii")
                 plaintext = aesgcm_cls(key).decrypt(nonce, ciphertext, aad)
                 inner = json.loads(plaintext.decode("utf-8"), parse_constant=_reject_json_constant)
             except Exception as exc:
@@ -1404,6 +1480,14 @@ def deidentify_tabular_csv(
     if cfg.date_mode == "drop":
         drop_set |= date_set
 
+    if cfg.date_mode == "shift" and date_set:
+        dob_in_shift = sorted(col for col in date_set if _header_is_dob(col))
+        if dob_in_shift:
+            raise ContractViolationError(
+                "Fail-closed: date-of-birth column(s) cannot be retained under date_mode='shift' "
+                f"({dob_in_shift}). Add to drop_cols (or compute age with age_col instead)."
+            )
+
     if cfg.date_mode == "shift" and date_set and cfg.patient_col is None and cfg.case_col is None:
         raise InputError(
             "date_mode='shift' requires patient_col (or case_col) to ensure consistent "
@@ -1496,7 +1580,7 @@ def deidentify_tabular_csv(
 
     # Track raw canary tokens strictly in memory for post-scrub verification.
     raw_canaries: list[str] = list(registry.raw_patient_tokens)
-    raw_date_canaries: list[tuple[int, str]] = []
+    raw_date_canaries: list[tuple[int, int, str]] = []
     raw_zip_canaries: set[str] = set()
 
     n_dates_transformed = 0
@@ -1570,7 +1654,7 @@ def deidentify_tabular_csv(
                     out_row.append("")
                 else:
                     parsed_dt = _parse_date(cell)
-                    raw_date_canaries.append((row_idx, parsed_dt.isoformat()))
+                    raw_date_canaries.append((row_idx, len(out_row), parsed_dt.isoformat()))
                     if cfg.date_mode == "shift":
                         if shift_patient_key is None:
                             raise InputError(
@@ -1592,11 +1676,11 @@ def deidentify_tabular_csv(
                 out_row.append(cell)
         out_rows.append(out_row)
 
-    # In shift mode, verify each row never retains its own unshifted raw date
-    # (avoiding false-positive collisions between different patients' random shifts).
+    # In shift mode, verify each date cell never retains its own unshifted raw date
+    # (avoiding false-positive collisions when another column shifts onto that date).
     if cfg.date_mode == "shift":
-        for row_idx, raw_iso in raw_date_canaries:
-            if raw_iso in out_rows[row_idx]:
+        for row_idx, col_idx, raw_iso in raw_date_canaries:
+            if out_rows[row_idx][col_idx] == raw_iso:
                 raise ContractViolationError(
                     "Post-scrub verification failed: unshifted raw date remained in row output."
                 )
@@ -1614,7 +1698,7 @@ def deidentify_tabular_csv(
         sorted(
             set(raw_canaries)
             | raw_zip_canaries
-            | ({iso for _, iso in raw_date_canaries} if cfg.date_mode != "shift" else set())
+            | ({iso for _, _, iso in raw_date_canaries} if cfg.date_mode != "shift" else set())
         )
     )
     # In shift mode, shifted YYYY-MM-DD dates are intentional; per-row unshifted dates
@@ -1707,13 +1791,15 @@ def build_deid_receipt(
     or registered raw patient/UID tokens appear in the emitted receipt.
     """
     q_items = tuple(quarantined_items)
+    can_mark_yes = policy.pixel_phi_verified and not q_items and len(emitted_files) > 0
     if patient_identity_removed is None:
-        pir: Literal["YES", "NO"] = "YES" if (policy.pixel_phi_verified and not q_items) else "NO"
+        pir: Literal["YES", "NO"] = "YES" if can_mark_yes else "NO"
     else:
-        if patient_identity_removed == "YES" and (not policy.pixel_phi_verified or q_items):
+        if patient_identity_removed == "YES" and not can_mark_yes:
             raise ContractViolationError(
                 "Cannot set DICOM (0012,0062) Patient Identity Removed = 'YES' unless "
-                "pixel_phi_verified=True and zero files were quarantined."
+                "pixel_phi_verified=True, at least one file was emitted, and zero files "
+                "were quarantined."
             )
         pir = patient_identity_removed
 

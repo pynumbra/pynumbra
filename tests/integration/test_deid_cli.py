@@ -319,3 +319,143 @@ def test_deid_cli_error_guards_and_one_way_mode(
     assert rc == 0
     assert "vault_mode=none" in capsys.readouterr().out
     assert (out_dir / "deid_receipt.json").exists()
+
+
+def test_deid_cli_ca001_ca009_ca010_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pynumbra.imaging.synthetic import SyntheticCTSpec, build_synthetic_ct_datasets
+
+    # CA-001: --out as ancestor of --dicom-in or --csv-in with --overwrite must fail cleanly
+    # and never delete input data.
+    parent = tmp_path / "parent_ws"
+    raw_sub = parent / "raw_dcm"
+    raw_sub.mkdir(parents=True)
+    ct_ds = build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=401))[0]
+    slice_path = save_rt_dataset(ct_ds, raw_sub / "slice0.dcm")
+    csv_nested = parent / "raw.csv"
+    csv_nested.write_text("mrn,age\nM1,40\n", encoding="utf-8")
+
+    assert (
+        main(
+            [
+                "deid",
+                "--dicom-in",
+                str(raw_sub),
+                "--out",
+                str(parent),
+                "--no-vault",
+                "--overwrite",
+            ]
+        )
+        == 3
+    )
+    assert slice_path.exists()
+    assert (
+        main(
+            [
+                "deid",
+                "--csv-in",
+                str(csv_nested),
+                "--out",
+                str(parent),
+                "--no-vault",
+                "--overwrite",
+            ]
+        )
+        == 3
+    )
+    assert csv_nested.exists()
+
+    # CA-009: --overwrite with existing --vault-out preserves old vault & out on receipt failure.
+    in_csv = tmp_path / "ok.csv"
+    in_csv.write_text("mrn,age\nM1,40\n", encoding="utf-8")
+    out_ws = tmp_path / "out_ws"
+    vault_file = tmp_path / "broker_vault.json"
+    assert (
+        main(
+            [
+                "deid",
+                "--csv-in",
+                str(in_csv),
+                "--out",
+                str(out_ws),
+                "--vault-out",
+                str(vault_file),
+                "--vault-format",
+                "json",
+                "--patient-col",
+                "mrn",
+                "--age-col",
+                "age",
+                "--seed",
+                "1",
+            ]
+        )
+        == 0
+    )
+    original_vault_bytes = vault_file.read_bytes()
+
+    def _fail_receipt(*args: object, **kwargs: object) -> None:
+        from pynumbra.errors import ContractViolationError
+
+        raise ContractViolationError("simulated receipt failure")
+
+    import importlib
+
+    cli_main_mod = importlib.import_module("pynumbra.cli.main")
+    monkeypatch.setattr(cli_main_mod, "write_deid_receipt", _fail_receipt)
+    assert (
+        main(
+            [
+                "deid",
+                "--csv-in",
+                str(in_csv),
+                "--out",
+                str(out_ws),
+                "--vault-out",
+                str(vault_file),
+                "--vault-format",
+                "json",
+                "--patient-col",
+                "mrn",
+                "--age-col",
+                "age",
+                "--seed",
+                "99",
+                "--overwrite",
+            ]
+        )
+        == 3
+    )
+    assert vault_file.read_bytes() == original_vault_bytes
+    monkeypatch.undo()
+
+    # CA-010: --no-recursive skips nested DICOM subdirectories.
+    rec_root = tmp_path / "rec_root"
+    nested_dir = rec_root / "nested"
+    nested_dir.mkdir(parents=True)
+    save_rt_dataset(
+        build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=501))[0],
+        rec_root / "top.dcm",
+    )
+    save_rt_dataset(
+        build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=502))[0],
+        nested_dir / "deep.dcm",
+    )
+    rec_out = tmp_path / "rec_out"
+    assert (
+        main(
+            [
+                "deid",
+                "--dicom-in",
+                str(rec_root),
+                "--out",
+                str(rec_out),
+                "--no-vault",
+                "--no-recursive",
+            ]
+        )
+        == 0
+    )
+    assert len(list((rec_out / "dicom").glob("*.dcm"))) == 1

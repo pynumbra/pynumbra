@@ -777,7 +777,18 @@ def _build_parser() -> argparse.ArgumentParser:
     deid_p.add_argument(
         "--retain-device-identity",
         action="store_true",
-        help="Enable DICOM CID 7050 113109 (retain device/institution metadata).",
+        help=(
+            "Enable DICOM CID 7050 113109 (retain scanner manufacturer/model/serial/station/"
+            "software/detector only; does NOT retain institution identity)."
+        ),
+    )
+    deid_p.add_argument(
+        "--retain-institution-identity",
+        action="store_true",
+        help=(
+            "Enable DICOM CID 7050 113112 (retain InstitutionName, InstitutionCodeSequence, "
+            "and InstitutionalDepartmentName)."
+        ),
     )
     deid_p.add_argument(
         "--clean-descriptors",
@@ -791,9 +802,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     deid_p.add_argument(
         "--recursive",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=True,
-        help="Recursively scan --dicom-in (default: true).",
+        help="Recursively scan --dicom-in (default: true; pass --no-recursive to scan top level).",
     )
     deid_p.add_argument(
         "--seed",
@@ -3097,6 +3108,20 @@ def _handle_deid(args: argparse.Namespace) -> int:
     if args.csv_in is not None:
         input_boundaries.append(Path(args.csv_in))
 
+    # Reject --out equal to, inside, or an ancestor of any input path (prevents
+    # overwrite=True from deleting raw source data during backup cleanup).
+    for inp in input_boundaries:
+        inp_res = inp.resolve(strict=False)
+        if (
+            out_root == inp_res
+            or out_root.is_relative_to(inp_res)
+            or inp_res.is_relative_to(out_root)
+        ):
+            raise ContractViolationError(
+                "--out must be strictly separated from input paths "
+                "(cannot be equal to, inside, or an ancestor of an input)."
+            )
+
     q_dir: Path | None = None
     if args.quarantine_dir is not None:
         q_dir = Path(args.quarantine_dir).resolve(strict=False)
@@ -3111,7 +3136,7 @@ def _handle_deid(args: argparse.Namespace) -> int:
                     raise ContractViolationError(
                         "--quarantine-dir must be strictly separated from input files."
                     )
-            elif q_dir == inp_res or q_dir.is_relative_to(inp_res):
+            elif q_dir == inp_res or q_dir.is_relative_to(inp_res) or inp_res.is_relative_to(q_dir):
                 raise ContractViolationError(
                     "--quarantine-dir must be strictly separated outside input paths."
                 )
@@ -3150,6 +3175,7 @@ def _handle_deid(args: argparse.Namespace) -> int:
         retain_modified_dates=bool(args.retain_modified_dates),
         retain_patient_characteristics=bool(args.retain_patient_characteristics),
         retain_device_identity=bool(args.retain_device_identity),
+        retain_institution_identity=bool(args.retain_institution_identity),
         clean_descriptors=bool(args.clean_descriptors),
         pixel_phi_verified=bool(args.pixel_phi_verified),
     )
@@ -3161,8 +3187,11 @@ def _handle_deid(args: argparse.Namespace) -> int:
 
     out_root.parent.mkdir(parents=True, exist_ok=True)
     staging_root = Path(tempfile.mkdtemp(prefix=".pynumbra_deid_", dir=out_root.parent))
-    wrote_vault_path: Path | None = None
-    existed_vault_before = bool(vault_target is not None and vault_target.exists())
+    staged_vault_path: Path | None = None
+    vault_backup_path: Path | None = None
+    out_backup_path: Path | None = None
+    out_committed = False
+    vault_committed = False
 
     try:
         emitted_files: dict[str, str] = {}
@@ -3218,14 +3247,23 @@ def _handle_deid(args: argparse.Namespace) -> int:
         vault_digest: str | None = None
         if vault_target is not None:
             vault_mode = str(args.vault_format)
-            wrote_vault_path, vault_digest, vault_findings = registry.save_vault(
-                vault_target,
+            vault_target.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_v = tempfile.mkstemp(
+                dir=vault_target.parent,
+                prefix=f".{vault_target.name}.",
+                suffix=".tmp",
+            )
+            os.close(fd)
+            staged_vault_path = Path(tmp_v)
+            staged_vault_path.unlink(missing_ok=True)
+            staged_vault_path, vault_digest, vault_findings = registry.save_vault(
+                staged_vault_path,
                 vault_format=args.vault_format,
                 passphrase=passphrase,
                 input_dirs=input_boundaries,
                 output_dir=out_root,
                 quarantine_dir=q_dir,
-                overwrite=bool(args.overwrite),
+                overwrite=True,
             )
             all_findings.extend(vault_findings)
 
@@ -3254,24 +3292,57 @@ def _handle_deid(args: argparse.Namespace) -> int:
         )
         write_deid_receipt(receipt, staging_root / "deid_receipt.json", overwrite=True)
 
+        # Two-phase atomic commit: back up existing out_root & vault_target first,
+        # commit both only after receipt verification succeeded, and roll back both
+        # if either swap fails.
         if out_root.exists():
-            backup = Path(tempfile.mkdtemp(prefix=f".{out_root.name}.bak.", dir=out_root.parent))
-            backup.rmdir()
-            out_root.rename(backup)
-            try:
-                staging_root.rename(out_root)
-            except Exception:
-                if backup.exists() and not out_root.exists():
-                    backup.rename(out_root)
-                raise
-            shutil.rmtree(backup, ignore_errors=True)
-        else:
-            staging_root.rename(out_root)
+            out_backup_path = Path(
+                tempfile.mkdtemp(prefix=f".{out_root.name}.bak.", dir=out_root.parent)
+            )
+            out_backup_path.rmdir()
+            out_root.rename(out_backup_path)
+        staging_root.rename(out_root)
+        out_committed = True
+
+        if vault_target is not None and staged_vault_path is not None:
+            if vault_target.exists():
+                fd_b, bak_v = tempfile.mkstemp(
+                    dir=vault_target.parent,
+                    prefix=f".{vault_target.name}.bak.",
+                    suffix=".tmp",
+                )
+                os.close(fd_b)
+                vault_backup_path = Path(bak_v)
+                vault_backup_path.unlink(missing_ok=True)
+                vault_target.rename(vault_backup_path)
+            os.replace(staged_vault_path, vault_target)
+            vault_committed = True
+
+        if out_backup_path is not None and out_backup_path.exists():
+            shutil.rmtree(out_backup_path, ignore_errors=True)
+        if vault_backup_path is not None and vault_backup_path.exists():
+            vault_backup_path.unlink(missing_ok=True)
     except Exception:
         if staging_root.exists():
             shutil.rmtree(staging_root, ignore_errors=True)
-        if wrote_vault_path is not None and not existed_vault_before and wrote_vault_path.exists():
-            wrote_vault_path.unlink(missing_ok=True)
+        if staged_vault_path is not None and staged_vault_path.exists():
+            staged_vault_path.unlink(missing_ok=True)
+        if vault_committed and vault_target is not None:
+            if vault_backup_path is not None and vault_backup_path.exists():
+                os.replace(vault_backup_path, vault_target)
+            else:
+                vault_target.unlink(missing_ok=True)
+        elif (
+            vault_backup_path is not None
+            and vault_backup_path.exists()
+            and vault_target is not None
+            and not vault_target.exists()
+        ):
+            vault_backup_path.rename(vault_target)
+        if out_committed and out_root.exists():
+            shutil.rmtree(out_root, ignore_errors=True)
+        if out_backup_path is not None and out_backup_path.exists() and not out_root.exists():
+            out_backup_path.rename(out_root)
         raise
 
     if args.json:

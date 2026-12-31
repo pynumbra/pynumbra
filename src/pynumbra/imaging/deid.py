@@ -82,6 +82,7 @@ _UID_REMAP_TAGS: frozenset[BaseTag] = frozenset(
     {
         Tag(0x0008, 0x0018),  # SOPInstanceUID
         Tag(0x0008, 0x1155),  # ReferencedSOPInstanceUID
+        Tag(0x0008, 0x3010),  # IrradiationEventUID
         Tag(0x0020, 0x000D),  # StudyInstanceUID
         Tag(0x0020, 0x000E),  # SeriesInstanceUID
         Tag(0x0020, 0x0052),  # FrameOfReferenceUID
@@ -90,6 +91,8 @@ _UID_REMAP_TAGS: frozenset[BaseTag] = frozenset(
         Tag(0x0020, 0x9164),  # DimensionOrganizationUID
         Tag(0x0088, 0x0140),  # StorageMediaFileSetUID
         Tag(0x3006, 0x0024),  # ReferencedFrameOfReferenceUID
+        Tag(0x3006, 0x00C2),  # RelatedFrameOfReferenceUID
+        Tag(0x300A, 0x0013),  # DoseReferenceUID
     }
 )
 
@@ -135,14 +138,29 @@ _ALL_SHIFTED_DATE_TAGS: frozenset[BaseTag] = _DATE_TAGS_ZERO_ON_DROP | _DATE_TAG
 _DEVICE_IDENTITY_TAGS: frozenset[BaseTag] = frozenset(
     {
         Tag(0x0008, 0x0070),  # Manufacturer
-        Tag(0x0008, 0x0080),  # InstitutionName
-        Tag(0x0008, 0x0082),  # InstitutionCodeSequence
         Tag(0x0008, 0x1010),  # StationName
-        Tag(0x0008, 0x1040),  # InstitutionalDepartmentName
         Tag(0x0008, 0x1090),  # ManufacturerModelName
         Tag(0x0018, 0x1000),  # DeviceSerialNumber
         Tag(0x0018, 0x1020),  # SoftwareVersions
         Tag(0x0018, 0x700A),  # DetectorID
+    }
+)
+
+# Institution identity tags controlled separately by retain_institution_identity (113112).
+_INSTITUTION_IDENTITY_TAGS: frozenset[BaseTag] = frozenset(
+    {
+        Tag(0x0008, 0x0080),  # InstitutionName
+        Tag(0x0008, 0x0082),  # InstitutionCodeSequence
+        Tag(0x0008, 0x1040),  # InstitutionalDepartmentName
+    }
+)
+
+# File meta tags scrubbed under PS3.15 Annex E (preserving transfer syntax & SOP class).
+_FILE_META_REMOVE_TAGS: frozenset[BaseTag] = frozenset(
+    {
+        Tag(0x0002, 0x0016),  # SourceApplicationEntityTitle
+        Tag(0x0002, 0x0100),  # PrivateInformationCreatorUID
+        Tag(0x0002, 0x0102),  # PrivateInformation
     }
 )
 
@@ -179,6 +197,8 @@ _REMOVE_TAGS: frozenset[BaseTag] = frozenset(
         Tag(0x0008, 0x0092),  # ReferringPhysicianAddress
         Tag(0x0008, 0x0094),  # ReferringPhysicianTelephoneNumbers
         Tag(0x0008, 0x0096),  # ReferringPhysicianIdentificationSequence
+        Tag(0x0008, 0x009C),  # ConsultingPhysicianName
+        Tag(0x0008, 0x009D),  # ConsultingPhysicianIdentificationSequence
         Tag(0x0008, 0x0201),  # TimezoneOffsetFromUTC
         Tag(0x0008, 0x1048),  # PhysiciansOfRecord
         Tag(0x0008, 0x1049),  # PhysiciansOfRecordIdentificationSequence
@@ -192,6 +212,7 @@ _REMOVE_TAGS: frozenset[BaseTag] = frozenset(
         Tag(0x0008, 0x1084),  # AdmittingDiagnosesCodeSequence
         Tag(0x0008, 0x4000),  # IdentifyingComments
         Tag(0x0010, 0x0021),  # IssuerOfPatientID
+        Tag(0x0010, 0x0024),  # IssuerOfPatientIDQualifiersSequence
         Tag(0x0010, 0x0032),  # PatientBirthTime
         Tag(0x0010, 0x0050),  # PatientInsurancePlanCodeSequence
         Tag(0x0010, 0x1000),  # OtherPatientIDs
@@ -210,7 +231,12 @@ _REMOVE_TAGS: frozenset[BaseTag] = frozenset(
         Tag(0x0010, 0x21B0),  # AdditionalPatientHistory
         Tag(0x0010, 0x21D0),  # LastMenstrualDate
         Tag(0x0010, 0x21F0),  # PatientReligiousPreference
+        Tag(0x0010, 0x2297),  # ResponsiblePerson
+        Tag(0x0010, 0x2299),  # ResponsibleOrganization
         Tag(0x0010, 0x4000),  # PatientComments
+        Tag(0x0012, 0x0010),  # ClinicalTrialSponsorName
+        Tag(0x0012, 0x0031),  # ClinicalTrialSiteName
+        Tag(0x0012, 0x0040),  # ClinicalTrialSubjectID
         Tag(0x0018, 0x1004),  # PlateID
         Tag(0x0018, 0x1007),  # CassetteID
         Tag(0x0018, 0x1008),  # GantryID
@@ -228,7 +254,7 @@ _REMOVE_TAGS: frozenset[BaseTag] = frozenset(
         Tag(0x0038, 0x0050),  # SpecialNeeds
         Tag(0x0038, 0x0300),  # CurrentPatientLocation
         Tag(0x0038, 0x0400),  # PatientInstitutionResidence
-        Tag(0x0038, 0x4000),  # PatientState
+        Tag(0x0038, 0x4000),  # VisitComments
         Tag(0x0040, 0x0245),  # PerformedProcedureStepStartTime
         Tag(0x0040, 0x0251),  # PerformedProcedureStepEndTime
         Tag(0x0040, 0x0253),  # PerformedProcedureStepID
@@ -238,12 +264,13 @@ _REMOVE_TAGS: frozenset[BaseTag] = frozenset(
         Tag(0x0040, 0x1010),  # NamesOfIntendedRecipientsOfResults
         Tag(0x0040, 0xA121),  # Date
         Tag(0x0040, 0xA123),  # PersonName
-        Tag(0x0070, 0x0084),  # ContentCreatorsName
-        Tag(0x0070, 0x0086),  # ContentCreatorsIdentificationCodeSequence
+        Tag(0x0070, 0x0084),  # ContentCreatorName
+        Tag(0x0070, 0x0086),  # ContentCreatorIdentificationCodeSequence
         Tag(0x0088, 0x0200),  # IconImageSequence (can contain burned-in thumbnails)
-        Tag(0x300A, 0x000C),  # ReviewerName
-        Tag(0x300A, 0x000E),  # ReviewDate
-        Tag(0x300A, 0x000F),  # ReviewTime
+        Tag(0x0400, 0x0561),  # OriginalAttributesSequence
+        Tag(0x300E, 0x0004),  # ReviewDate
+        Tag(0x300E, 0x0005),  # ReviewTime
+        Tag(0x300E, 0x0008),  # ReviewerName
     }
 )
 
@@ -446,21 +473,46 @@ def _build_allowlist_with_creators(
     return allowed
 
 
+def _looks_like_dicom(path: Path) -> bool:
+    if path.suffix.lower() in (".dcm", ".dicom"):
+        return True
+    try:
+        with path.open("rb") as handle:
+            preamble = handle.read(132)
+        return len(preamble) == 132 and preamble[128:132] == b"DICM"
+    except OSError:
+        return False
+
+
 def _collect_raw_canaries(ds: Dataset, out: set[str], *, policy: DeidPolicy) -> None:
     """Collect raw identifier tokens from a dataset strictly for canary checking."""
     keywords: list[str] = [
         "PatientID",
         "PatientBirthDate",
         "ReferringPhysicianName",
+        "ConsultingPhysicianName",
         "AccessionNumber",
         "OtherPatientIDs",
+        "ResponsiblePerson",
+        "ResponsibleOrganization",
+        "ClinicalTrialSiteName",
+        "ClinicalTrialSponsorName",
+        "ClinicalTrialSubjectID",
         "StudyInstanceUID",
         "SeriesInstanceUID",
         "SOPInstanceUID",
         "FrameOfReferenceUID",
+        "IrradiationEventUID",
+        "DoseReferenceUID",
+        "RelatedFrameOfReferenceUID",
     ]
-    if not policy.retain_device_identity:
+    if not policy.retain_institution_identity:
         keywords.append("InstitutionName")
+    file_meta = getattr(ds, "file_meta", None)
+    if file_meta is not None:
+        ae = optional_str(file_meta, "SourceApplicationEntityTitle")
+        if ae and len(ae) >= 3:
+            out.add(ae)
     for kw in keywords:
         val = optional_str(ds, kw)
         if val and len(val) >= 3:
@@ -527,6 +579,13 @@ def _scrub_dataset_recursive(
         # 4. Device identity tags (113109).
         if tag in _DEVICE_IDENTITY_TAGS:
             if not policy.retain_device_identity:
+                del ds[tag]
+                counters.tags_stripped += 1
+            continue
+
+        # 4b. Institution identity tags (113112).
+        if tag in _INSTITUTION_IDENTITY_TAGS:
+            if not policy.retain_institution_identity:
                 del ds[tag]
                 counters.tags_stripped += 1
             continue
@@ -661,15 +720,23 @@ def _stamp_deid_metadata(
     ds[_TAG_PATIENT_IDENTITY_REMOVED] = pydicom.DataElement(
         _TAG_PATIENT_IDENTITY_REMOVED, "CS", patient_identity_removed
     )
-    # VR LO enforces max 64 chars per item; keep each entry concise and exact.
-    method_items = [
-        f"PS3.15 Annex E Basic Profile ({','.join(codes)})"[:64],
-        (
-            "Pixel PHI attested verified; zero files quarantined"
-            if patient_identity_removed == "YES"
-            else "Header-only pass; pixel PHI not verified"
-        ),
-    ]
+    # VR LO enforces max 64 chars per item; keep each entry concise without mid-code slicing.
+    method_items: list[str] = ["PS3.15 Annex E Basic Profile"]
+    chunk = "CID7050:"
+    for code in codes:
+        sep = "" if chunk.endswith(":") else ","
+        candidate = f"{chunk}{sep}{code}"
+        if len(candidate) > 64:
+            method_items.append(chunk)
+            chunk = f"CID7050:{code}"
+        else:
+            chunk = candidate
+    method_items.append(chunk)
+    method_items.append(
+        "Pixel PHI attested verified; zero files quarantined"
+        if patient_identity_removed == "YES"
+        else "Header-only pass; pixel PHI not verified"
+    )
     ds[_TAG_DEID_METHOD] = pydicom.DataElement(_TAG_DEID_METHOD, "LO", method_items)
     seq_items: list[Dataset] = []
     for code in codes:
@@ -738,6 +805,24 @@ def _verify_scrubbed_dataset(
                 if len(token) >= 4 and token.lower() in lowered:
                     raise ContractViolationError(
                         "Post-scrub verification failed: raw identifier canary remained in header."
+                    )
+
+    file_meta = getattr(ds, "file_meta", None)
+    if file_meta is not None:
+        for fm_tag in _FILE_META_REMOVE_TAGS:
+            if fm_tag in file_meta:
+                raise ContractViolationError(
+                    "Post-scrub verification failed: identifying file_meta tag remained."
+                )
+        for fm_elem in file_meta:
+            if fm_elem.value is None or isinstance(fm_elem.value, bytes | bytearray):
+                continue
+            fm_text = str(fm_elem.value).lower()
+            for token in raw_canaries:
+                if len(token) >= 4 and token.lower() in fm_text:
+                    raise ContractViolationError(
+                        "Post-scrub verification failed: raw identifier canary remained in "
+                        "file_meta."
                     )
 
     _walk(ds)
@@ -874,8 +959,11 @@ def deidentify_dicom_directory(
 
     if not in_root.exists() or not in_root.is_dir():
         raise InputError("DICOM input_dir does not exist or is not a directory.")
-    if out_root == in_root or out_root.is_relative_to(in_root):
-        raise ContractViolationError("DICOM output_dir must be separated outside input_dir.")
+    if out_root == in_root or out_root.is_relative_to(in_root) or in_root.is_relative_to(out_root):
+        raise ContractViolationError(
+            "DICOM output_dir must be strictly separated from input_dir "
+            "(cannot be equal to, inside, or an ancestor of input_dir)."
+        )
     if out_root.exists() and not out_root.is_dir():
         raise InputError("DICOM output_dir exists and is not a directory.")
     if out_root.exists() and not overwrite:
@@ -888,9 +976,9 @@ def deidentify_dicom_directory(
             raise ContractViolationError(
                 "quarantine_dir must be strictly separated outside output_dir."
             )
-        if q_root == in_root or q_root.is_relative_to(in_root):
+        if q_root == in_root or q_root.is_relative_to(in_root) or in_root.is_relative_to(q_root):
             raise ContractViolationError(
-                "quarantine_dir must be strictly separated outside input_dir."
+                "quarantine_dir must be strictly separated from input_dir."
             )
 
     iterator = sorted(in_root.rglob("*") if recursive else in_root.iterdir())
@@ -899,16 +987,43 @@ def deidentify_dicom_directory(
     # Pass 1: discover, classify quarantine, and collect raw canaries.
     candidates: list[_CandidateFile] = []
     quarantined_items: list[QuarantinedItem] = []
+    newly_copied_quarantine: list[Path] = []
     raw_canary_set: set[str] = set()
     n_files_scanned = 0
     facial_anatomy_detected = False
+    missing_patient_id_count = 0
 
     for path in iterator:
         if not path.is_file():
             continue
         try:
             ds_hdr = read_dicom_file(path, stop_before_pixels=True)
+            # Treat truncated/malformed Part-10 files lacking core SOPClassUID as corrupt.
+            if not optional_str(ds_hdr, "SOPClassUID"):
+                raise InputError("DICOM dataset is missing required SOPClassUID.")
         except Exception:
+            if _looks_like_dicom(path):
+                n_files_scanned += 1
+                digest = sha256_file(path)
+                copied = False
+                q_filename: str | None = None
+                if q_root is not None:
+                    q_filename = f"{digest[:16]}.dcm"
+                    dst_q = q_root / q_filename
+                    if not dst_q.exists():
+                        _copy_file_atomic(path, dst_q)
+                        newly_copied_quarantine.append(dst_q)
+                    copied = True
+                quarantined_items.append(
+                    QuarantinedItem(
+                        sha256=digest,
+                        modality="UNKNOWN",
+                        reason_code="unreadable_or_corrupt_dicom",
+                        reason="Quarantined unreadable or corrupt DICOM file.",
+                        copied_to_quarantine=copied,
+                        quarantine_filename=q_filename,
+                    )
+                )
             continue
         n_files_scanned += 1
         digest = sha256_file(path)
@@ -919,10 +1034,13 @@ def deidentify_dicom_directory(
         if q_reason is not None:
             reason_code, reason_msg = q_reason
             copied = False
-            q_filename: str | None = None
+            q_filename = None
             if q_root is not None:
                 q_filename = f"{digest[:16]}.dcm"
-                _copy_file_atomic(path, q_root / q_filename)
+                dst_q = q_root / q_filename
+                if not dst_q.exists():
+                    _copy_file_atomic(path, dst_q)
+                    newly_copied_quarantine.append(dst_q)
                 copied = True
             quarantined_items.append(
                 QuarantinedItem(
@@ -936,10 +1054,13 @@ def deidentify_dicom_directory(
             )
             continue
 
-        raw_pat = optional_str(ds_hdr, "PatientID") or "UNKNOWN_PATIENT"
         raw_study = optional_str(ds_hdr, "StudyInstanceUID") or f"study:{digest[:16]}"
         raw_series = optional_str(ds_hdr, "SeriesInstanceUID") or f"series:{digest[:16]}"
         raw_sop = optional_str(ds_hdr, "SOPInstanceUID") or f"sop:{digest[:16]}"
+        raw_pat = optional_str(ds_hdr, "PatientID")
+        if not raw_pat:
+            missing_patient_id_count += 1
+            raw_pat = f"__missing_patient_study__:{raw_study}"
         hit_facial = cfg.check_facial_anatomy and _is_facial_anatomy(ds_hdr)
         if hit_facial:
             facial_anatomy_detected = True
@@ -957,24 +1078,30 @@ def deidentify_dicom_directory(
             )
         )
 
-    # Sort deterministically for stable pseudonym assignment and filenames.
+    # Sort deterministically for stable processing order.
     candidates.sort(
         key=lambda c: (c.raw_patient_id, c.raw_study_uid, c.raw_series_uid, c.raw_sop_uid, c.sha256)
     )
 
     # Determine truthful (0012,0062) BEFORE writing any file.
     patient_identity_removed: Literal["YES", "NO"] = (
-        "YES" if (cfg.pixel_phi_verified and not quarantined_items) else "NO"
+        "YES" if (cfg.pixel_phi_verified and not quarantined_items and candidates) else "NO"
     )
 
-    # Pre-register UID graph & patient pseudonyms across all clean candidates.
+    # Shuffle patient pseudonym assignment order via registry PRNG so sequential
+    # PAT_0001..PAT_000N labels do not leak lexicographic order of raw IDs.
+    unique_raw_patients = sorted({c.raw_patient_id for c in candidates})
+    registry._rng.shuffle(unique_raw_patients)  # pyright: ignore[reportPrivateUsage]  # shared CSPRNG/seeded RNG
+    for raw_pat in unique_raw_patients:
+        registry.pseudonym_for_patient(raw_pat)
+
+    # Pre-register UID graph across all clean candidates.
     series_index_map: dict[str, int] = {}
     series_inst_counter: dict[str, int] = {}
     study_uids_seen: set[str] = set()
     series_uids_seen: set[str] = set()
 
     for cand in candidates:
-        registry.pseudonym_for_patient(cand.raw_patient_id)
         new_study = registry.remap_uid(cand.raw_study_uid)
         new_series = registry.remap_uid(cand.raw_series_uid)
         registry.remap_uid(cand.raw_sop_uid)
@@ -1016,12 +1143,16 @@ def deidentify_dicom_directory(
                 is_top_level=True,
             )
 
-            # Sync file_meta MediaStorageSOPInstanceUID with remapped SOPInstanceUID.
+            # Scrub file_meta identifying fields and sync MediaStorageSOPInstanceUID.
             file_meta = getattr(ds, "file_meta", None)
             if file_meta is not None:
                 remapped_sop = optional_str(ds, "SOPInstanceUID")
                 if remapped_sop:
                     file_meta.MediaStorageSOPInstanceUID = UID(remapped_sop)
+                for fm_tag in _FILE_META_REMOVE_TAGS:
+                    if fm_tag in file_meta:
+                        del file_meta[fm_tag]
+                        counters.tags_stripped += 1
 
             _stamp_deid_metadata(
                 ds,
@@ -1050,9 +1181,23 @@ def deidentify_dicom_directory(
     except Exception:
         if staging_root.exists():
             shutil.rmtree(staging_root, ignore_errors=True)
+        for q_copy in newly_copied_quarantine:
+            q_copy.unlink(missing_ok=True)
         raise
 
     findings: list[Finding] = []
+    if missing_patient_id_count:
+        findings.append(
+            Finding(
+                code="dicom_missing_patient_id_scoped_to_study",
+                severity="warning",
+                message=(
+                    f"{missing_patient_id_count} DICOM instance(s) omitted PatientID; "
+                    "pseudonyms were scoped per StudyInstanceUID to avoid merging unrelated "
+                    "patients."
+                ),
+            )
+        )
     if quarantined_items:
         findings.append(
             Finding(

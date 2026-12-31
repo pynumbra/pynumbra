@@ -1180,7 +1180,7 @@ def test_dicom_deid_edge_cases_options_and_error_contracts(tmp_path: Path) -> No
 
     with pytest.raises(InputError, match="does not exist"):
         deidentify_dicom_directory(tmp_path / "missing", tmp_path / "out", registry=reg)
-    with pytest.raises(ContractViolationError, match="separated outside input_dir"):
+    with pytest.raises(ContractViolationError, match="strictly separated from input_dir"):
         deidentify_dicom_directory(raw_dir, raw_dir / "nested_out", registry=reg)
     with pytest.raises(ContractViolationError, match="quarantine_dir"):
         deidentify_dicom_directory(
@@ -1333,3 +1333,316 @@ def test_dicom_deid_edge_cases_options_and_error_contracts(tmp_path: Path) -> No
     assert not _is_facial_anatomy(plain_ds)
     plain_ds.SeriesDescription = "Head/Neck protocol"
     assert _is_facial_anatomy(plain_ds)
+
+
+def test_audit_regressions_ca001_to_ca013(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # CA-001: output_dir as parent of input_dir with overwrite=True must fail closed
+    # without deleting raw inputs.
+    parent = tmp_path / "ca001_parent"
+    raw_nested = parent / "raw_dcm"
+    raw_nested.mkdir(parents=True)
+    nested_ct = build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=101))[0]
+    raw_slice = save_rt_dataset(nested_ct, raw_nested / "slice0.dcm")
+    with pytest.raises(ContractViolationError, match="ancestor"):
+        deidentify_dicom_directory(
+            raw_nested,
+            parent,
+            registry=PseudonymRegistry(seed=1),
+            overwrite=True,
+        )
+    assert raw_slice.exists()
+
+    # CA-002: (300E,*) review tags removed while (300A,000C) RTPlanGeometry &
+    # (300A,000E) PrescriptionDescription are preserved.
+    ca002_in = tmp_path / "ca002_in"
+    ca002_out = tmp_path / "ca002_out"
+    ca002_in.mkdir()
+    plan_ds = build_synthetic_rtplan()
+    plan_ds.RTPlanGeometry = "PATIENT"
+    plan_ds.PrescriptionDescription = "Standard plan prescription"
+    plan_ds.add_new(Tag(0x300E, 0x0004), "DA", "20240601")  # ReviewDate
+    plan_ds.add_new(Tag(0x300E, 0x0005), "TM", "120000")  # ReviewTime
+    plan_ds.add_new(Tag(0x300E, 0x0008), "PN", "DR^CANARY")  # ReviewerName
+    save_rt_dataset(plan_ds, ca002_in / "plan.dcm")
+    deidentify_dicom_directory(ca002_in, ca002_out, registry=PseudonymRegistry(seed=2))
+    out_plan = pydicom.dcmread(next(ca002_out.glob("*.dcm")))
+    assert out_plan.RTPlanGeometry == "PATIENT"
+    assert out_plan.PrescriptionDescription == "Standard plan prescription"
+    assert Tag(0x300E, 0x0004) not in out_plan
+    assert Tag(0x300E, 0x0005) not in out_plan
+    assert Tag(0x300E, 0x0008) not in out_plan
+
+    # CA-003: file_meta scrubbing, missing PS3.15 Annex E X tags, and UI remapping.
+    ca003_in = tmp_path / "ca003_in"
+    ca003_out = tmp_path / "ca003_out"
+    ca003_in.mkdir()
+    ct_ds = build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=103))[0]
+    orig_for = str(ct_ds.FrameOfReferenceUID)
+    orig_irr = str(generate_uid(entropy_srcs=["ca003", "irr"]))
+    orig_dose_ref = str(generate_uid(entropy_srcs=["ca003", "doseref"]))
+    ct_ds.file_meta.SourceApplicationEntityTitle = "HOSP_WEST_CT01"
+    ct_ds.file_meta.PrivateInformationCreatorUID = UID(generate_uid(entropy_srcs=["ca003", "pi"]))
+    ct_ds.file_meta.PrivateInformation = b"secret"
+    mod_attr = Dataset()
+    mod_attr.ModifyingSystem = "HOSP_WEST_PACS"
+    mod_attr.SourceOfPreviousValues = "DR_JONES_WS"
+    ct_ds.add_new(Tag(0x0400, 0x0561), "SQ", DicomSequence([mod_attr]))
+    ct_ds.add_new(Tag(0x0010, 0x0024), "SQ", DicomSequence([Dataset()]))
+    ct_ds.add_new(Tag(0x0010, 0x2297), "PN", "RESP^PERSON")
+    ct_ds.add_new(Tag(0x0010, 0x2299), "LO", "RESP_ORG")
+    ct_ds.add_new(Tag(0x0012, 0x0010), "LO", "TRIAL_SPONSOR")
+    ct_ds.add_new(Tag(0x0012, 0x0031), "LO", "TRIAL_SITE_NAME")
+    ct_ds.add_new(Tag(0x0012, 0x0040), "LO", "TRIAL_SUBJ_99")
+    ct_ds.add_new(Tag(0x0008, 0x009C), "PN", "CONSULT^PHYS")
+    ct_ds.add_new(Tag(0x0008, 0x3010), "UI", orig_irr)
+    ct_ds.add_new(Tag(0x300A, 0x0013), "UI", orig_dose_ref)
+    ct_ds.add_new(Tag(0x3006, 0x00C2), "UI", orig_for)
+    save_rt_dataset(ct_ds, ca003_in / "ct.dcm")
+    deidentify_dicom_directory(ca003_in, ca003_out, registry=PseudonymRegistry(seed=3))
+    out_ct3 = pydicom.dcmread(next(ca003_out.glob("*.dcm")))
+    assert Tag(0x0002, 0x0016) not in out_ct3.file_meta
+    assert Tag(0x0002, 0x0100) not in out_ct3.file_meta
+    assert Tag(0x0002, 0x0102) not in out_ct3.file_meta
+    for removed_tag in (
+        Tag(0x0400, 0x0561),
+        Tag(0x0010, 0x0024),
+        Tag(0x0010, 0x2297),
+        Tag(0x0010, 0x2299),
+        Tag(0x0012, 0x0010),
+        Tag(0x0012, 0x0031),
+        Tag(0x0012, 0x0040),
+        Tag(0x0008, 0x009C),
+    ):
+        assert removed_tag not in out_ct3
+    assert str(out_ct3[Tag(0x0008, 0x3010)].value) != orig_irr
+    assert str(out_ct3[Tag(0x300A, 0x0013)].value) != orig_dose_ref
+    assert str(out_ct3[Tag(0x3006, 0x00C2)].value) == str(out_ct3.FrameOfReferenceUID)
+
+    # CA-005 & CA-013: 113109 excludes InstitutionName/Code/Department; 113112 retains them;
+    # (0012,0063) never truncates mid-code even when all 7 codes are enabled.
+    ca005_in = tmp_path / "ca005_in"
+    ca005_out_dev = tmp_path / "ca005_out_dev"
+    ca005_out_all = tmp_path / "ca005_out_all"
+    ca005_in.mkdir()
+    inst_ct = build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=105))[0]
+    inst_ct.Manufacturer = "ScannerMaker"
+    inst_ct.InstitutionName = "MEMORIAL_GENERAL_HOSPITAL"
+    inst_ct.InstitutionCodeSequence = DicomSequence([Dataset()])
+    inst_ct.InstitutionalDepartmentName = "DEPT_RAD"
+    inst_ct.add_new(Tag(0x0011, 0x1010), "LO", "KEEP_ME")
+    save_rt_dataset(inst_ct, ca005_in / "inst.dcm")
+
+    deidentify_dicom_directory(
+        ca005_in,
+        ca005_out_dev,
+        registry=PseudonymRegistry(seed=5),
+        policy=DeidPolicy(retain_device_identity=True),
+    )
+    ds_dev = pydicom.dcmread(next(ca005_out_dev.glob("*.dcm")))
+    assert ds_dev.Manufacturer == "ScannerMaker"
+    assert Tag(0x0008, 0x0080) not in ds_dev
+    assert Tag(0x0008, 0x0082) not in ds_dev
+    assert Tag(0x0008, 0x1040) not in ds_dev
+    assert [i.CodeValue for i in ds_dev.DeidentificationMethodCodeSequence] == ["113100", "113109"]
+
+    deidentify_dicom_directory(
+        ca005_in,
+        ca005_out_all,
+        registry=PseudonymRegistry(seed=5),
+        policy=DeidPolicy(
+            clean_descriptors=True,
+            retain_modified_dates=True,
+            retain_patient_characteristics=True,
+            retain_device_identity=True,
+            retain_safe_private=True,
+            safe_private_allowlist=((0x0011, 0x1010),),
+            retain_institution_identity=True,
+        ),
+    )
+    ds_all = pydicom.dcmread(next(ca005_out_all.glob("*.dcm")))
+    assert ds_all.InstitutionName == "MEMORIAL_GENERAL_HOSPITAL"
+    assert ds_all.InstitutionalDepartmentName == "DEPT_RAD"
+    all_codes = [i.CodeValue for i in ds_all.DeidentificationMethodCodeSequence]
+    assert all_codes == ["113100", "113105", "113107", "113108", "113109", "113111", "113112"]
+    method_text = " | ".join(str(x) for x in ds_all.DeidentificationMethod)
+    for code in all_codes:
+        assert code in method_text
+    assert all(len(str(x)) <= 64 for x in ds_all.DeidentificationMethod)
+
+    # CA-007 & CA-012: missing PatientID scoped per study; patient IDs shuffled via RNG.
+    ca007_in = tmp_path / "ca007_in"
+    ca007_out = tmp_path / "ca007_out"
+    ca007_in.mkdir()
+    s1 = build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=201))[0]
+    s2 = build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=202))[0]
+    del s1.PatientID
+    del s2.PatientID
+    save_rt_dataset(s1, ca007_in / "s1.dcm")
+    save_rt_dataset(s2, ca007_in / "s2.dcm")
+    res_ca007 = deidentify_dicom_directory(ca007_in, ca007_out, registry=PseudonymRegistry(seed=7))
+    assert res_ca007.n_cases == 2
+    assert any(f.code == "dicom_missing_patient_id_scoped_to_study" for f in res_ca007.findings)
+    pids = {pydicom.dcmread(p).PatientID for p in ca007_out.glob("*.dcm")}
+    assert pids == {"PAT_0001", "PAT_0002"}
+
+    # Verify shuffling gives distinct order for distinct seeds across 6 patients.
+    ca012_in = tmp_path / "ca012_in"
+    ca012_in.mkdir()
+    for idx in range(6):
+        ds_p = build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=300 + idx))[0]
+        ds_p.PatientID = f"RAW_PAT_{idx:02d}"
+        save_rt_dataset(ds_p, ca012_in / f"p{idx}.dcm")
+    orders: list[tuple[str, ...]] = []
+    for seed_val in (1, 42):
+        reg_s = PseudonymRegistry(seed=seed_val)
+        deidentify_dicom_directory(ca012_in, tmp_path / f"ca012_out_{seed_val}", registry=reg_s)
+        orders.append(tuple(reg_s.pseudonym_for_patient(f"RAW_PAT_{i:02d}") for i in range(6)))
+    assert orders[0] != orders[1]
+
+    # CA-008: corrupt .dcm quarantined & empty directory never gets (0012,0062)='YES'.
+    ca008_in = tmp_path / "ca008_in"
+    ca008_q = tmp_path / "ca008_q"
+    ca008_in.mkdir()
+    (ca008_in / "corrupt.dcm").write_bytes(b"\x00" * 128 + b"DICM" + b"garbage")
+    res_corrupt = deidentify_dicom_directory(
+        ca008_in,
+        tmp_path / "ca008_out",
+        registry=PseudonymRegistry(seed=8),
+        policy=DeidPolicy(pixel_phi_verified=True),
+        quarantine_dir=ca008_q,
+    )
+    assert res_corrupt.n_files_scanned == 1
+    assert res_corrupt.n_files_written == 0
+    assert res_corrupt.patient_identity_removed == "NO"
+    assert res_corrupt.quarantined_items[0].reason_code == "unreadable_or_corrupt_dicom"
+    assert len(list(ca008_q.glob("*.dcm"))) == 1
+
+    empty_dir = tmp_path / "ca008_empty"
+    empty_dir.mkdir()
+    res_empty = deidentify_dicom_directory(
+        empty_dir,
+        tmp_path / "ca008_empty_out",
+        registry=PseudonymRegistry(seed=8),
+        policy=DeidPolicy(pixel_phi_verified=True),
+    )
+    assert res_empty.patient_identity_removed == "NO"
+    with pytest.raises(ContractViolationError, match="at least one file"):
+        build_deid_receipt(
+            policy=DeidPolicy(pixel_phi_verified=True),
+            registry=PseudonymRegistry(seed=8),
+            emitted_files={},
+            patient_identity_removed="YES",
+        )
+
+    # CA-009 (part 2): Pass 2 failure cleans up newly copied quarantine files.
+    ca009_in = tmp_path / "ca009_in"
+    ca009_q = tmp_path / "ca009_q"
+    ca009_in.mkdir()
+    save_rt_dataset(
+        _make_sc_dataset(modality="SC", burned_in="YES"),
+        ca009_in / "sc.dcm",
+    )
+    save_rt_dataset(
+        build_synthetic_ct_datasets(SyntheticCTSpec(shape=(2, 8, 8), uid_seed=909))[0],
+        ca009_in / "ct.dcm",
+    )
+
+    def _boom(*args: Any, **kwargs: Any) -> None:
+        raise ContractViolationError("simulated pass 2 failure")
+
+    monkeypatch.setattr("pynumbra.imaging.deid._verify_scrubbed_dataset", _boom)
+    with pytest.raises(ContractViolationError, match="simulated pass 2"):
+        deidentify_dicom_directory(
+            ca009_in,
+            tmp_path / "ca009_out",
+            registry=PseudonymRegistry(seed=9),
+            quarantine_dir=ca009_q,
+        )
+    assert not ca009_q.exists() or list(ca009_q.glob("*.dcm")) == []
+    monkeypatch.undo()
+
+    # CA-004: FORBIDDEN_PHI_KEYS_LOWER reuse + camelCase tokens + DOB in shift mode.
+    for col in (
+        "PatientBirthDate",
+        "patient_birth_date",
+        "MedicalRecordNumber",
+        "StudyDate",
+        "StudyInstanceUID",
+        "ConsultingPhysician",
+    ):
+        bad_csv = tmp_path / f"ca004_{col}.csv"
+        bad_csv.write_text(f"mrn,{col}\nM1,1970-01-01\n", encoding="utf-8")
+        for mode in ("shift", "relative"):
+            with pytest.raises(ContractViolationError, match="PHI"):
+                deidentify_tabular_csv(
+                    bad_csv,
+                    tmp_path / f"ca004_out_{col}_{mode}.csv",
+                    registry=PseudonymRegistry(seed=4),
+                    config=TabularDeidConfig(patient_col="mrn", date_mode=mode),
+                )
+    dob_shift_csv = tmp_path / "ca004_dob_shift.csv"
+    dob_shift_csv.write_text("mrn,dob\nM1,1940-05-01\n", encoding="utf-8")
+    with pytest.raises(ContractViolationError, match="date-of-birth"):
+        deidentify_tabular_csv(
+            dob_shift_csv,
+            tmp_path / "ca004_dob_out.csv",
+            registry=PseudonymRegistry(seed=4),
+            config=TabularDeidConfig(patient_col="mrn", date_cols=("dob",), date_mode="shift"),
+        )
+
+    # CA-006: shifted follow-up date equal to raw study_date in same row succeeds.
+    ca006_csv = tmp_path / "ca006.csv"
+    ca006_csv.write_text(
+        "mrn,study_date,followup_date\nM1,2024-06-15,2024-07-15\n", encoding="utf-8"
+    )
+    ca006_out = tmp_path / "ca006_out.csv"
+    probe_reg = PseudonymRegistry(date_shift_min_days=-30, date_shift_max_days=-30, seed=12)
+    deidentify_tabular_csv(
+        ca006_csv,
+        ca006_out,
+        registry=probe_reg,
+        config=TabularDeidConfig(
+            patient_col="mrn",
+            date_cols=("study_date", "followup_date"),
+            date_mode="shift",
+        ),
+    )
+    with ca006_out.open("r", encoding="utf-8", newline="") as handle:
+        ca006_row = next(csv.DictReader(handle))
+    assert ca006_row["study_date"] == "2024-05-16"
+    assert ca006_row["followup_date"] == "2024-06-15"
+
+    # CA-011: encrypted vault envelope validation rejects bad version/kdf/cipher/params.
+    fake_mods = _make_fake_cryptography_modules()
+    real_import = __import__("importlib").import_module
+
+    def _fake_crypto(name: str, package: str | None = None) -> Any:
+        if name in fake_mods:
+            return fake_mods[name]
+        return real_import(name, package)
+
+    monkeypatch.setattr("importlib.import_module", _fake_crypto)
+    base_env = {
+        "format": "pynumbra.deid_vault.encrypted",
+        "version": 1,
+        "kdf": "scrypt",
+        "cipher": "AES-256-GCM",
+        "kdf_params": {"n": 16384, "r": 8, "p": 1, "length": 32},
+        "salt_b64": base64.b64encode(b"\x01" * 16).decode("ascii"),
+        "nonce_b64": base64.b64encode(b"\x02" * 12).decode("ascii"),
+        "ciphertext_b64": base64.b64encode(b"\x03" * 24).decode("ascii"),
+    }
+    for bad_patch, match_msg in (
+        ({"version": 99}, "version"),
+        ({"kdf": "pbkdf2"}, "KDF"),
+        ({"cipher": "CHACHA20"}, "cipher"),
+        ({"kdf_params": {"n": 1000, "r": 8, "p": 1, "length": 32}}, "power of 2"),
+        ({"kdf_params": {"n": 16384, "r": 0, "p": 1, "length": 32}}, "kdf_params.r"),
+        ({"kdf_params": {"n": 16384, "r": 8, "p": 99, "length": 32}}, "kdf_params.p"),
+        ({"kdf_params": {"n": 16384, "r": 8, "p": 1, "length": 16}}, "kdf_params.length"),
+    ):
+        env = {**base_env, **bad_patch}
+        p_env = tmp_path / f"bad_env_{match_msg.replace(' ', '_')}.json"
+        p_env.write_text(json.dumps(env), encoding="utf-8")
+        with pytest.raises(InputError, match=match_msg):
+            PseudonymRegistry.load_vault(p_env, passphrase="pw")
