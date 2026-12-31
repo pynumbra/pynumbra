@@ -588,3 +588,109 @@ def test_export_table_docx_missing_dependency_and_metadata_strip(
     assert props.comments == ""  # type: ignore[attr-defined]
     assert props.keywords == ""  # type: ignore[attr-defined]
     assert out_path.read_bytes() == b"PK\x03\x04fake-docx"
+
+
+def _read_docx_parts(path: Path) -> tuple[dict[str, str], list[list[str]]]:
+    """Return raw zip XML parts (as text) and table cell text read back via python-docx."""
+    import zipfile
+
+    docx = pytest.importorskip("docx")
+    with zipfile.ZipFile(path) as zf:
+        assert zf.testzip() is None
+        parts = {
+            name: zf.read(name).decode("utf-8")
+            for name in ("docProps/core.xml", "docProps/app.xml", "word/document.xml")
+        }
+    doc = docx.Document(str(path))
+    assert len(doc.tables) == 1
+    grid = [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
+    return parts, grid
+
+
+def test_export_table_docx_real_python_docx_roundtrip_and_metadata_hygiene(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real python-docx export of Table 1 and Table 2 (ADR-0030 UR-001)."""
+    import getpass
+    import platform
+    import socket
+
+    pytest.importorskip("docx")
+
+    vals = np.array(
+        [[float(i), float(i % 3)] for i in range(12)],
+        dtype=np.float64,
+    )
+    ft = FeatureTable(
+        modality="clinical",
+        sample_ids=tuple(f"CASE_{i:02d}" for i in range(12)),
+        patient_ids=tuple(f"PAT_{i:02d}" for i in range(12)),
+        feature_names=("age", "biomarker"),
+        values=vals,
+    )
+    sites = ["SITE_A"] * 6 + ["SITE_B"] * 6
+    cat = {"stage": ["early"] * 2 + ["late"] * 4 + ["early"] * 6}
+    t1 = build_table1_cohort_summary(ft, site_ids=sites, categorical=cat, small_cell_k=5)
+    t2 = build_table2_evaluation_summary(
+        [
+            {
+                "rows": [
+                    {
+                        "model": "M1",
+                        "n": 3,
+                        "metric": "AUC",
+                        "value": 0.85,
+                        "ci_low": 0.78,
+                        "ci_high": 0.91,
+                    }
+                ]
+            }
+        ],
+        small_cell_k=5,
+        decimals=3,
+    )
+
+    # Identifiers that must never appear in exported package metadata.
+    leak_terms = {
+        "python-docx",
+        getpass.getuser(),
+        socket.gethostname(),
+        platform.node(),
+        str(tmp_path),
+        str(Path.home()),
+        "/Users/",
+        "/home/",
+        "C:\\Users",
+    }
+    leak_terms = {t for t in leak_terms if t}
+
+    for name, table in (("table1", t1), ("table2", t2)):
+        out = table.write_docx(tmp_path / f"{name}.docx")
+        assert out.exists()
+        parts, grid = _read_docx_parts(out)
+
+        # Headers, rows (including small-cell suppression), and footnotes round-trip.
+        assert tuple(grid[0]) == table.headers
+        assert [tuple(r) for r in grid[1:]] == [tuple(r) for r in table.rows]
+        document_xml = parts["word/document.xml"]
+        assert table.title in document_xml
+        for note in table.footnotes:
+            assert note.replace("&", "&amp;").replace("<", "&lt;") in document_xml
+        assert any("<5" in cell for row in grid[1:] for cell in row)
+        assert "&lt;5" in document_xml
+
+        # Core/extended properties carry no author, host, path, or tool identity.
+        core_xml = parts["docProps/core.xml"]
+        app_xml = parts["docProps/app.xml"]
+        assert "<dc:creator></dc:creator>" in core_xml
+        assert "<cp:lastModifiedBy></cp:lastModifiedBy>" in core_xml
+        assert "<dc:description></dc:description>" in core_xml
+        assert "<dc:subject></dc:subject>" in core_xml
+        assert "<cp:keywords></cp:keywords>" in core_xml
+        assert f"<dc:title>{table.title}</dc:title>" in core_xml
+        for part_name, xml_text in parts.items():
+            for term in leak_terms:
+                assert term not in xml_text, (part_name, term)
+        assert "<Company/>" in app_xml
+        assert "<Manager/>" in app_xml
+        assert "<HyperlinkBase/>" in app_xml

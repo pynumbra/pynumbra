@@ -50,6 +50,11 @@ uv add pynumbra
 
 # Include optional extras as needed:
 pip install "pynumbra[torch,nifti]"
+
+# De-identification vault encryption and publication exports (.docx tables + figures):
+pip install "pynumbra[deid]"
+pip install "pynumbra[publish]"
+pip install "pynumbra[deid,publish]"
 ```
 
 ### Development / From Source
@@ -72,8 +77,10 @@ PyNumbra's core installs only `numpy` and `pydicom` (including zero-dependency *
 | `monai` | `monai>=1.4`, `torch>=2.4,<2.16` | `MonaiSlidingWindowAdapter` for tiled 3D sliding-window inference |
 | `tcia` | `tcia-data-retriever>=0.1` | `.tcia` manifest downloads via `pynumbra tcia download` |
 | `viz` | `matplotlib>=3.8` | Lazy plotting helpers (`plot_orthogonal_slices`, `plot_dvh_curves`, `plot_decision_curve`) |
+| `deid` | `cryptography>=49.0` | AES-256-GCM + scrypt encrypted linkage vaults for `pynumbra deid` (`--vault-format encrypted`) |
+| `publish` | `matplotlib>=3.8`, `python-docx>=1.1` | Publication figures and metadata-stripped `.docx` tables for `pynumbra report --publish-bundle` (`--table-formats ...docx`) |
 
-Combine any extras with `uv sync --extra nifti --extra torch --extra sklearn --extra monai --extra tcia --extra viz`.
+Combine any extras with `uv sync --extra nifti --extra torch --extra sklearn --extra monai --extra tcia --extra viz --extra deid --extra publish`.
 
 ## Functional Quickstart
 

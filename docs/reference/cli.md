@@ -338,11 +338,11 @@ pynumbra report [-h] --report-id REPORT_ID --title TITLE
 | `--csv-dir CSV_DIR` | path | `None` | Write RFC-4180 CSV tables into this directory. |
 | `--publish-bundle PUBLISH_BUNDLE` | path | `None` | Write a privacy-gated publication bundle (`tables/`, `figures/`, `checklists/`, `report.{md,json}`, `privacy_gate.json`, `run_manifest.json`) to this directory. |
 | `--small-cell-k SMALL_CELL_K` | int | `5` | Small-cell suppression threshold (`0` disables; for public synthetic data only). |
-| `--table-formats TABLE_FORMATS` | str | `csv,md,tex` | Comma-separated table export formats for `--publish-bundle` (subset of `csv,md,tex,docx`). |
+| `--table-formats TABLE_FORMATS` | str | `csv,md,tex` | Comma-separated table export formats for `--publish-bundle` (subset of `csv,md,tex,docx`; `docx` requires `pip install "pynumbra[publish]"`). |
 | `--figure-formats FIGURE_FORMATS` | str | `svg,pdf,png` | Comma-separated figure export formats for `--publish-bundle` (subset of `svg,pdf,png`). |
 | `--journal-preset` | `{single_column,double_column}` | `single_column` | Journal figure width preset for `--publish-bundle`. |
 | `--deid-receipt DEID_RECEIPT` | path | `None` | Optional upstream `deid_receipt.json` path for Phase 2 SHA-256 provenance. |
-| `--skip-figures` | bool flag | `False` | Skip rendering publication figures in `--publish-bundle` (core-only mode without `matplotlib`). |
+| `--skip-figures` | bool flag | `False` | Skip rendering publication figures in `--publish-bundle` (core-only mode without `matplotlib`; figures require `pip install "pynumbra[publish]"` or `"pynumbra[viz]"`). |
 | `--overwrite` | bool flag | `False` | Overwrite existing output files. |
 
 ## `pynumbra deid`
@@ -384,7 +384,7 @@ pynumbra deid [-h] [--dicom-in DICOM_IN] [--csv-in CSV_IN] --out OUT
 | `--out` | path | required | Clean output workspace directory for scrubbed outputs and `deid_receipt.json`. |
 | `--vault-out` | path | `None` | Separated linkage vault file path (must resolve outside `--out`, `--quarantine-dir`, and inputs). Mutually exclusive with `--no-vault`. |
 | `--no-vault` | bool flag | `False` | One-way irreversible mode: do not persist a re-identification linkage vault. Mutually exclusive with `--vault-out`. |
-| `--vault-format` | `{encrypted,json}` | `encrypted` | Linkage vault format (`encrypted` requires optional `cryptography`; `json` emits `vault_unencrypted_json_os_encryption_required`). |
+| `--vault-format` | `{encrypted,json}` | `encrypted` | Linkage vault format (`encrypted` requires optional `cryptography`, installed via `pip install "pynumbra[deid]"`; `json` emits `vault_unencrypted_json_os_encryption_required`). |
 | `--vault-passphrase-env` | str | `None` | Environment variable holding the passphrase for `--vault-format encrypted` (defaults to `PYNUMBRA_VAULT_PASSPHRASE`). |
 | `--quarantine-dir` | path | `None` | Optional directory strictly outside `--out` and inputs to receive quarantined DICOM copies. |
 | `--patient-col` | str | `None` | CSV column containing raw patient IDs (mapped to `PAT_0001` across modalities). |

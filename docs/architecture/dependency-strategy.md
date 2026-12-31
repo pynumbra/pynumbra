@@ -12,8 +12,10 @@ PyNumbra follows a **reuse-first, minimal-core** strategy: rely on established, 
 
 - **Runtime (`dependencies`):** `numpy>=2.0` (`2.4.6` on Python 3.11 / `2.5.5` on 3.12+: `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`), `pydicom>=3.0` (`3.0.2`: MIT per installed `LICENSE`).
 - **Optional extras (`[project.optional-dependencies]`):**
+  - `deid`: `cryptography>=49.0` (`51.0.1`: `Apache-2.0 OR BSD-3-Clause`, lazy import in `artifacts/deid.py` for AES-256-GCM + scrypt linkage vaults, ADR-0031).
   - `monai`: `monai>=1.4` (`1.6.2`: `Apache-2.0`, requires `torch>=2.4`, lazy import in `models/monai.py`, ADR-0017).
   - `nifti`: `nibabel>=5.0` (`5.5.0`: `MIT`, pure Python, lazy import in `imaging/nifti.py`, ADR-0013).
+  - `publish`: `matplotlib>=3.8` (see `viz`) and `python-docx>=1.1` (`1.2.0`: `MIT`, pulls `lxml` `6.2.1`: `BSD-3-Clause`; lazy import in `artifacts/tables.py` for metadata-stripped `.docx` tables, ADR-0030).
   - `sklearn`: `scikit-learn>=1.5` (`1.9.1` on py3.11 / `1.10.0` on py>=3.12: `BSD-3-Clause`, lazy import in `models/sklearn.py`, ADR-0017).
   - `tcia`: `tcia-data-retriever>=0.1` (`0.1.0`: `Apache-2.0`, zero Python dependencies, ~91 MB platform wheels, lazy import in `imaging/tcia.py`, ADR-0012).
   - `torch`: `torch>=2.4` (`2.15.0`: `Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib`, lazy import in `models/pytorch.py`, ADR-0014).

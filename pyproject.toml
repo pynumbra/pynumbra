@@ -37,12 +37,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+deid = [
+    "cryptography>=49.0",
+]
 monai = [
     "monai>=1.4",
     "torch>=2.4,<2.16",
 ]
 nifti = [
     "nibabel>=5.0",
+]
+publish = [
+    "matplotlib>=3.8",
+    "python-docx>=1.1",
 ]
 sklearn = [
     "scikit-learn>=1.5",

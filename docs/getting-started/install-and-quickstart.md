@@ -53,6 +53,8 @@ Most tutorials in this section work with the **core** install alone. Add optiona
 | `sklearn` | `scikit-learn>=1.5` | `ScikitLearnModelAdapter` for tabular and multi-omic estimators |
 | `viz` | `matplotlib>=3.8` | Lazy plotting helpers (`plot_orthogonal_slices`, `plot_dvh_curves`, `plot_decision_curve`) and headless publication figures (`export_publication_figure`, `plot_calibration_publication`, `plot_kaplan_meier_publication`, `plot_decision_curve_publication`, `plot_risk_coverage_publication`, `plot_signal_audit_dotplot`, `plot_slice_montage_publication`) |
 | `tcia` | `tcia-data-retriever>=0.1` | `.tcia` manifest downloads via `pynumbra tcia download` |
+| `deid` | `cryptography>=49.0` | AES-256-GCM + scrypt encrypted linkage vaults for `pynumbra deid` (`--vault-format encrypted`, the default) |
+| `publish` | `matplotlib>=3.8`, `python-docx>=1.1` | Publication figures and metadata-stripped `.docx` tables for `pynumbra report --publish-bundle` |
 
 Combine any extras you need:
 
@@ -64,6 +66,11 @@ uv sync --extra torch --extra nifti
 # With pip
 pip install -e ".[sklearn,viz]"
 pip install -e ".[torch,nifti]"
+
+# From PyPI: de-identification vault encryption and/or publication exports
+pip install "pynumbra[deid]"
+pip install "pynumbra[publish]"
+pip install "pynumbra[deid,publish]"
 ```
 
 ## Step 3 — Run a 2-Minute Verification Check

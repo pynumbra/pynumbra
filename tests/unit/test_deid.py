@@ -278,7 +278,7 @@ def test_exports_and_blocked_optional_imports() -> None:
         "            raise ModuleNotFoundError(f'Blocked: {fullname}')\n"
         "        return None\n"
         "sys.meta_path.insert(0, Blocker())\n"
-        "src_root = Path('src/pynumbra').resolve()\n"
+        f"src_root = Path({str(Path(__file__).resolve().parents[2] / 'src' / 'pynumbra')!r})\n"
         "pkg = types.ModuleType('pynumbra'); pkg.__path__ = [str(src_root)]\n"
         "art = types.ModuleType('pynumbra.artifacts')\n"
         "art.__path__ = [str(src_root / 'artifacts')]\n"
@@ -1691,3 +1691,72 @@ def test_ca015_relative_mode_rejects_dob_in_date_cols(tmp_path: Path) -> None:
         ),
     )
     assert "1930" not in ok_out.read_text(encoding="utf-8")
+
+
+def test_encrypted_vault_real_cryptography_roundtrip_wrong_passphrase_and_tamper(
+    tmp_path: Path,
+) -> None:
+    """Real AES-256-GCM + scrypt vault behavior without test doubles (ADR-0031 UR-001)."""
+    pytest.importorskip("cryptography")
+
+    raw_mrn = "MRN-REAL-CRYPTO-7788"
+    raw_uid = "1.2.840.10008.9.77"
+    raw_accession = "ACC-REAL-5566"
+    registry = PseudonymRegistry(seed=31)
+    pat_pseudo = registry.pseudonym_for_patient(raw_mrn)
+    offset = registry.date_offset_days(raw_mrn)
+    uid_pseudo = registry.remap_uid(raw_uid)
+    acc_pseudo = registry.pseudonym_for_identifier(raw_accession, scope="accession")
+
+    passphrase = "correct horse battery staple"
+    vault_path = tmp_path / "broker" / "vault.enc.json"
+    saved, digest, findings = registry.save_vault(
+        vault_path, vault_format="encrypted", passphrase=passphrase
+    )
+    assert findings == ()
+    assert saved == vault_path.resolve()
+    if os.name == "posix":
+        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+    raw_bytes = saved.read_bytes()
+    assert hashlib.sha256(raw_bytes).hexdigest() == digest
+    for secret in (raw_mrn, raw_uid, raw_accession):
+        assert secret.encode("ascii") not in raw_bytes
+    envelope = json.loads(raw_bytes.decode("utf-8"))
+    assert envelope["cipher"] == "AES-256-GCM"
+    assert envelope["kdf"] == "scrypt"
+    assert envelope["kdf_params"]["length"] == 32
+    ciphertext = base64.b64decode(envelope["ciphertext_b64"], validate=True)
+    for secret in (raw_mrn, raw_uid, raw_accession):
+        assert secret.encode("ascii") not in ciphertext
+
+    # Correct passphrase round-trips the full linkage mapping.
+    loaded = PseudonymRegistry.load_vault(saved, passphrase=passphrase)
+    assert loaded.pseudonym_for_patient(raw_mrn) == pat_pseudo
+    assert loaded.date_offset_days(raw_mrn) == offset
+    assert loaded.remap_uid(raw_uid) == uid_pseudo
+    assert loaded.pseudonym_for_identifier(raw_accession, scope="accession") == acc_pseudo
+
+    # Wrong passphrase is rejected with a clean decrypt error.
+    with pytest.raises(InputError, match="decrypt"):
+        PseudonymRegistry.load_vault(saved, passphrase="incorrect passphrase")
+
+    # Flipping a single ciphertext bit fails GCM authentication.
+    tampered = bytearray(ciphertext)
+    tampered[len(tampered) // 2] ^= 0x01
+    tampered_envelope = dict(envelope)
+    tampered_envelope["ciphertext_b64"] = base64.b64encode(bytes(tampered)).decode("ascii")
+    tampered_path = tmp_path / "broker" / "vault.tampered.json"
+    tampered_path.write_text(json.dumps(tampered_envelope), encoding="utf-8")
+    with pytest.raises(InputError, match="decrypt"):
+        PseudonymRegistry.load_vault(tampered_path, passphrase=passphrase)
+
+    # Flipping a single bit of the GCM tag (last byte) also fails authentication.
+    tag_tampered = bytearray(ciphertext)
+    tag_tampered[-1] ^= 0x80
+    tag_envelope = dict(envelope)
+    tag_envelope["ciphertext_b64"] = base64.b64encode(bytes(tag_tampered)).decode("ascii")
+    tag_path = tmp_path / "broker" / "vault.tagbad.json"
+    tag_path.write_text(json.dumps(tag_envelope), encoding="utf-8")
+    with pytest.raises(InputError, match="decrypt"):
+        PseudonymRegistry.load_vault(tag_path, passphrase=passphrase)

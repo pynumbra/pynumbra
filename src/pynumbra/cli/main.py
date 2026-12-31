@@ -3169,7 +3169,7 @@ def _handle_deid(args: argparse.Namespace) -> int:
             except ModuleNotFoundError as exc:
                 raise UnsupportedInputError(
                     "Encrypted linkage vault format requires optional 'cryptography' "
-                    "(install with 'pip install cryptography')."
+                    '(install with `pip install "pynumbra[deid]"`).'
                 ) from exc
 
     policy = DeidPolicy(

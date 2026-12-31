@@ -312,7 +312,7 @@ def _load_cryptography_aead() -> tuple[Any, Any]:
     except ModuleNotFoundError as exc:
         raise UnsupportedInputError(
             "Encrypted linkage vault format requires the optional 'cryptography' package "
-            "(install it with 'pip install cryptography'). Alternatively, pass explicit "
+            '(install it with `pip install "pynumbra[deid]"`). Alternatively, pass explicit '
             "opt-in vault_format='json' on full-disk encrypted OS storage or vault_path=None "
             "for one-way mode."
         ) from exc

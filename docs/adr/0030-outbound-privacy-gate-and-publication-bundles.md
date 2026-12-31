@@ -60,3 +60,7 @@ This ADR records Phase 1 of PyNumbra's end-to-end privacy-to-publication pipelin
 - **Duplicate leak-detection regexes in `artifacts/privacy_gate.py` and `viz/publication.py`:** Rejected to avoid pattern drift between table/bundle scanning and figure-label scanning; hoisting `_privacy.py` into `core/` preserves a single source of truth.
 - **Write files directly to `output_dir` and delete on failure:** Rejected because interrupted or blocked runs could temporarily expose leaked files in shared directories; sibling staging + atomic rename guarantees fail-closed isolation.
 - **Add `python-docx` as a core or optional extra dependency in this branch:** Rejected to keep `pyproject.toml` and `uv.lock` untouched and avoid new required dependencies without explicit owner approval.
+
+## Addendum (Optional Extra and Real-Dependency Verification)
+
+The earlier decision to leave `python-docx` undeclared is superseded: `python-docx` and `matplotlib` are now declared as the optional `publish` extra (`pip install "pynumbra[publish]"`); core `[project].dependencies` are unchanged and all imports remain lazy. `tests/unit/test_publication_tables.py` exports Table 1 and Table 2 with real `python-docx`, reads them back, and inspects `docProps/core.xml`, `docProps/app.xml`, and `word/document.xml` for small-cell suppression, footnotes, and absence of author, host, or path metadata, closing `UR-001`.

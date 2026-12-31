@@ -394,7 +394,7 @@ def export_table_docx(
     except ImportError as exc:
         raise UnsupportedInputError(
             "DOCX table export requires the optional 'python-docx' package. "
-            "Install it with `pip install python-docx`."
+            'Install it with `pip install "pynumbra[publish]"`.'
         ) from exc
 
     target = Path(path)

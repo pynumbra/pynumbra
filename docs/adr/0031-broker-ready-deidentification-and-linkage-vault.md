@@ -77,3 +77,7 @@ Without a principled upstream scrubber, five concrete failure modes occur repeat
 - **Deterministic HMAC/SHA-256 pseudonyms derived from raw MRNs:** Rejected because HIPAA 45 CFR 164.514(c) prohibits re-identification codes derived from information related to the individual.
 - **Custom/hand-rolled encryption for linkage vaults:** Rejected in favor of optional `cryptography` AES-256-GCM + scrypt, explicit opt-in plaintext JSON with OS full-disk encryption caveat, or one-way mode.
 - **Co-locating `vault.json` inside `output_dir` for convenience:** Rejected to enforce physical separation between the honest broker's linkage key and the research team's clean workspace.
+
+## Addendum (Optional Extra and Real-Dependency Verification)
+
+`cryptography` is now declared as the optional `deid` extra (`pip install "pynumbra[deid]"`); core `[project].dependencies` are unchanged and the import remains lazy. `tests/unit/test_deid.py` exercises real AES-256-GCM + scrypt vaults (round-trip, wrong passphrase, ciphertext and tag tampering, `0o600` permissions, zero plaintext identifiers), closing `UR-001`.

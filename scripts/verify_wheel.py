@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 
@@ -35,6 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     if len(wheels) != 1:
         raise SystemExit(f"Expected exactly 1 wheel in {dist_dir}, found {len(wheels)}: {wheels}")
     wheel = wheels[0]
+
+    with zipfile.ZipFile(wheel) as zf:
+        stray = [n for n in zf.namelist() if Path(n).name == ".DS_Store"]
+    if stray:
+        raise AssertionError(f"Wheel contains .DS_Store entries: {stray}")
 
     with tempfile.TemporaryDirectory(prefix="pynumbra-wheel-check-") as tmp:
         tmp_path = Path(tmp)
@@ -66,6 +72,22 @@ def main(argv: list[str] | None = None) -> int:
 
         # CLI smoke tests from temp cwd
         _run([str(cli_exe), "--version"], cwd=work_dir)
+
+        # Zero-extras install must not silently pull optional extras.
+        for optional_module in ("cryptography", "docx", "matplotlib"):
+            probe = subprocess.run(
+                [str(py_exe), "-c", f"import {optional_module}"],
+                cwd=work_dir,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if probe.returncode == 0:
+                raise AssertionError(
+                    f"Optional module {optional_module!r} present in zero-extras venv."
+                )
+        _run([str(cli_exe), "deid", "--help"], cwd=work_dir)
+        _run([str(cli_exe), "report", "--help"], cwd=work_dir)
         phantom_dir = work_dir / "phantom"
         manifest_path = work_dir / "case.manifest.json"
         _run([str(cli_exe), "ct", "phantom", str(phantom_dir)], cwd=work_dir)
