@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `tests/unit/test_architecture.py`: enforced inward-only `"workflow"` layering (`_NO_PYDICOM_LAYERS`, never `studio/` or `cli/`, zero new lazy dynamic import allowlist entries).
   - Added `docs/adr/0032-three-tier-layered-workflow-api.md` (indexed in `docs/adr/README.md`), `tests/unit/test_workflow_connectors.py`, and `tests/unit/test_workflow_tabular_and_survival.py`.
 
+- Three-tier layered workflow API, PR 2 (ADR-0032, zero new required dependencies, zero `pyproject.toml` changes):
+  - `src/pynumbra/workflow/volumetric.py`: added immutable `VolumetricCohort` and `RadiomicsStudyResult` supporting eager (`from_multimodal_cases`, `from_aligned_volumes`) and memory-bounded lazy streaming (`from_case_loader`) 3D preprocessing (`.preprocess(...)` delegating to `SpatialGeometry.with_spacing`, `resample_image`, `normalize_intensity`, and `crop_to_mask_mm` with `empty_mask_after_resampling` warnings), physical `±mm` mask perturbation stability (`perturb_mask_mm(..., preserve_non_empty=True)` and `summarize_feature_perturbation_stability`), and deduplicated multimodal radiomics extraction (`.extract_radiomics(...)` delegating to `extract_multimodal_radiomics` and `build_radiomics_feature_table`) bridged straight into `CohortDataset` -> `AuditWorkflow`.
+  - `src/pynumbra/workflow/__init__.py`: exported `VolumetricCohort` and `RadiomicsStudyResult`.
+  - `src/pynumbra/__init__.py`: re-exported `VolumetricCohort` per ADR-0032 Q1.
+  - Added `tests/unit/test_workflow_volumetric.py` verifying bit-exact eager/streaming parity, streaming laziness, `from_aligned_volumes`, end-to-end `AuditWorkflow` handoff, identifier validation, edge cases, and optional `SimpleITK` isotropic resampling cross-check.
+
 - Optional extras `deid` (`cryptography>=49.0`) and `publish` (`matplotlib>=3.8`, `python-docx>=1.1`) with real-dependency verification (core dependencies unchanged):
   - `pyproject.toml` / `uv.lock`: install with `pip install "pynumbra[deid]"`, `pip install "pynumbra[publish]"`, or `pip install "pynumbra[deid,publish]"`; missing-dependency errors now point to these extras.
   - `tests/unit/test_deid.py`: real AES-256-GCM + scrypt vault test (round-trip, wrong passphrase, ciphertext/tag tamper rejection, `0o600`, no plaintext identifiers; closes ADR-0031 `UR-001`).

@@ -369,7 +369,7 @@ from pynumbra.viz import (
     plot_signal_audit_dotplot,
     plot_slice_montage_publication,
 )
-from pynumbra.workflow import AuditBundle, AuditWorkflow, CohortDataset
+from pynumbra.workflow import AuditBundle, AuditWorkflow, CohortDataset, VolumetricCohort
 
 __version__ = _package_version("pynumbra")
 
@@ -573,6 +573,7 @@ __all__ = [
     "ThresholdCondition",
     "TimepointRecord",
     "VaultFormat",
+    "VolumetricCohort",
     "__version__",
     "accumulate_eqd2_doses",
     "adjusted_rand_index",
