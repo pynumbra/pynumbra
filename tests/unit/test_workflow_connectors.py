@@ -47,6 +47,12 @@ def test_spatial_geometry_with_spacing_isotropic_and_anisotropic() -> None:
     aniso_ceil = geom.with_spacing((2.0, 1.0, 0.25), shape_rounding="ceil")
     assert aniso_ceil.shape == (13, 20, 120)
 
+    # Origin-anchored upsampling preserves voxel (0, 0, 0) world origin (CA-006).
+    up = geom.with_spacing((1.25, 0.5, 0.5))
+    assert up.shape == (20, 40, 60)
+    assert np.allclose(up.origin, geom.origin, atol=1e-12)
+    assert np.allclose(up.index_to_world([0, 0, 0]), geom.index_to_world([0, 0, 0]), atol=1e-12)
+
 
 def test_spatial_geometry_with_spacing_oblique_and_ceil_tolerance() -> None:
     rot = _rotation_matrix_z(30.0)

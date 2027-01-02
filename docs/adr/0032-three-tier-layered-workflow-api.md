@@ -49,6 +49,7 @@ Adopt a **fastai-inspired three-tier layered Python API** that adds a thin, prov
 - **Zero in-sample recalibration bias (`AuditWorkflow.evaluate_classification`):**
   - With precomputed OOF `scores` and `recalibrate="oof_*"`, requires a `CrossValidationPlan` or `NestedSplitPlan`; fits the recalibrator on `scores[train_idx]` and applies it to `scores[test_idx]`.
   - With `fit_predict_fn` and `recalibrate != "none"`, **requires a `NestedSplitPlan`** so recalibrators are fitted strictly on inner-CV out-of-fold predictions within each outer training fold (never on in-sample training predictions). Raises `ContractViolationError` for a flat `CrossValidationPlan`, `SplitAssignment`, or `None`.
+  - `score_scale: Literal["auto", "probabilities", "logits"] = "auto"` ensures a single consistent probability link across inner-OOF fitting and outer-test transformation (inferring strictly from `inner_oof` under `"auto"` and rejecting conflicting link modes across outer folds) and honors `PredictionBundle.probabilities` versus `PredictionBundle.logits` so raw logits falling inside `[0, 1]` are never silently treated as calibrated probabilities.
 
 ### 5. PR 1 Subpackage Layout (`src/pynumbra/workflow/`)
 

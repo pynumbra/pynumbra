@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import csv
+import importlib.abc
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +29,7 @@ from pynumbra.analysis.uncertainty import (
 from pynumbra.core.cohort_audit import CohortRow, audit_cohort_integrity
 from pynumbra.core.splits import CaseRecord, leave_site_out_splits
 from pynumbra.core.tabular import FeatureTable
-from pynumbra.errors import ContractViolationError, InputError
+from pynumbra.errors import ContractViolationError, InputError, UnsupportedInputError
 from pynumbra.evaluation.classification import bootstrap_classification_ci, evaluate_classification
 from pynumbra.evaluation.decision import decision_curve_analysis, survival_decision_curve_analysis
 from pynumbra.evaluation.external import evaluate_site_classification, evaluate_site_survival
@@ -1338,3 +1340,688 @@ def test_workflow_runner_additional_branch_coverage() -> None:
     )
     assert sb.perturbation_stability is not None
     assert "j" in sb.perturbation_stability
+
+
+class _BlockMatplotlibFinder(importlib.abc.MetaPathFinder):
+    """Test finder that blocks importing ``matplotlib`` and any submodule."""
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Any = None,
+        target: Any = None,
+    ) -> Any:
+        if fullname == "matplotlib" or fullname.startswith("matplotlib."):
+            raise ModuleNotFoundError("matplotlib blocked for test")
+        return None
+
+
+def test_ca001_publish_figures_classification_survival_and_blocked_matplotlib(
+    tmp_path: Path,
+) -> None:
+    # Classification workflow with selective classification / risk_coverage.
+    raw = _make_classification_data(n_per_site=20, seed=41)
+    cohort = CohortDataset.from_dataframe(
+        raw,
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        label_col="target",
+        feature_blocks={"clin": ("c0",), "blk_a": ("a0", "a1")},
+    )
+    plan = cohort.cv_plan(strategy="leave_site_out")
+    cls_bundle = (
+        AuditWorkflow(cohort, plan=plan, seed=0, workflow_name="ca001_cls")
+        .audit_cohort()
+        .audit_signals(baseline_group="clin")
+        .evaluate_classification(scores=raw["oof_prob"], recalibrate="oof_platt", n_bootstrap=50)
+        .compile(report_id="ca001_cls", title="CA001 Classification", run_id="ca001_cls_1")
+    )
+
+    # Report must expose both full selective_classification and canonical risk_coverage.
+    assert "selective_classification" in cls_bundle.report.sections
+    assert "points" in cls_bundle.report.sections["selective_classification"]
+    assert "risk_coverage" in cls_bundle.report.sections
+    rc_sec = cls_bundle.report.sections["risk_coverage"]
+    assert {"coverages", "risks", "aurc", "n_samples"}.issubset(rc_sec.keys())
+
+    # Default skip_figures=False succeeds end-to-end when matplotlib is installed.
+    cls_pub = cls_bundle.publish(
+        tmp_path / "cls_pub",
+        small_cell_k=5,
+        figure_formats=("png",),
+        skip_figures=False,
+        overwrite=True,
+    )
+    assert (cls_pub.output_dir / "figures" / "calibration.png").is_file()
+    assert (cls_pub.output_dir / "figures" / "decision_curve.png").is_file()
+    assert (cls_pub.output_dir / "figures" / "risk_coverage.png").is_file()
+    assert (cls_pub.output_dir / "figures" / "signal_audit.png").is_file()
+
+    # render_audit_report_figures also adapts SelectiveClassificationResult ("points") directly.
+    from pynumbra.artifacts.report import build_audit_report
+
+    assert cls_bundle.selective_classification is not None
+    direct_sel_report = build_audit_report(
+        report_id="direct_sel",
+        title="Direct Selective Classification",
+        task_type="classification",
+        extra_sections={"risk_coverage": cls_bundle.selective_classification},
+    )
+    direct_figs = render_audit_report_figures(
+        tmp_path / "direct_sel_figs",
+        direct_sel_report,
+        {"figure_formats": ("png",)},
+    )
+    assert "risk_coverage.png" in direct_figs
+    assert direct_figs["risk_coverage.png"].is_file()
+
+    # Survival workflow with skip_figures=False succeeds end-to-end.
+    sraw = _make_survival_data(n_per_site=16, seed=42)
+    scoh = CohortDataset.from_dataframe(
+        sraw,
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        time_col="follow_up_months",
+        event_col="event_observed",
+        feature_cols=("feat_0", "feat_1"),
+    )
+    splan = scoh.cv_plan(strategy="leave_site_out")
+    surv_bundle = (
+        AuditWorkflow(scoh, plan=splan, seed=0, workflow_name="ca001_surv")
+        .audit_cohort()
+        .evaluate_survival(
+            risk_scores=sraw["risk_score"],
+            predicted_survival=sraw["pred_surv_24"],
+            horizon_time=24.0,
+            recalibrate="oof_slope_intercept",
+            n_bootstrap=50,
+        )
+        .compile(report_id="ca001_surv", title="CA001 Survival", run_id="ca001_surv_1")
+    )
+    surv_pub = surv_bundle.publish(
+        tmp_path / "surv_pub",
+        small_cell_k=5,
+        figure_formats=("png",),
+        skip_figures=False,
+        overwrite=True,
+    )
+    assert (surv_pub.output_dir / "figures" / "survival_calibration.png").is_file()
+    assert (surv_pub.output_dir / "figures" / "survival_decision_curve.png").is_file()
+
+    # When matplotlib is blocked, skip_figures=False raises UnsupportedInputError
+    # (never ContractViolationError).
+    finder = _BlockMatplotlibFinder()
+    saved_mpl = {
+        k: sys.modules.pop(k)
+        for k in list(sys.modules)
+        if k == "matplotlib" or k.startswith("matplotlib.")
+    }
+    sys.meta_path.insert(0, finder)
+    try:
+        with pytest.raises(UnsupportedInputError, match="matplotlib"):
+            cls_bundle.publish(tmp_path / "cls_blocked", skip_figures=False, overwrite=True)
+        with pytest.raises(UnsupportedInputError, match="matplotlib"):
+            surv_bundle.publish(tmp_path / "surv_blocked", skip_figures=False, overwrite=True)
+        # skip_figures=True still succeeds cleanly when matplotlib is unavailable.
+        ok_no_fig = cls_bundle.publish(tmp_path / "cls_no_fig", skip_figures=True, overwrite=True)
+        assert (ok_no_fig.output_dir / "report.json").is_file()
+    finally:
+        sys.meta_path.remove(finder)
+        sys.modules.update(saved_mpl)
+
+
+def test_ca002_nested_recalibration_consistent_link_and_score_scale_errors() -> None:
+    # Build 3-site cohort where site_c has positive x0 so linear logits lie strictly in [0, 1],
+    # while site_a/site_b span negative logits -> inner_oof spans negative values.
+    rng = np.random.default_rng(101)
+    sites = ("site_a", "site_b", "site_c")
+    case_ids: list[str] = []
+    patient_ids: list[str] = []
+    site_ids: list[str] = []
+    labels: list[int] = []
+    x0_vals: list[float] = []
+    idx = 0
+    for s_idx, site in enumerate(sites):
+        for k in range(24):
+            case_ids.append(f"CASE_{idx:03d}")
+            patient_ids.append(f"PAT_{s_idx}_{k:02d}")
+            site_ids.append(site)
+            y = k % 2
+            labels.append(y)
+            if site == "site_c":
+                # Keep raw linear logit strictly inside (0.15, 0.85) for held-out outer fold.
+                val = (
+                    0.65 + float(rng.uniform(-0.1, 0.1))
+                    if y
+                    else 0.30 + float(rng.uniform(-0.1, 0.1))
+                )
+            else:
+                # Span negative and positive logits in training/inner folds.
+                val = 1.4 + float(rng.normal(0.0, 0.3)) if y else -1.4 + float(rng.normal(0.0, 0.3))
+            x0_vals.append(val)
+            idx += 1
+
+    cohort = CohortDataset.from_dataframe(
+        {
+            "case_id": case_ids,
+            "patient_id": patient_ids,
+            "site_id": site_ids,
+            "label": labels,
+            "x0": np.asarray(x0_vals, dtype=np.float64),
+        },
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        label_col="label",
+        feature_cols=("x0",),
+    )
+    nested = cohort.nested_plan(
+        outer_strategy="leave_site_out", n_inner_splits=2, stratify=True, seed=0
+    )
+
+    # Pure linear logit scorer returning raw x0[:, 0] (unbounded on site_a/b, in [0, 1] on site_c).
+    def _linear_logit_scorer(x_tr: np.ndarray, y_tr: np.ndarray, x_va: np.ndarray) -> np.ndarray:
+        del x_tr, y_tr
+        return np.asarray(x_va[:, 0], dtype=np.float64)
+
+    b_auto = (
+        AuditWorkflow(cohort, plan=nested, seed=0)
+        .evaluate_classification(
+            fit_predict_fn=_linear_logit_scorer,
+            score_scale="auto",
+            recalibrate="oof_platt",
+            n_bootstrap=50,
+        )
+        .compile()
+    )
+    b_logits = (
+        AuditWorkflow(cohort, plan=nested, seed=0)
+        .evaluate_classification(
+            fit_predict_fn=_linear_logit_scorer,
+            score_scale="logits",
+            recalibrate="oof_platt",
+            n_bootstrap=50,
+        )
+        .compile()
+    )
+
+    # Exact manual sigmoid-linked reference across all outer folds.
+    idx_map = {cid: i for i, cid in enumerate(cohort.sample_ids)}
+    y_arr = np.asarray(labels, dtype=np.int64)
+    x_arr = cohort.table.values
+    manual_oof = np.full(len(labels), np.nan, dtype=np.float64)
+    for nfold in nested.folds:
+        otr = np.asarray([idx_map[r.case_id] for r in nfold.outer_train], dtype=np.int64)
+        ote = np.asarray([idx_map[r.case_id] for r in nfold.outer_test], dtype=np.int64)
+        local_pos = {int(g): pos for pos, g in enumerate(otr.tolist())}
+        in_oof = np.full(otr.size, np.nan, dtype=np.float64)
+        for inf in nfold.inner_plan.folds:
+            itr = np.asarray([idx_map[r.case_id] for r in inf.train], dtype=np.int64)
+            iva = np.asarray([idx_map[r.case_id] for r in inf.test], dtype=np.int64)
+            preds = _linear_logit_scorer(x_arr[itr], y_arr[itr], x_arr[iva])
+            for g_i, v in zip(iva.tolist(), preds.tolist(), strict=True):
+                in_oof[local_pos[g_i]] = v
+        in_probs = 1.0 / (1.0 + np.exp(-in_oof))
+        rec = fit_probability_recalibrator(in_probs, y_arr[otr], method="platt")
+        out_raw = _linear_logit_scorer(x_arr[otr], y_arr[otr], x_arr[ote])
+        out_probs = 1.0 / (1.0 + np.exp(-out_raw))
+        manual_oof[ote] = rec.transform(out_probs)
+
+    assert b_auto.oof_classification_scores is not None
+    assert b_logits.oof_classification_scores is not None
+    np.testing.assert_allclose(b_auto.oof_classification_scores, manual_oof, atol=1e-12)
+    np.testing.assert_allclose(b_logits.oof_classification_scores, manual_oof, atol=1e-12)
+
+    # score_scale="probabilities" rejects out-of-[0, 1] inner_oof.
+    with pytest.raises(InputError, match="score_scale='probabilities'"):
+        AuditWorkflow(cohort, plan=nested, seed=0).evaluate_classification(
+            fit_predict_fn=_linear_logit_scorer,
+            score_scale="probabilities",
+            recalibrate="oof_platt",
+        )
+
+    # Conflicting link modes across outer folds under score_scale="auto" -> ContractViolationError.
+    # Make site_a/site_b in [0, 1] and site_c outside [0, 1]:
+    # - When site_c is held out, inner_oof (site_a + site_b) is in [0, 1] (identity),
+    #   while when site_a is held out, inner_oof (site_b + site_c) spans outside [0, 1] (sigmoid).
+    x_conflict = np.array(
+        [
+            (2.2 if y else -2.2) if s == "site_c" else (0.7 if y else 0.3)
+            for s, y in zip(site_ids, labels, strict=True)
+        ],
+        dtype=np.float64,
+    )
+    cohort_conflict = CohortDataset.from_dataframe(
+        {
+            "case_id": case_ids,
+            "patient_id": patient_ids,
+            "site_id": site_ids,
+            "label": labels,
+            "x0": x_conflict,
+        },
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        label_col="label",
+        feature_cols=("x0",),
+    )
+    nested_conflict = cohort_conflict.nested_plan(
+        outer_strategy="leave_site_out", n_inner_splits=2, stratify=True, seed=0
+    )
+    with pytest.raises(ContractViolationError, match="conflicting score_scale link modes"):
+        AuditWorkflow(cohort_conflict, plan=nested_conflict, seed=0).evaluate_classification(
+            fit_predict_fn=_linear_logit_scorer,
+            score_scale="auto",
+            recalibrate="oof_platt",
+        )
+
+    # When inner_oof is in [0, 1] (identity link) but outer_raw falls outside [0, 1] -> InputError.
+    def _in_unit_train_out_range_test(
+        x_tr: np.ndarray, y_tr: np.ndarray, x_va: np.ndarray
+    ) -> np.ndarray:
+        del y_tr
+        # Outer folds have larger train size than inner folds.
+        if x_tr.shape[0] > 30:
+            return np.full(x_va.shape[0], 1.75, dtype=np.float64)
+        return np.where(x_va[:, 0] >= 0.0, 0.7, 0.3)
+
+    with pytest.raises(InputError, match=r"outside \[0\.0, 1\.0\]"):
+        AuditWorkflow(cohort, plan=nested, seed=0).evaluate_classification(
+            fit_predict_fn=_in_unit_train_out_range_test,
+            score_scale="auto",
+            recalibrate="oof_platt",
+        )
+
+    # Invalid score_scale rejected.
+    with pytest.raises(ContractViolationError, match="score_scale"):
+        AuditWorkflow(cohort, plan=nested, seed=0).evaluate_classification(
+            scores=np.full(len(labels), 0.5),
+            score_scale="invalid",  # type: ignore[arg-type]
+        )
+
+
+def test_ca002_probabilities_calibrated_gating_and_adapter_logit_scale() -> None:
+    raw = _make_classification_data(n_per_site=18, seed=55)
+    cohort = CohortDataset.from_dataframe(
+        raw,
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        label_col="target",
+        feature_cols=("a0", "a1"),
+    )
+
+    # Uncalibrated scores inside [0, 1] with probabilities_calibrated=False must skip all
+    # probability-only sections and site calibration stats.
+    b_uncal = (
+        AuditWorkflow(cohort, seed=0)
+        .evaluate_classification(
+            scores=raw["oof_prob"],
+            probabilities_calibrated=False,
+            n_bootstrap=50,
+        )
+        .compile()
+    )
+    assert b_uncal.classification is not None
+    assert b_uncal.classification.probabilities_calibrated is False
+    assert b_uncal.calibration is None
+    assert b_uncal.decision_curve is None
+    assert b_uncal.selective_classification is None
+    assert b_uncal.site_classification is not None
+    assert b_uncal.site_classification.pooled_brier_score is None
+    assert b_uncal.site_classification.pooled_ece is None
+
+    # probabilities_calibrated=True with out-of-[0, 1] scores raises InputError.
+    out_of_range = np.linspace(-2.0, 2.0, cohort.n_samples)
+    with pytest.raises(InputError, match=r"\[0\.0, 1\.0\]"):
+        AuditWorkflow(cohort, seed=0).evaluate_classification(
+            scores=out_of_range, probabilities_calibrated=True
+        )
+
+    # Non-bool probabilities_calibrated raises InputError.
+    for bad_flag in (1, 0, "true", "false"):
+        with pytest.raises(InputError, match="probabilities_calibrated"):
+            AuditWorkflow(cohort, seed=0).evaluate_classification(
+                scores=raw["oof_prob"],
+                probabilities_calibrated=bad_flag,  # type: ignore[arg-type]
+            )
+
+    # Adapter returning PredictionBundle.logits that happen to lie inside [0, 1] must NOT
+    # be treated as calibrated probabilities under score_scale="auto".
+    class _UnitRangeLogitAdapter:
+        @property
+        def spec(self) -> ModelSpec:
+            return ModelSpec(
+                name="unit_logit",
+                adapter="unit_logit",
+                framework="numpy",
+                task=ModelTask.CLASSIFICATION,
+                input_axes=("batch", "feature"),
+                output_names=("cls",),
+                capabilities=frozenset({ModelCapability.PREDICT}),
+            )
+
+        def capabilities(self) -> frozenset[ModelCapability]:
+            return self.spec.capabilities
+
+        def predict(self, image: Any, *, case_ref: Any = None) -> PredictionBundle:
+            del case_ref
+            arr = np.asarray(image, dtype=np.float64)
+            # Raw logits that fall inside [0.1, 0.9].
+            unit_logits = 0.5 + 0.1 * np.tanh(arr[:, 0])
+            return PredictionBundle(
+                model_name="unit_logit",
+                task=ModelTask.CLASSIFICATION,
+                logits={"cls": unit_logits},
+            )
+
+        def inspect(
+            self,
+            image: Any,
+            layers: Any,
+            *,
+            case_ref: Any = None,
+            retain_arrays: bool = False,
+            max_retained_bytes: int = 16 * 1024 * 1024,
+        ) -> Any:
+            raise NotImplementedError
+
+        def input_gradient(self, image: Any, target: TargetSpec, *, case_ref: Any = None) -> Any:
+            raise NotImplementedError
+
+    b_logit_ad = (
+        AuditWorkflow(cohort, seed=0)
+        .evaluate_classification(adapter=_UnitRangeLogitAdapter(), n_bootstrap=50)
+        .compile()
+    )
+    assert b_logit_ad.classification is not None
+    assert b_logit_ad.classification.probabilities_calibrated is False
+    assert b_logit_ad.calibration is None
+    assert b_logit_ad.decision_curve is None
+    assert b_logit_ad.selective_classification is None
+    assert b_logit_ad.site_classification is not None
+    assert b_logit_ad.site_classification.pooled_brier_score is None
+
+
+def test_ca003_from_feature_table_from_csv_and_post_init_validation(tmp_path: Path) -> None:
+    # 1. from_feature_table with blocks + site_ids + sanitize_ids=True rebuilds blocks
+    # and emits the sanitization finding.
+    dirty_tbl = FeatureTable(
+        modality="main",
+        sample_ids=("bad case 1", "bad case 2", "bad case 3"),
+        patient_ids=("bad pat 1", "bad pat 2", "bad pat 3"),
+        feature_names=("x0", "x1"),
+        values=np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
+    )
+    dirty_blk = FeatureTable(
+        modality="blk",
+        sample_ids=("bad case 1", "bad case 2", "bad case 3"),
+        patient_ids=("bad pat 1", "bad pat 2", "bad pat 3"),
+        feature_names=("x0",),
+        values=np.array([[1.0], [3.0], [5.0]]),
+    )
+    ds_san = CohortDataset.from_feature_table(
+        dirty_tbl,
+        blocks={"blk": dirty_blk},
+        site_ids=("site A", "site B", "site A"),
+        sanitize_ids=True,
+    )
+    assert "blk" in ds_san.blocks
+    assert ds_san.blocks["blk"].sample_ids == ds_san.sample_ids
+    assert ds_san.blocks["blk"].patient_ids == ds_san.patient_ids
+    assert any(f.code == "cohort_identifiers_sanitized" for f in ds_san.findings)
+
+    # Clean table + dirty site_ids with sanitize_ids=True also emits finding.
+    clean_tbl = FeatureTable(
+        modality="main",
+        sample_ids=("CASE_1", "CASE_2"),
+        patient_ids=("PAT_1", "PAT_2"),
+        feature_names=("x0",),
+        values=np.array([[1.0], [2.0]]),
+    )
+    ds_site_san = CohortDataset.from_feature_table(
+        clean_tbl, site_ids=("site A", "site B"), sanitize_ids=True
+    )
+    assert any(
+        f.code == "cohort_identifiers_sanitized" and "sanitized" in f.message.lower()
+        for f in ds_site_san.findings
+    )
+    # Even when all IDs already pass validation, sanitize_ids=True emits the info finding.
+    ds_already_clean = CohortDataset.from_feature_table(
+        clean_tbl, site_ids=("site_a", "site_b"), sanitize_ids=True
+    )
+    assert any(f.code == "cohort_identifiers_sanitized" for f in ds_already_clean.findings)
+
+    # Non-bool sanitize_ids rejected in from_feature_table and from_csv.
+    with pytest.raises(ContractViolationError, match="sanitize_ids"):
+        CohortDataset.from_feature_table(clean_tbl, sanitize_ids="yes")  # type: ignore[arg-type]
+
+    # Misaligned block rejected before sanitization.
+    bad_blk = FeatureTable(
+        modality="blk",
+        sample_ids=("other 1", "other 2", "other 3"),
+        patient_ids=("bad pat 1", "bad pat 2", "bad pat 3"),
+        feature_names=("x0",),
+        values=np.array([[1.0], [3.0], [5.0]]),
+    )
+    with pytest.raises(ContractViolationError, match="identical sample_ids"):
+        CohortDataset.from_feature_table(dirty_tbl, blocks={"blk": bad_blk}, sanitize_ids=True)
+
+    # 2. from_csv(case_id_col=None, site_id_col=..., sanitize_ids=True, feature_cols=...)
+    #    with unrelated string columns succeeds and emits both required findings.
+    csv_extra = tmp_path / "extra_strings.csv"
+    with csv_extra.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=["site_name", "free_text_note", "target", "f0", "f1"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "site_name": "Site Alpha",
+                "free_text_note": "unused text A",
+                "target": "0",
+                "f0": "1.2",
+                "f1": "0.5",
+            }
+        )
+        writer.writerow(
+            {
+                "site_name": "Site Beta",
+                "free_text_note": "unused text B",
+                "target": "1",
+                "f0": "2.4",
+                "f1": "1.5",
+            }
+        )
+        writer.writerow(
+            {
+                "site_name": "Site Alpha",
+                "free_text_note": "unused text C",
+                "target": "1",
+                "f0": "3.1",
+                "f1": "2.5",
+            }
+        )
+
+    ds_csv_auto = CohortDataset.from_csv(
+        csv_extra,
+        case_id_col=None,
+        site_id_col="site_name",
+        label_col="target",
+        feature_cols=("f0", "f1"),
+        sanitize_ids=True,
+    )
+    assert ds_csv_auto.n_samples == 3
+    assert ds_csv_auto.table.feature_names == ("f0", "f1")
+    assert ds_csv_auto.site_ids is not None
+    assert all(" " not in s for s in ds_csv_auto.site_ids)
+    codes = {f.code for f in ds_csv_auto.findings}
+    assert "patient_id_defaulted_to_case_id" in codes
+    assert "cohort_identifiers_sanitized" in codes
+
+    # Without sanitize_ids=True, dirty site_name in case_id_col=None fails closed.
+    with pytest.raises(ContractViolationError, match="site_id"):
+        CohortDataset.from_csv(
+            csv_extra,
+            case_id_col=None,
+            site_id_col="site_name",
+            label_col="target",
+            feature_cols=("f0", "f1"),
+            sanitize_ids=False,
+        )
+    with pytest.raises(ContractViolationError, match="sanitize_ids"):
+        CohortDataset.from_csv(csv_extra, case_id_col=None, sanitize_ids=1)  # type: ignore[arg-type]
+
+    # Also test case_id_col=None without feature_cols (load_cohort_csv branch) with dirty site_ids.
+    csv_num_dirty_site = tmp_path / "num_dirty_site.csv"
+    with csv_num_dirty_site.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["site_name", "target", "f0", "f1"])
+        writer.writeheader()
+        writer.writerow({"site_name": "Site Alpha", "target": "0", "f0": "1.2", "f1": "0.5"})
+        writer.writerow({"site_name": "Site Beta", "target": "1", "f0": "2.4", "f1": "1.5"})
+    ds_csv_default = CohortDataset.from_csv(
+        csv_num_dirty_site,
+        case_id_col=None,
+        site_id_col="site_name",
+        label_col="target",
+        sanitize_ids=True,
+    )
+    default_codes = {f.code for f in ds_csv_default.findings}
+    assert "patient_id_defaulted_to_case_id" in default_codes
+    assert "cohort_identifiers_sanitized" in default_codes
+
+    # 3. __post_init__ rejects dirty site_ids and mismatched case_records (site_id & label).
+    with pytest.raises(ContractViolationError, match="site_id"):
+        CohortDataset(table=clean_tbl, site_ids=("bad site", "site_b"))
+
+    wrong_site_recs = (
+        CaseRecord(case_id="CASE_1", patient_id="PAT_1", site_id="site_b"),
+        CaseRecord(case_id="CASE_2", patient_id="PAT_2", site_id="site_b"),
+    )
+    with pytest.raises(ContractViolationError, match="site_ids"):
+        CohortDataset(
+            table=clean_tbl,
+            site_ids=("site_a", "site_b"),
+            case_records=wrong_site_recs,
+        )
+
+    wrong_label_recs = (
+        CaseRecord(case_id="CASE_1", patient_id="PAT_1", label=1),
+        CaseRecord(case_id="CASE_2", patient_id="PAT_2", label=0),
+    )
+    with pytest.raises(ContractViolationError, match="labels"):
+        CohortDataset(
+            table=clean_tbl,
+            labels=np.array([0, 1], dtype=np.int64),
+            case_records=wrong_label_recs,
+        )
+
+
+def test_ca004_plan_alignment_and_late_fusion_guards_and_split_digest() -> None:
+    raw = _make_classification_data(n_per_site=18, seed=61)
+    cohort = CohortDataset.from_dataframe(
+        raw,
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        label_col="target",
+        feature_blocks={"clin": ("c0",), "blk_a": ("a0", "a1"), "blk_b": ("b0", "b1")},
+    )
+    full_cv_plan = cohort.cv_plan(strategy="leave_site_out")
+    full_nested = cohort.nested_plan(
+        outer_strategy="leave_site_out", n_inner_splits=2, stratify=True, seed=0
+    )
+    sub_cohort = cohort.subset(cohort.sample_ids[:12])
+
+    # Misaligned plan built before .subset(...) must raise ContractViolationError (not KeyError).
+    with pytest.raises(ContractViolationError, match="not present in sample_ids"):
+        AuditWorkflow(sub_cohort, plan=full_cv_plan)
+    with pytest.raises(ContractViolationError, match="not present in sample_ids"):
+        AuditWorkflow(sub_cohort, plan=full_nested)
+
+    sraw = _make_survival_data(n_per_site=12, seed=62)
+    scoh = CohortDataset.from_dataframe(
+        sraw,
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        time_col="follow_up_months",
+        event_col="event_observed",
+        feature_cols=("feat_0",),
+    )
+    splan = scoh.cv_plan(strategy="leave_site_out")
+    with pytest.raises(ContractViolationError, match="not present in sample_ids"):
+        run_oof_survival_recalibration(
+            sraw["follow_up_months"][:10],
+            sraw["event_observed"][:10],
+            sraw["risk_score"][:10],
+            plan=splan,
+            sample_ids=scoh.sample_ids[:10],
+            horizon_time=20.0,
+        )
+
+    # evaluate_late_fusion rejects CrossValidationPlan and unknown block_names.
+    with pytest.raises(ContractViolationError, match="NestedSplitPlan"):
+        AuditWorkflow(cohort, plan=full_cv_plan).evaluate_late_fusion(baseline_block="clin")
+    with pytest.raises(InputError, match="Unknown block_names"):
+        AuditWorkflow(cohort).evaluate_late_fusion(
+            baseline_block="clin", block_names=("clin", "no_such_block")
+        )
+
+    # When self.plan is None, compile() propagates st.late_fusion.split_digest into RunManifest.
+    lf_bundle = (
+        AuditWorkflow(cohort, plan=None, seed=0, workflow_name="lf_no_plan")
+        .evaluate_late_fusion(
+            baseline_block="clin",
+            outer_strategy="leave_site_out",
+            n_inner_splits=2,
+            n_bootstrap=50,
+        )
+        .compile(report_id="lf_digest_rep", title="Late Fusion Digest", run_id="lf_run_1")
+    )
+    assert lf_bundle.late_fusion is not None
+    assert lf_bundle.run_manifest.split_digest == lf_bundle.late_fusion.split_digest
+    assert lf_bundle.run_manifest.split_digest is not None
+
+
+def test_ca005_to_column_dict_collision_raises_contract_violation() -> None:
+    # Feature named "label" collides with exported "label" column.
+    tbl_feat_collision = FeatureTable(
+        modality="tab",
+        sample_ids=("CASE_1", "CASE_2"),
+        patient_ids=("PAT_1", "PAT_2"),
+        feature_names=("label", "x0"),
+        values=np.array([[1.0, 2.0], [3.0, 4.0]]),
+    )
+    ds_feat_col = CohortDataset(
+        table=tbl_feat_collision,
+        labels=np.array([0, 1], dtype=np.int64),
+    )
+    with pytest.raises(ContractViolationError, match="collision"):
+        ds_feat_col.to_column_dict()
+
+    # Subgroup colliding with existing feature name or reserved key.
+    tbl_clean = FeatureTable(
+        modality="tab",
+        sample_ids=("CASE_1", "CASE_2"),
+        patient_ids=("PAT_1", "PAT_2"),
+        feature_names=("x0",),
+        values=np.array([[1.0], [3.0]]),
+    )
+    ds_sg_col = CohortDataset(
+        table=tbl_clean,
+        subgroups={"x0": ("A", "B")},
+    )
+    with pytest.raises(ContractViolationError, match="collision"):
+        ds_sg_col.to_column_dict()
+
+    ds_sg_res = CohortDataset(
+        table=tbl_clean,
+        site_ids=("site_a", "site_b"),
+        subgroups={"site_id": ("A", "B")},
+    )
+    with pytest.raises(ContractViolationError, match="collision"):
+        ds_sg_res.to_column_dict()

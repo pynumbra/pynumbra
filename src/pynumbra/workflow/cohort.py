@@ -234,6 +234,7 @@ class CohortDataset:
                     raise ContractViolationError(
                         "All entries in CohortDataset.site_ids must be non-empty strings."
                     )
+                validate_identifier("site_id", sid)
             object.__setattr__(self, "site_ids", sites)
 
         if self.labels is not None:
@@ -309,6 +310,15 @@ class CohortDataset:
                     raise ContractViolationError(
                         "CohortDataset.case_records must align with table.sample_ids "
                         "and table.patient_ids."
+                    )
+                expected_site = self.site_ids[idx] if self.site_ids is not None else None
+                if rec.site_id != expected_site:
+                    raise ContractViolationError(
+                        "CohortDataset.case_records must align with site_ids."
+                    )
+                if self.labels is not None and rec.label != int(self.labels[idx]):
+                    raise ContractViolationError(
+                        "CohortDataset.case_records must align with labels."
                     )
             object.__setattr__(self, "case_records", recs)
 
@@ -571,9 +581,132 @@ class CohortDataset:
         omitted, delegates directly to
         :func:`~pynumbra.imaging.datasets.load_cohort_csv`.
         """
+        if type(sanitize_ids) is not bool:
+            raise ContractViolationError("sanitize_ids must be a boolean.")
         csv_path = Path(path)
         file_digest = sha256_file(csv_path)
         if case_id_col is None and feature_blocks is None and not subgroup_cols:
+            if feature_cols is not None:
+                if isinstance(feature_cols, str | bytes) or not feature_cols:
+                    raise ContractViolationError(
+                        "feature_cols must be a non-empty sequence of column names."
+                    )
+                if (time_col is None) != (event_col is None):
+                    raise ContractViolationError(
+                        "time_col and event_col must be supplied together."
+                    )
+                req_features = tuple(feature_cols)
+                with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+                    reader = csv.reader(handle)
+                    header_raw = next(reader, None)
+                    if not header_raw:
+                        raise InputError("CSV file has no header row.")
+                    header = [col.strip() for col in header_raw]
+                    if any(not col for col in header):
+                        raise InputError("CSV header contains empty column names.")
+                    if len(set(header)) != len(header):
+                        raise InputError("CSV header contains duplicate column names.")
+                    col_index = {name: idx for idx, name in enumerate(header)}
+                    needed_cols: list[str] = list(req_features)
+                    for opt in (patient_id_col, site_id_col, label_col, time_col, event_col):
+                        if opt is not None:
+                            needed_cols.append(opt)
+                    for col in needed_cols:
+                        if col not in col_index:
+                            raise InputError(f"Column {col!r} not found in CSV header.")
+                    raw_rows: list[list[str]] = []
+                    for line_num, row in enumerate(reader, start=2):
+                        if not row or all(not cell.strip() for cell in row):
+                            continue
+                        if len(row) != len(header):
+                            raise InputError(
+                                f"Malformed CSV row at line {line_num}: expected {len(header)} "
+                                f"columns, got {len(row)}."
+                            )
+                        raw_rows.append(row)
+                if not raw_rows:
+                    raise InputError("CSV contains zero data rows.")
+
+                n_rows = len(raw_rows)
+                syn_case_key = "__pyn_auto_case_id__"
+                while syn_case_key in col_index:
+                    syn_case_key = f"_{syn_case_key}"
+                col_buffers: dict[str, list[Any]] = {
+                    syn_case_key: [f"CASE_{i:04d}" for i in range(n_rows)]
+                }
+
+                syn_pat_key: str | None = None
+                if patient_id_col is not None:
+                    syn_pat_key = "__pyn_auto_patient_id__"
+                    while syn_pat_key in col_index or syn_pat_key == syn_case_key:
+                        syn_pat_key = f"_{syn_pat_key}"
+                    p_idx = col_index[patient_id_col]
+                    pseudo_by_raw: dict[str, str] = {}
+                    pat_buf: list[str] = []
+                    for r_i, row in enumerate(raw_rows):
+                        raw_pid = row[p_idx].strip()
+                        if raw_pid.lower() in _MISSING_TOKENS:
+                            raise InputError(
+                                f"Missing value in patient_id_col {patient_id_col!r} at row {r_i}."
+                            )
+                        pseudo = pseudo_by_raw.get(raw_pid)
+                        if pseudo is None:
+                            pseudo = f"PAT_{len(pseudo_by_raw):04d}"
+                            pseudo_by_raw[raw_pid] = pseudo
+                        pat_buf.append(pseudo)
+                    col_buffers[syn_pat_key] = pat_buf
+
+                if site_id_col is not None:
+                    s_idx = col_index[site_id_col]
+                    site_buf: list[str] = []
+                    for row in raw_rows:
+                        raw_site = row[s_idx].strip()
+                        if raw_site.lower() in _MISSING_TOKENS:
+                            raise InputError("CSV site_col contains missing site values.")
+                        site_buf.append(raw_site)
+                    col_buffers[site_id_col] = site_buf
+
+                for col in req_features:
+                    c_idx = col_index[col]
+                    col_buffers[col] = [_parse_csv_cell(row[c_idx]) for row in raw_rows]
+                for opt in (label_col, time_col, event_col):
+                    if opt is not None and opt not in col_buffers:
+                        o_idx = col_index[opt]
+                        col_buffers[opt] = [_parse_csv_cell(row[o_idx]) for row in raw_rows]
+
+                ds_auto = cls.from_dataframe(
+                    col_buffers,
+                    case_id_col=syn_case_key,
+                    patient_id_col=syn_pat_key,
+                    site_id_col=site_id_col,
+                    label_col=label_col,
+                    time_col=time_col,
+                    event_col=event_col,
+                    feature_cols=req_features,
+                    time_unit=time_unit,
+                    sanitize_ids=sanitize_ids,
+                )
+                return CohortDataset(
+                    table=ds_auto.table,
+                    blocks=ds_auto.blocks,
+                    case_records=ds_auto.case_records,
+                    site_ids=ds_auto.site_ids,
+                    labels=ds_auto.labels,
+                    event_times=ds_auto.event_times,
+                    event_observed=ds_auto.event_observed,
+                    time_unit=ds_auto.time_unit,
+                    subgroups=ds_auto.subgroups,
+                    findings=ds_auto.findings,
+                    input_digests={**ds_auto.input_digests, "csv_sha256": file_digest},
+                    provenance={
+                        **ds_auto.provenance,
+                        "identifier_policy": (
+                            "sanitized" if sanitize_ids else "pseudonymized_by_csv_loader"
+                        ),
+                        "source_kind": "csv",
+                    },
+                )
+
             tab = load_cohort_csv(
                 csv_path,
                 time_col=time_col,
@@ -583,23 +716,49 @@ class CohortDataset:
                 patient_col=patient_id_col,
                 time_unit=time_unit,
             )
-            selected_table = (
-                tab.features.select_features(feature_cols)
-                if feature_cols is not None
-                else tab.features
-            )
+            csv_findings: list[Finding] = []
+            if patient_id_col is None:
+                csv_findings.append(
+                    Finding(
+                        code="patient_id_defaulted_to_case_id",
+                        severity="warning",
+                        message=(
+                            "patient_id_col was omitted; treating each case_id as an independent "
+                            "patient cluster. Supply patient_id_col for multi-sample patients."
+                        ),
+                    )
+                )
             site_tuple: tuple[str, ...] | None = None
+            site_changed = False
             if tab.site_ids is not None:
                 if any(s is None or not s.strip() for s in tab.site_ids):
                     raise InputError("CSV site_col contains missing site values.")
-                site_tuple = tuple(str(s).strip() for s in tab.site_ids)
+                site_tuple, site_changed = _resolve_identifiers(
+                    [str(s).strip() for s in tab.site_ids],
+                    name="site_id",
+                    prefix="SITE_",
+                    sanitize_ids=sanitize_ids,
+                )
+            if sanitize_ids:
+                detail = (
+                    "Raw identifiers were sanitized via sanitize_identifiers."
+                    if site_changed
+                    else "sanitize_ids=True was enabled; all identifiers already passed validation."
+                )
+                csv_findings.append(
+                    Finding(
+                        code="cohort_identifiers_sanitized",
+                        severity="info",
+                        message=detail,
+                    )
+                )
             subgroups = (
                 {"subgroup": tuple("" if s is None else s for s in tab.subgroups)}
                 if tab.subgroups is not None
                 else {}
             )
             return cls(
-                table=selected_table,
+                table=tab.features,
                 site_ids=site_tuple,
                 labels=tab.labels,
                 event_times=tab.event_times,
@@ -608,9 +767,12 @@ class CohortDataset:
                 ),
                 time_unit=tab.time_unit or time_unit,
                 subgroups=subgroups,
+                findings=tuple(csv_findings),
                 input_digests={"csv_sha256": file_digest},
                 provenance={
-                    "identifier_policy": "pseudonymized_by_csv_loader",
+                    "identifier_policy": (
+                        "sanitized" if sanitize_ids else "pseudonymized_by_csv_loader"
+                    ),
                     "patient_id_source": (
                         "explicit_column" if patient_id_col is not None else "case_id_fallback"
                     ),
@@ -723,14 +885,39 @@ class CohortDataset:
         """Wrap an existing :class:`FeatureTable` with aligned sites, outcomes, and blocks."""
         if not isinstance(cast(Any, table), FeatureTable):
             raise ContractViolationError("table must be a FeatureTable instance.")
+        if type(sanitize_ids) is not bool:
+            raise ContractViolationError("sanitize_ids must be a boolean.")
+
+        orig_sample_ids = table.sample_ids
+        orig_patient_ids = table.patient_ids
+        validated_blocks: dict[str, FeatureTable] = {}
+        if blocks is not None:
+            for name, blk in blocks.items():
+                if type(name) is not str or not name.strip():
+                    raise ContractViolationError(
+                        "CohortDataset.blocks keys must be non-empty strings."
+                    )
+                if not isinstance(cast(Any, blk), FeatureTable):
+                    raise ContractViolationError(
+                        f"CohortDataset.blocks[{name!r}] must be a FeatureTable instance."
+                    )
+                if blk.sample_ids != orig_sample_ids or blk.patient_ids != orig_patient_ids:
+                    raise ContractViolationError(
+                        f"CohortDataset.blocks[{name!r}] must share identical sample_ids and "
+                        "patient_ids order with table."
+                    )
+                validated_blocks[name] = blk
+
         findings: list[Finding] = []
+        any_sanitized = False
         if sanitize_ids:
             c_ids, c_changed = _resolve_identifiers(
-                list(table.sample_ids), name="case_id", prefix="CASE_", sanitize_ids=True
+                list(orig_sample_ids), name="case_id", prefix="CASE_", sanitize_ids=True
             )
             p_ids, p_changed = _resolve_identifiers(
-                list(table.patient_ids), name="patient_id", prefix="PAT_", sanitize_ids=True
+                list(orig_patient_ids), name="patient_id", prefix="PAT_", sanitize_ids=True
             )
+            any_sanitized = c_changed or p_changed
             table = FeatureTable(
                 modality=table.modality,
                 sample_ids=c_ids,
@@ -740,18 +927,45 @@ class CohortDataset:
                 units=dict(table.units),
                 lineage=table.lineage,
             )
-            if c_changed or p_changed:
-                findings.append(
-                    Finding(
-                        code="cohort_identifiers_sanitized",
-                        severity="info",
-                        message="Identifiers were sanitized via sanitize_identifiers.",
-                    )
+            validated_blocks = {
+                name: FeatureTable(
+                    modality=blk.modality,
+                    sample_ids=c_ids,
+                    patient_ids=p_ids,
+                    feature_names=blk.feature_names,
+                    values=blk.values,
+                    units=dict(blk.units),
+                    lineage=blk.lineage,
                 )
+                for name, blk in validated_blocks.items()
+            }
+        else:
+            _resolve_identifiers(
+                list(orig_sample_ids), name="case_id", prefix="CASE_", sanitize_ids=False
+            )
+            _resolve_identifiers(
+                list(orig_patient_ids), name="patient_id", prefix="PAT_", sanitize_ids=False
+            )
+
         sites_out: tuple[str, ...] | None = None
         if site_ids is not None:
-            sites_out, _ = _resolve_identifiers(
+            sites_out, site_changed = _resolve_identifiers(
                 list(site_ids), name="site_id", prefix="SITE_", sanitize_ids=sanitize_ids
+            )
+            any_sanitized = any_sanitized or site_changed
+
+        if sanitize_ids:
+            detail = (
+                "Raw identifiers were sanitized via sanitize_identifiers."
+                if any_sanitized
+                else "sanitize_ids=True was enabled; all identifiers already passed validation."
+            )
+            findings.append(
+                Finding(
+                    code="cohort_identifiers_sanitized",
+                    severity="info",
+                    message=detail,
+                )
             )
         lbl_out = _parse_binary_labels(labels, name="labels") if labels is not None else None
         t_out: NDArray[np.float64] | None = None
@@ -765,7 +979,7 @@ class CohortDataset:
         sg_out = {k: tuple(str(v) for v in vs) for k, vs in (subgroups or {}).items()}
         return cls(
             table=table,
-            blocks=blocks or {},
+            blocks=validated_blocks,
             site_ids=sites_out,
             labels=lbl_out,
             event_times=t_out,
@@ -1016,13 +1230,21 @@ class CohortDataset:
     def to_column_dict(self) -> dict[str, NDArray[Any]]:
         """Export feature columns and aligned metadata/outcome arrays as fresh copies."""
         out = self.table.to_column_dict()
+        extras: list[tuple[str, NDArray[Any]]] = []
         if self.site_ids is not None:
-            out["site_id"] = np.asarray(self.site_ids, dtype=object)
+            extras.append(("site_id", np.asarray(self.site_ids, dtype=object)))
         if self.labels is not None:
-            out["label"] = self.labels.copy()
+            extras.append(("label", self.labels.copy()))
         if self.event_times is not None and self.event_observed is not None:
-            out["event_time"] = self.event_times.copy()
-            out["event_observed"] = self.event_observed.copy()
+            extras.append(("event_time", self.event_times.copy()))
+            extras.append(("event_observed", self.event_observed.copy()))
         for key, vals in self.subgroups.items():
-            out[key] = np.asarray(vals, dtype=object)
+            extras.append((key, np.asarray(vals, dtype=object)))
+        for key, arr in extras:
+            if key in out:
+                raise ContractViolationError(
+                    f"Column name collision while exporting CohortDataset.to_column_dict(): "
+                    f"{key!r} is already present."
+                )
+            out[key] = arr
         return out

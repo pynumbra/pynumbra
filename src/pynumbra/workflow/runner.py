@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -26,6 +27,7 @@ from pynumbra.analysis.uncertainty import (
     CalibrationResult,
     ProbabilityRecalibrator,
     RecalibrationMethod,
+    RiskCoverageResult,
     SelectiveClassificationResult,
     calibration_metrics,
     fit_probability_recalibrator,
@@ -88,6 +90,46 @@ __all__ = ["AuditWorkflow", "run_oof_survival_recalibration"]
 
 ClassificationRecalibrateMode = Literal["none", "oof_intercept", "oof_platt", "oof_temperature"]
 SurvivalRecalibrateMode = Literal["none", "oof_intercept", "oof_slope_intercept"]
+ScoreScale = Literal["auto", "probabilities", "logits"]
+
+
+def _empty_provenance() -> Mapping[str, Any]:
+    return MappingProxyType({})
+
+
+def _plan_case_ids(
+    plan: SplitAssignment | CrossValidationPlan | NestedSplitPlan,
+) -> set[str]:
+    ids: set[str] = set()
+    if isinstance(plan, SplitAssignment):
+        for split_recs in (plan.train, plan.val, plan.test):
+            ids.update(r.case_id for r in split_recs)
+    elif isinstance(plan, CrossValidationPlan):
+        for fold in plan.folds:
+            ids.update(r.case_id for r in fold.train)
+            ids.update(r.case_id for r in fold.test)
+    else:
+        for nfold in plan.folds:
+            ids.update(r.case_id for r in nfold.outer_train)
+            ids.update(r.case_id for r in nfold.outer_test)
+            for in_fold in nfold.inner_plan.folds:
+                ids.update(r.case_id for r in in_fold.train)
+                ids.update(r.case_id for r in in_fold.test)
+    return ids
+
+
+def _validate_plan_alignment(
+    plan: SplitAssignment | CrossValidationPlan | NestedSplitPlan,
+    sample_ids: Sequence[str],
+) -> None:
+    known = set(sample_ids)
+    missing = _plan_case_ids(plan) - known
+    if missing:
+        raise ContractViolationError(
+            f"Split plan references {len(missing)} case_id(s) not present in sample_ids; "
+            "rebuild the plan after subsetting."
+        )
+
 
 _CLS_RECAL_METHODS: dict[str, RecalibrationMethod] = {
     "oof_intercept": "intercept",
@@ -189,6 +231,9 @@ def run_oof_survival_recalibration(
         pred_surv = validate_survival_probabilities(predicted_survival, expected_size=n_samples)
 
     idx_by_case = {sid: i for i, sid in enumerate(sample_ids)}
+    if len(idx_by_case) != n_samples:
+        raise ContractViolationError("sample_ids must contain unique case identifiers.")
+    _validate_plan_alignment(plan, sample_ids)
     oof = np.full(n_samples, np.nan, dtype=np.float64)
     recalibrators: dict[str, SurvivalRecalibrator] = {}
     test_indices: dict[str, NDArray[np.int64]] = {}
@@ -224,13 +269,6 @@ def _in_unit_interval(values: NDArray[np.float64]) -> bool:
     return bool(np.all(np.isfinite(values)) and np.all((values >= 0.0) & (values <= 1.0)))
 
 
-def _scores_to_probs(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], bool]:
-    """Return ``(probabilities, already_in_unit_interval)`` using ``sigmoid`` when needed."""
-    if _in_unit_interval(values):
-        return np.asarray(values, dtype=np.float64), True
-    return np.asarray(sigmoid(values), dtype=np.float64), False
-
-
 def _fold_combat_matrices(
     table: FeatureTable,
     site_ids: Sequence[str],
@@ -254,24 +292,28 @@ def _fold_combat_matrices(
     )
 
 
-def _extract_adapter_scores(adapter: ModelAdapter, table: FeatureTable) -> NDArray[np.float64]:
+def _extract_adapter_scores(
+    adapter: ModelAdapter, table: FeatureTable
+) -> tuple[NDArray[np.float64], Literal["probabilities", "logits"]]:
     bundle = adapter.predict(table.values)
     if bundle.probabilities:
         name = next(iter(bundle.probabilities))
         arr = np.asarray(bundle.probabilities[name], dtype=np.float64)
+        source_scale: Literal["probabilities", "logits"] = "probabilities"
     elif bundle.logits:
         name = next(iter(bundle.logits))
         arr = np.asarray(bundle.logits[name], dtype=np.float64)
+        source_scale = "logits"
     else:
         raise ContractViolationError(
             "ModelAdapter.predict(table) returned neither probabilities nor logits."
         )
     if arr.ndim == 2 and arr.shape[1] == 2:
-        return np.asarray(arr[:, 1], dtype=np.float64)
+        return np.asarray(arr[:, 1], dtype=np.float64), source_scale
     if arr.ndim == 2 and arr.shape[1] == 1:
-        return np.asarray(arr[:, 0], dtype=np.float64)
+        return np.asarray(arr[:, 0], dtype=np.float64), source_scale
     if arr.ndim == 1:
-        return arr
+        return arr, source_scale
     raise ContractViolationError(
         f"Expected 1D or (N, 1)/(N, 2) adapter output, got shape {arr.shape}."
     )
@@ -312,7 +354,7 @@ class _WorkflowState:
     oof_recalibrated_survival: NDArray[np.float64] | None = None
     survival_risk_scores: NDArray[np.float64] | None = None
     findings: tuple[Finding, ...] = ()
-    provenance: Mapping[str, Any] = ()  # type: ignore[assignment]  # replaced in __init__
+    provenance: Mapping[str, Any] = field(default_factory=_empty_provenance)
 
 
 class AuditWorkflow:
@@ -355,6 +397,8 @@ class AuditWorkflow:
             raise ContractViolationError(f"seed must be a non-negative integer, got {seed!r}.")
         if type(workflow_name) is not str or not workflow_name.strip():
             raise ContractViolationError("workflow_name must be a non-empty string.")
+        if plan is not None and _state is None:
+            _validate_plan_alignment(plan, cohort.sample_ids)
         self.cohort = cohort
         self.plan = plan
         self.seed = seed
@@ -477,6 +521,7 @@ class AuditWorkflow:
         adapter: ModelAdapter | None = None,
         threshold: float = 0.5,
         probabilities_calibrated: bool | None = None,
+        score_scale: ScoreScale = "auto",
         recalibrate: ClassificationRecalibrateMode = "none",
         combat_harmonize: bool = False,
         combat_n_iter: int = 15,
@@ -496,6 +541,9 @@ class AuditWorkflow:
         - ``fit_predict_fn`` paired with ``recalibrate != "none"`` **requires** a
           :class:`NestedSplitPlan` so recalibrators fit strictly on inner-CV OOF
           predictions rather than in-sample training predictions.
+        - ``score_scale`` (``"auto"``, ``"probabilities"``, or ``"logits"``) controls
+          the probability link consistently across inner and outer folds and honors
+          ``PredictionBundle.probabilities`` vs ``PredictionBundle.logits``.
         """
         if self.cohort.labels is None:
             raise ContractViolationError("evaluate_classification requires CohortDataset.labels.")
@@ -503,6 +551,16 @@ class AuditWorkflow:
         if provided_sources != 1:
             raise ContractViolationError(
                 "Supply exactly one of scores, fit_predict_fn, or adapter."
+            )
+        if score_scale not in ("auto", "probabilities", "logits"):
+            raise ContractViolationError(
+                f"Unsupported score_scale {score_scale!r}; expected one of "
+                "('auto', 'probabilities', 'logits')."
+            )
+        if probabilities_calibrated is not None and type(probabilities_calibrated) is not bool:
+            raise InputError(
+                "probabilities_calibrated must be a bool or None, got "
+                f"{probabilities_calibrated!r}."
             )
         if recalibrate not in ("none", "oof_intercept", "oof_platt", "oof_temperature"):
             raise ContractViolationError(
@@ -545,6 +603,7 @@ class AuditWorkflow:
                 recal_method = _CLS_RECAL_METHODS[recalibrate]
                 oof_eval = np.full(n_samples, np.nan, dtype=np.float64)
                 recal_models = {}
+                inferred_link_modes: set[bool] = set()
                 for fold_id, tr_ids, te_ids, nfold in _iter_outer_folds(self.plan):
                     assert nfold is not None
                     outer_tr_idx = np.asarray([idx_by_case[c] for c in tr_ids], dtype=np.int64)
@@ -575,7 +634,35 @@ class AuditWorkflow:
                         )
                         for g_idx, val in zip(in_va.tolist(), preds_in.tolist(), strict=True):
                             inner_oof[local_pos[g_idx]] = val
-                    inner_probs, _ = _scores_to_probs(inner_oof)
+
+                    if not bool(np.all(np.isfinite(inner_oof))):
+                        raise InputError(
+                            "Inner cross-validation folds did not produce finite scores."
+                        )
+                    if score_scale == "logits":
+                        use_sigmoid = True
+                    elif score_scale == "probabilities":
+                        use_sigmoid = False
+                        if not _in_unit_interval(inner_oof):
+                            raise InputError(
+                                "score_scale='probabilities' requires all inner OOF scores to "
+                                "lie in [0.0, 1.0]."
+                            )
+                    else:
+                        use_sigmoid = not _in_unit_interval(inner_oof)
+                        inferred_link_modes.add(use_sigmoid)
+                        if len(inferred_link_modes) > 1:
+                            raise ContractViolationError(
+                                "Outer folds inferred conflicting score_scale link modes under "
+                                "score_scale='auto'; pass score_scale='logits' or "
+                                "score_scale='probabilities' explicitly."
+                            )
+
+                    inner_probs = (
+                        np.asarray(sigmoid(inner_oof), dtype=np.float64)
+                        if use_sigmoid
+                        else np.asarray(inner_oof, dtype=np.float64)
+                    )
                     recal = fit_probability_recalibrator(
                         inner_probs, y[outer_tr_idx], method=recal_method
                     )
@@ -595,10 +682,26 @@ class AuditWorkflow:
                     outer_raw = np.asarray(
                         fit_predict_fn(x_otr, y[outer_tr_idx], x_ote), dtype=np.float64
                     )
-                    outer_probs, _ = _scores_to_probs(outer_raw)
+                    if not bool(np.all(np.isfinite(outer_raw))):
+                        raise InputError(
+                            "Outer cross-validation fold did not produce finite scores."
+                        )
+                    if use_sigmoid:
+                        outer_probs = np.asarray(sigmoid(outer_raw), dtype=np.float64)
+                    else:
+                        if not _in_unit_interval(outer_raw):
+                            raise InputError(
+                                "Outer fold scores fell outside [0.0, 1.0] under probability "
+                                "link; pass score_scale='logits' if fit_predict_fn returns "
+                                "unbounded logits."
+                            )
+                        outer_probs = np.asarray(outer_raw, dtype=np.float64)
                     oof_eval[outer_te_idx] = recal.transform(outer_probs)
                 eval_scores = oof_eval
-                is_calibrated = True
+                is_calibrated = (
+                    True if probabilities_calibrated is None else probabilities_calibrated
+                )
+                new_prov["score_scale"] = score_scale
                 new_prov["recalibration_fit_scope"] = "oof_train_folds"
                 new_prov["recalibration_method"] = recal_method
                 new_prov["recalibration_source"] = "inner_cv_oof"
@@ -626,30 +729,68 @@ class AuditWorkflow:
                     oof_raw[te_idx] = np.asarray(
                         fit_predict_fn(x_tr, y[tr_idx], x_te), dtype=np.float64
                     )
+                if not bool(np.all(np.isfinite(oof_raw))):
+                    raise InputError(
+                        "Cross-validation folds did not produce finite scores for all rows."
+                    )
+                if score_scale == "probabilities" and not _in_unit_interval(oof_raw):
+                    raise InputError(
+                        "score_scale='probabilities' requires all scores to lie in [0.0, 1.0]."
+                    )
                 eval_scores = oof_raw
-                in_unit = _in_unit_interval(eval_scores)
-                is_calibrated = (
-                    bool(probabilities_calibrated)
-                    if probabilities_calibrated is not None
-                    else in_unit
-                )
+                if probabilities_calibrated is not None:
+                    is_calibrated = probabilities_calibrated
+                elif score_scale == "logits":
+                    is_calibrated = False
+                elif score_scale == "probabilities":
+                    is_calibrated = True
+                else:
+                    is_calibrated = _in_unit_interval(eval_scores)
+                if is_calibrated and not _in_unit_interval(eval_scores):
+                    raise InputError(
+                        "probabilities_calibrated=True requires all scores to lie in [0.0, 1.0]."
+                    )
+                new_prov["score_scale"] = score_scale
         else:
-            raw_vec = (
-                np.asarray(scores, dtype=np.float64)
-                if scores is not None
-                else _extract_adapter_scores(cast(ModelAdapter, adapter), self.cohort.table)
-            )
+            adapter_scale: Literal["probabilities", "logits"] | None = None
+            if scores is not None:
+                raw_vec = np.asarray(scores, dtype=np.float64)
+            else:
+                raw_vec, adapter_scale = _extract_adapter_scores(
+                    cast(ModelAdapter, adapter), self.cohort.table
+                )
             if raw_vec.ndim != 1 or raw_vec.size != n_samples:
                 raise InputError(
                     f"scores must be a 1D array of length {n_samples}, got shape {raw_vec.shape}."
                 )
+            if not bool(np.all(np.isfinite(raw_vec))):
+                raise InputError("scores must contain only finite values.")
+
+            effective_scale: ScoreScale = (
+                adapter_scale
+                if (score_scale == "auto" and adapter_scale is not None)
+                else score_scale
+            )
             if recalibrate != "none":
                 if not isinstance(self.plan, CrossValidationPlan | NestedSplitPlan):
                     raise ContractViolationError(
                         "recalibrate != 'none' requires a CrossValidationPlan or NestedSplitPlan."
                     )
                 recal_method = _CLS_RECAL_METHODS[recalibrate]
-                probs_in, _ = _scores_to_probs(raw_vec)
+                if effective_scale == "logits":
+                    probs_in = np.asarray(sigmoid(raw_vec), dtype=np.float64)
+                elif effective_scale == "probabilities":
+                    if not _in_unit_interval(raw_vec):
+                        raise InputError(
+                            "score_scale='probabilities' requires all scores to lie in [0.0, 1.0]."
+                        )
+                    probs_in = np.asarray(raw_vec, dtype=np.float64)
+                else:
+                    probs_in = (
+                        np.asarray(raw_vec, dtype=np.float64)
+                        if _in_unit_interval(raw_vec)
+                        else np.asarray(sigmoid(raw_vec), dtype=np.float64)
+                    )
                 oof_cal = np.full(n_samples, np.nan, dtype=np.float64)
                 recal_models = {}
                 for fold_id, tr_ids, te_ids, _nfold in _iter_outer_folds(self.plan):
@@ -661,18 +802,32 @@ class AuditWorkflow:
                     recal_models[fold_id] = recal
                     oof_cal[te_idx] = recal.transform(probs_in[te_idx])
                 eval_scores = oof_cal
-                is_calibrated = True
+                is_calibrated = (
+                    True if probabilities_calibrated is None else probabilities_calibrated
+                )
+                new_prov["score_scale"] = effective_scale
                 new_prov["recalibration_fit_scope"] = "oof_train_folds"
                 new_prov["recalibration_method"] = recal_method
                 new_prov["recalibration_source"] = "precomputed_oof_scores"
             else:
+                if effective_scale == "probabilities" and not _in_unit_interval(raw_vec):
+                    raise InputError(
+                        "score_scale='probabilities' requires all scores to lie in [0.0, 1.0]."
+                    )
                 eval_scores = raw_vec
-                in_unit = _in_unit_interval(eval_scores)
-                is_calibrated = (
-                    bool(probabilities_calibrated)
-                    if probabilities_calibrated is not None
-                    else in_unit
-                )
+                if probabilities_calibrated is not None:
+                    is_calibrated = probabilities_calibrated
+                elif effective_scale == "logits":
+                    is_calibrated = False
+                elif effective_scale == "probabilities":
+                    is_calibrated = True
+                else:
+                    is_calibrated = _in_unit_interval(eval_scores)
+                if is_calibrated and not _in_unit_interval(eval_scores):
+                    raise InputError(
+                        "probabilities_calibrated=True requires all scores to lie in [0.0, 1.0]."
+                    )
+                new_prov["score_scale"] = effective_scale
 
         if not bool(np.all(np.isfinite(eval_scores))):
             raise InputError("Cross-validation folds did not produce finite scores for all rows.")
@@ -694,8 +849,7 @@ class AuditWorkflow:
         cal_res: CalibrationResult | None = None
         dca_res: DecisionCurveResult | None = None
         sel_res: SelectiveClassificationResult | None = None
-        eval_in_unit = _in_unit_interval(eval_scores)
-        if eval_in_unit:
+        if is_calibrated:
             cal_res = calibration_metrics(eval_scores, y, n_bins=n_bins)
             dca_res = decision_curve_analysis(y, eval_scores, thresholds=dca_thresholds)
             sel_res = selective_classification_curve(
@@ -715,7 +869,7 @@ class AuditWorkflow:
                 n_bootstrap=n_bootstrap,
                 ci_level=ci_level,
                 seed=self.seed,
-                probabilities_calibrated=eval_in_unit,
+                probabilities_calibrated=is_calibrated,
                 min_site_samples=min_site_samples,
                 simpson_gap_threshold=simpson_gap_threshold,
                 n_bins=n_bins,
@@ -753,11 +907,23 @@ class AuditWorkflow:
         """Delegate stacked multi-block late fusion to :func:`evaluate_stacked_late_fusion`."""
         if self.cohort.labels is None:
             raise ContractViolationError("evaluate_late_fusion requires CohortDataset.labels.")
-        selected = (
-            {name: self.cohort.blocks[name] for name in block_names}
-            if block_names is not None
-            else dict(self.cohort.blocks)
-        )
+        if self.plan is not None and not isinstance(self.plan, NestedSplitPlan):
+            raise ContractViolationError(
+                "evaluate_late_fusion requires plan to be a NestedSplitPlan or None "
+                f"(got {type(self.plan).__name__})."
+            )
+        if block_names is not None:
+            if isinstance(block_names, str | bytes):
+                raise InputError("block_names must be a sequence of block names, not a string.")
+            missing_blocks = [name for name in block_names if name not in self.cohort.blocks]
+            if missing_blocks:
+                raise InputError(
+                    f"Unknown block_names {missing_blocks!r}; available blocks: "
+                    f"{sorted(self.cohort.blocks)}."
+                )
+            selected = {name: self.cohort.blocks[name] for name in block_names}
+        else:
+            selected = dict(self.cohort.blocks)
         if len(selected) < 2:
             raise ContractViolationError(
                 "evaluate_late_fusion requires at least two aligned feature blocks."
@@ -767,7 +933,7 @@ class AuditWorkflow:
                 f"baseline_block {baseline_block!r} is not among selected blocks "
                 f"{sorted(selected)}."
             )
-        split_plan = self.plan if isinstance(self.plan, NestedSplitPlan) else None
+        split_plan = self.plan
         result = evaluate_stacked_late_fusion(
             selected,
             self.cohort.labels,
@@ -1034,6 +1200,8 @@ class AuditWorkflow:
         split_digest: str | None = None
         if self.plan is not None:
             split_digest = self.plan.digest()
+        elif st.late_fusion is not None:
+            split_digest = st.late_fusion.split_digest
 
         manifest_kwargs: dict[str, Any] = {
             "run_id": run_id,
@@ -1098,7 +1266,13 @@ class AuditWorkflow:
         if st.survival is not None:
             extra_sections["survival"] = st.survival
         if st.selective_classification is not None:
-            extra_sections["risk_coverage"] = st.selective_classification
+            extra_sections["selective_classification"] = st.selective_classification
+            extra_sections["risk_coverage"] = RiskCoverageResult(
+                coverages=tuple(pt.coverage for pt in st.selective_classification.points),
+                risks=tuple(pt.selective_error for pt in st.selective_classification.points),
+                aurc=st.selective_classification.aurc,
+                n_samples=st.selective_classification.n_samples,
+            )
 
         report_kwargs: dict[str, Any] = {
             "report_id": report_id,

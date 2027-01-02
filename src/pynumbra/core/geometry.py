@@ -321,6 +321,18 @@ class SpatialGeometry:
         -------
         SpatialGeometry
             Target geometry ready for :func:`pynumbra.core.resampling.resample_image`.
+
+        Notes
+        -----
+        Grid construction is **origin-anchored**: voxel center ``(0, 0, 0)`` stays
+        fixed at :attr:`origin` in world millimeters rather than shifting by
+        ``0.5 * (new_spacing - old_spacing)`` to align outer voxel faces. When
+        upsampling to a finer spacing (``new_spacing < old_spacing``), the final
+        target voxel center ``(new_shape[k] - 1)`` can therefore lie slightly past
+        the original final voxel center ``(old_shape[k] - 1)`` (still within the
+        trailing half-voxel physical extent of the original grid), so downstream
+        resampling with a constant fill value may pad those trailing boundary
+        voxel centers.
         """
         if shape_rounding not in ("round", "ceil"):
             raise ContractViolationError(

@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -44,6 +44,30 @@ from pynumbra.evaluation.survival import (
 )
 
 __all__ = ["AuditBundle", "render_audit_report_figures"]
+
+
+def _normalize_risk_coverage_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Adapt ``SelectiveClassificationResult`` dicts into ``RiskCoverageResult`` schema."""
+    raw_points = payload.get("points")
+    if (
+        raw_points is not None
+        and "coverages" not in payload
+        and "aurc" in payload
+        and isinstance(raw_points, Sequence)
+        and not isinstance(raw_points, str | bytes)
+    ):
+        pts = list(cast(Sequence[Any], raw_points))
+        if all(
+            isinstance(pt, Mapping) and "coverage" in pt and "selective_error" in pt for pt in pts
+        ):
+            typed_pts = [cast(Mapping[str, Any], pt) for pt in pts]
+            return {
+                "coverages": [float(pt["coverage"]) for pt in typed_pts],
+                "risks": [float(pt["selective_error"]) for pt in typed_pts],
+                "aurc": float(payload["aurc"]),
+                "n_samples": int(payload.get("n_samples", 0)),
+            }
+    return payload
 
 
 def render_audit_report_figures(
@@ -157,9 +181,12 @@ def render_audit_report_figures(
         )
         for fmt in formats:
             written[f"signal_audit.{fmt}"] = figures_dir / f"signal_audit.{fmt}"
-    if "risk_coverage" in report.sections:
+    risk_cov_payload = report.sections.get("risk_coverage")
+    if risk_cov_payload is None and "selective_classification" in report.sections:
+        risk_cov_payload = report.sections["selective_classification"]
+    if risk_cov_payload is not None:
         plot_risk_coverage_publication(
-            report.sections["risk_coverage"],
+            _normalize_risk_coverage_payload(risk_cov_payload),
             preset=preset,
             privacy_checker=_privacy_checker,
             output_dir=figures_dir,
