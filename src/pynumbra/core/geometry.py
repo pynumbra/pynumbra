@@ -9,9 +9,10 @@ coordinate system is DICOM patient LPS (+Left, +Posterior, +Superior).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from math import acos, degrees, isfinite
-from typing import Any, Literal
+from math import acos, ceil, degrees, isfinite
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -287,6 +288,103 @@ class SpatialGeometry:
             affine=flipped_affine,
             axes=self.axes,
             coordinate_system=target,
+            frame_of_reference_uid=self.frame_of_reference_uid,
+        )
+
+    def with_spacing(
+        self,
+        spacing_mm: float | Sequence[float],
+        *,
+        shape_rounding: Literal["round", "ceil"] = "round",
+    ) -> SpatialGeometry:
+        """Return a target grid preserving world origin, axis cosines, and extent in mm.
+
+        Constructs a new :class:`SpatialGeometry` whose columns retain the unit
+        direction vectors of :attr:`direction`, whose voxel ``(0, 0, 0)`` origin
+        equals :attr:`origin` in millimeters, and whose axis names, coordinate
+        system (``"LPS"`` or ``"RAS"``), and optional ``frame_of_reference_uid``
+        match ``self``.
+
+        Parameters
+        ----------
+        spacing_mm : float | Sequence[float]
+            Strictly positive finite target voxel spacing in millimeters. A
+            scalar applies isotropically to all three axes; a 3-element sequence
+            is interpreted in ``self.axes`` order.
+        shape_rounding : Literal["round", "ceil"], optional
+            Rule converting continuous extent ``shape[k] * spacing[k] / new_spacing[k]``
+            to integer output voxels (minimum ``1`` per axis). ``"ceil"`` subtracts
+            a ``1e-12`` floating-point tolerance before ceiling so exact multiples
+            do not gain a spurious extra voxel. Defaults to ``"round"``.
+
+        Returns
+        -------
+        SpatialGeometry
+            Target geometry ready for :func:`pynumbra.core.resampling.resample_image`.
+        """
+        if shape_rounding not in ("round", "ceil"):
+            raise ContractViolationError(
+                f"shape_rounding must be 'round' or 'ceil', got {shape_rounding!r}."
+            )
+
+        raw_spacing: Any = spacing_mm
+        if isinstance(raw_spacing, bool | np.bool_):
+            raise ContractViolationError("spacing_mm must be positive finite numeric, not bool.")
+        if isinstance(raw_spacing, int | float | np.integer | np.floating):
+            val = float(raw_spacing.item() if isinstance(raw_spacing, np.generic) else raw_spacing)
+            if not isfinite(val) or val <= 0.0:
+                raise ContractViolationError(
+                    f"spacing_mm must be finite and strictly positive, got {spacing_mm!r}."
+                )
+            new_spacing = (val, val, val)
+        elif isinstance(raw_spacing, Sequence) and not isinstance(
+            raw_spacing, str | bytes | bytearray
+        ):
+            seq: list[Any] = list(cast(Sequence[Any], raw_spacing))
+            if len(seq) != 3:
+                raise ContractViolationError(
+                    f"spacing_mm sequence must have length 3, got length {len(seq)}."
+                )
+            parsed: list[float] = []
+            for idx, entry in enumerate(seq):
+                if isinstance(entry, bool | np.bool_) or not isinstance(
+                    entry, int | float | np.integer | np.floating
+                ):
+                    raise ContractViolationError(
+                        f"spacing_mm[{idx}] must be a positive finite number, got {entry!r}."
+                    )
+                fval = float(entry.item() if isinstance(entry, np.generic) else entry)
+                if not isfinite(fval) or fval <= 0.0:
+                    raise ContractViolationError(
+                        f"spacing_mm[{idx}] must be finite and strictly positive, got {entry!r}."
+                    )
+                parsed.append(fval)
+            new_spacing = (parsed[0], parsed[1], parsed[2])
+        else:
+            raise ContractViolationError(
+                f"spacing_mm must be a positive float or length-3 sequence, got {spacing_mm!r}."
+            )
+
+        old_spacing = self.spacing
+        dims: list[int] = []
+        for axis in range(3):
+            raw_dim = (self.shape[axis] * old_spacing[axis]) / new_spacing[axis]
+            if shape_rounding == "ceil":
+                dims.append(max(1, ceil(raw_dim - 1e-12)))
+            else:
+                dims.append(max(1, round(raw_dim)))
+
+        dir_mat = self.direction
+        new_affine = self.affine.copy()
+        for axis in range(3):
+            new_affine[:3, axis] = dir_mat[:, axis] * new_spacing[axis]
+        new_affine[:3, 3] = self.origin
+
+        return SpatialGeometry(
+            shape=(dims[0], dims[1], dims[2]),
+            affine=new_affine,
+            axes=self.axes,
+            coordinate_system=self.coordinate_system,
             frame_of_reference_uid=self.frame_of_reference_uid,
         )
 

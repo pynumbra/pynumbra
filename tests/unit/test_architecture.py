@@ -77,10 +77,21 @@ _LAYER_ALLOWED_INTERNAL: dict[str, tuple[str, ...]] = {
         "pynumbra.errors",
     ),
     "viz": ("pynumbra.core", "pynumbra.evaluation", "pynumbra.viz", "pynumbra.errors"),
+    "workflow": (
+        "pynumbra.core",
+        "pynumbra.artifacts",
+        "pynumbra.imaging",
+        "pynumbra.models",
+        "pynumbra.evaluation",
+        "pynumbra.analysis",
+        "pynumbra.viz",
+        "pynumbra.workflow",
+        "pynumbra.errors",
+    ),
 }
 
 _NO_PYDICOM_LAYERS = frozenset(
-    {"core", "artifacts", "models", "evaluation", "analysis", "studio", "viz"}
+    {"core", "artifacts", "models", "evaluation", "analysis", "studio", "viz", "workflow"}
 )
 
 _FORBIDDEN_DOMAIN_TERMS: tuple[str, ...] = (

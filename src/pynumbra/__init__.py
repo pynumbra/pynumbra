@@ -369,6 +369,7 @@ from pynumbra.viz import (
     plot_signal_audit_dotplot,
     plot_slice_montage_publication,
 )
+from pynumbra.workflow import AuditBundle, AuditWorkflow, CohortDataset
 
 __version__ = _package_version("pynumbra")
 
@@ -392,7 +393,9 @@ __all__ = [
     "AnalysisResult",
     "AttributionLocalizationResult",
     "AttributionSanityResult",
+    "AuditBundle",
     "AuditReport",
+    "AuditWorkflow",
     "BoundingBox3D",
     "CBioportalCohort",
     "CKAResult",
@@ -415,6 +418,7 @@ __all__ = [
     "ClassificationMetrics",
     "ClinicalDocument",
     "CohortAuditResult",
+    "CohortDataset",
     "CohortInstanceSegmentationResult",
     "CohortResult",
     "CohortRow",

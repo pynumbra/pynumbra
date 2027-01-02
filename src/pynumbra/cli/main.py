@@ -83,11 +83,9 @@ from pynumbra.evaluation.external import evaluate_site_survival
 from pynumbra.evaluation.survival import (
     KaplanMeierResult,
     SurvivalMetrics,
-    apply_survival_recalibrator,
     compute_kaplan_meier,
     evaluate_horizon_survival_calibration,
     evaluate_survival,
-    fit_survival_recalibrator,
 )
 from pynumbra.imaging.ct import CTSeries, build_case_manifest, load_ct_series
 from pynumbra.imaging.datasets import load_cbioportal_study_json, load_cohort_csv
@@ -117,6 +115,7 @@ from pynumbra.studio import (
     serve_studio,
 )
 from pynumbra.studio.workspace import DICOM_BATCH_MEMORY_NOTE, MAX_DICOM_BATCH_CASES
+from pynumbra.workflow import render_audit_report_figures, run_oof_survival_recalibration
 
 __all__ = ["main"]
 
@@ -2128,26 +2127,21 @@ def _compute_track_b_survival_payloads(
             splitting = True
             lso_plan = leave_site_out_splits(records)
             splitting = False
-            index_by_case_id = {sid: i for i, sid in enumerate(sample_ids)}
-            s_cal_all = np.full(n_samples, np.nan, dtype=np.float64)
+            s_cal_all, recal_by_fold, test_idx_by_fold = run_oof_survival_recalibration(
+                times,
+                events,
+                scores_arr,
+                plan=lso_plan,
+                sample_ids=sample_ids,
+                horizon_time=horizon,
+                method="slope_intercept",
+            )
             fold_payloads: list[dict[str, Any]] = []
             fold_findings: list[Finding] = []
             for fold in lso_plan.folds:
-                train_idx = np.asarray(
-                    [index_by_case_id[rec.case_id] for rec in fold.train], dtype=np.int64
-                )
-                test_idx = np.asarray(
-                    [index_by_case_id[rec.case_id] for rec in fold.test], dtype=np.int64
-                )
-                recalibrator = fit_survival_recalibrator(
-                    times[train_idx],
-                    events[train_idx],
-                    scores_arr[train_idx],
-                    horizon_time=horizon,
-                    method="slope_intercept",
-                )
-                s_cal_test = apply_survival_recalibrator(recalibrator, scores_arr[test_idx])
-                s_cal_all[test_idx] = s_cal_test
+                test_idx = test_idx_by_fold[fold.fold_id]
+                recalibrator = recal_by_fold[fold.fold_id]
+                s_cal_test = s_cal_all[test_idx]
                 held_out_cal = evaluate_horizon_survival_calibration(
                     times[test_idx],
                     events[test_idx],
@@ -2181,10 +2175,6 @@ def _compute_track_b_survival_payloads(
                 fold_findings.extend(held_out_cal.findings)
                 if raw_cal is not None:
                     fold_findings.extend(raw_cal.findings)
-            if not bool(np.all(np.isfinite(s_cal_all))):
-                raise InputError(
-                    "Leave-site-out folds did not cover every row with an out-of-sample prediction."
-                )
             pooled_recal = evaluate_horizon_survival_calibration(
                 times, events, s_cal_all, horizon_time=horizon
             )
@@ -2905,107 +2895,8 @@ def _render_report_figures(
     report: AuditReport,
     ctx: dict[str, Any],
 ) -> dict[str, Path]:
-    """Render journal-ready publication figures for sections present in ``report``."""
-    from pynumbra.artifacts.privacy_gate import audit_export_privacy
-    from pynumbra.viz.publication import (
-        plot_calibration_publication,
-        plot_decision_curve_publication,
-        plot_risk_coverage_publication,
-        plot_signal_audit_dotplot,
-    )
-
-    formats = tuple(ctx.get("figure_formats", ("svg", "pdf", "png")))
-    preset = str(ctx.get("journal_preset", "single_column"))
-    small_cell_k = int(ctx.get("small_cell_k", 5))
-    raw_privacy_cfg = ctx.get("privacy_config")
-    privacy_cfg = raw_privacy_cfg if isinstance(raw_privacy_cfg, PrivacyGateConfig) else None
-
-    def _privacy_checker(texts: Sequence[str]) -> None:
-        audit_export_privacy(
-            strings=texts,
-            config=privacy_cfg,
-            strict=privacy_cfg.strict if privacy_cfg is not None else True,
-        )
-
-    written: dict[str, Path] = {}
-
-    if "calibration" in report.sections:
-        plot_calibration_publication(
-            report.sections["calibration"],
-            preset=preset,
-            small_cell_k=small_cell_k,
-            privacy_checker=_privacy_checker,
-            output_dir=figures_dir,
-            name="calibration",
-            formats=formats,
-            overwrite=True,
-        )
-        for fmt in formats:
-            written[f"calibration.{fmt}"] = figures_dir / f"calibration.{fmt}"
-    if "survival_calibration" in report.sections:
-        plot_calibration_publication(
-            report.sections["survival_calibration"],
-            preset=preset,
-            small_cell_k=small_cell_k,
-            privacy_checker=_privacy_checker,
-            output_dir=figures_dir,
-            name="survival_calibration",
-            formats=formats,
-            overwrite=True,
-        )
-        for fmt in formats:
-            written[f"survival_calibration.{fmt}"] = figures_dir / f"survival_calibration.{fmt}"
-    if "decision_curve" in report.sections:
-        plot_decision_curve_publication(
-            report.sections["decision_curve"],
-            preset=preset,
-            privacy_checker=_privacy_checker,
-            output_dir=figures_dir,
-            name="decision_curve",
-            formats=formats,
-            overwrite=True,
-        )
-        for fmt in formats:
-            written[f"decision_curve.{fmt}"] = figures_dir / f"decision_curve.{fmt}"
-    if "survival_decision_curve" in report.sections:
-        plot_decision_curve_publication(
-            report.sections["survival_decision_curve"],
-            preset=preset,
-            privacy_checker=_privacy_checker,
-            output_dir=figures_dir,
-            name="survival_decision_curve",
-            formats=formats,
-            overwrite=True,
-        )
-        for fmt in formats:
-            written[f"survival_decision_curve.{fmt}"] = (
-                figures_dir / f"survival_decision_curve.{fmt}"
-            )
-    if "signal_audit" in report.sections and report.sections["signal_audit"].get("feature_reports"):
-        plot_signal_audit_dotplot(
-            report.sections["signal_audit"],
-            preset=preset,
-            privacy_checker=_privacy_checker,
-            output_dir=figures_dir,
-            name="signal_audit",
-            formats=formats,
-            overwrite=True,
-        )
-        for fmt in formats:
-            written[f"signal_audit.{fmt}"] = figures_dir / f"signal_audit.{fmt}"
-    if "risk_coverage" in report.sections:
-        plot_risk_coverage_publication(
-            report.sections["risk_coverage"],
-            preset=preset,
-            privacy_checker=_privacy_checker,
-            output_dir=figures_dir,
-            name="risk_coverage",
-            formats=formats,
-            overwrite=True,
-        )
-        for fmt in formats:
-            written[f"risk_coverage.{fmt}"] = figures_dir / f"risk_coverage.{fmt}"
-    return written
+    """Delegate journal-ready publication figure rendering to the public workflow helper."""
+    return render_audit_report_figures(figures_dir, report, ctx)
 
 
 def _parse_csv_formats(raw: str) -> tuple[str, ...]:

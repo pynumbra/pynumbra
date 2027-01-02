@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Three-tier layered workflow API, PR 1 (ADR-0032, zero new required dependencies, zero `pyproject.toml` changes):
+  - `src/pynumbra/core/geometry.py`: added `SpatialGeometry.with_spacing(spacing_mm, *, shape_rounding="round")` preserving physical world origin, axis direction cosines, `axes`, `coordinate_system`, and `frame_of_reference_uid` in `"mm"`.
+  - `src/pynumbra/core/tabular.py`: added zero-dependency `FeatureTable.from_column_mapping(...)` and `FeatureTable.to_column_dict()` preserving explicit `NaN` missingness while rejecting booleans and non-numeric strings.
+  - `src/pynumbra/workflow/` (`__init__.py`, `cohort.py`, `runner.py`, `bundle.py`): added `CohortDataset` (duck-typed DataFrame/mapping, CSV, cBioPortal, and `FeatureTable` constructors; strict identifier validation with opt-in `sanitize_ids=True`; patient/site splitting; split-only `harmonize_combat(split)` rejecting CV plans), `AuditWorkflow` (`audit_cohort`, `audit_signals`, `evaluate_classification` with fold-scoped ComBat and nested-CV-enforced OOF recalibration for `fit_predict_fn`, `evaluate_late_fusion`, `evaluate_survival` with explicit `horizon_time` or opt-in `"median_event_time"`, `audit_perturbation_stability`, `compile`), `AuditBundle` (typed Tier-2 inspection + `table1()`, `table2()`, fail-closed `publish()`), plus shared `run_oof_survival_recalibration` and `render_audit_report_figures` helpers.
+  - `src/pynumbra/__init__.py`: re-exported `CohortDataset`, `AuditWorkflow`, and `AuditBundle`.
+  - `src/pynumbra/cli/main.py`: delegated `_render_report_figures` and leave-site-out survival recalibration orchestration to `render_audit_report_figures` and `run_oof_survival_recalibration` with preserved JSON payloads.
+  - `tests/unit/test_architecture.py`: enforced inward-only `"workflow"` layering (`_NO_PYDICOM_LAYERS`, never `studio/` or `cli/`, zero new lazy dynamic import allowlist entries).
+  - Added `docs/adr/0032-three-tier-layered-workflow-api.md` (indexed in `docs/adr/README.md`), `tests/unit/test_workflow_connectors.py`, and `tests/unit/test_workflow_tabular_and_survival.py`.
+
 - Optional extras `deid` (`cryptography>=49.0`) and `publish` (`matplotlib>=3.8`, `python-docx>=1.1`) with real-dependency verification (core dependencies unchanged):
   - `pyproject.toml` / `uv.lock`: install with `pip install "pynumbra[deid]"`, `pip install "pynumbra[publish]"`, or `pip install "pynumbra[deid,publish]"`; missing-dependency errors now point to these extras.
   - `tests/unit/test_deid.py`: real AES-256-GCM + scrypt vault test (round-trip, wrong passphrase, ciphertext/tag tamper rejection, `0o600`, no plaintext identifiers; closes ADR-0031 `UR-001`).

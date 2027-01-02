@@ -35,5 +35,6 @@ Decisions are recorded here before major structural or dependency commitments. S
 | [0029](0029-statistical-inference-nested-cv-and-late-fusion.md) | Pure-NumPy statistical inference, nested CV splits, and stacked late-fusion comparator | Accepted |
 | [0030](0030-outbound-privacy-gate-and-publication-bundles.md) | Outbound privacy gate, small-cell suppression, and publication bundles | Accepted |
 | [0031](0031-broker-ready-deidentification-and-linkage-vault.md) | Broker-ready de-identification pipeline and separated linkage vault | Accepted |
+| [0032](0032-three-tier-layered-workflow-api.md) | Three-tier layered workflow API (`pynumbra.workflow`) | Accepted |
 
 See [template.md](template.md) for adding new ADRs.

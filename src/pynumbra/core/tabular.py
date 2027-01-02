@@ -733,6 +733,181 @@ class FeatureTable:
             "n_lineage_steps": len(self.lineage),
         }
 
+    @classmethod
+    def from_column_mapping(
+        cls,
+        columns: Mapping[str, Sequence[Any] | NDArray[Any]],
+        *,
+        sample_id_col: str,
+        feature_cols: Sequence[str],
+        patient_id_col: str | None = None,
+        modality: str = "tabular",
+        units: Mapping[str, str] | None = None,
+        lineage: Sequence[ProcessingStep] = (),
+    ) -> FeatureTable:
+        """Construct a :class:`FeatureTable` from a columnar mapping without ``pandas``.
+
+        Missing feature entries (``None`` or ``np.nan``) are preserved explicitly
+        as ``np.nan``. Boolean arrays/values, non-numeric strings, and infinite
+        values are rejected loudly.
+
+        Parameters
+        ----------
+        columns : Mapping[str, Sequence | numpy.ndarray]
+            Column-oriented mapping where every referenced column is 1D with
+            identical non-zero length.
+        sample_id_col : str
+            Key containing unique non-empty sample identifier strings.
+        feature_cols : Sequence[str]
+            Ordered non-empty unique keys defining feature columns.
+        patient_id_col : str | None, optional
+            Optional key containing non-empty patient identifier strings. When
+            omitted, defaults to ``sample_id_col``.
+        modality : str, optional
+            Modality identifier stored on the resulting table. Defaults to ``"tabular"``.
+        units : Mapping[str, str] | None, optional
+            Optional physical or assay units keyed by feature name.
+        lineage : Sequence[ProcessingStep], optional
+            Optional preprocessing lineage steps to attach.
+
+        Returns
+        -------
+        FeatureTable
+            Validated immutable feature table with read-only ``float64`` matrix.
+        """
+        raw_columns: Any = columns
+        if not isinstance(raw_columns, Mapping):
+            raise ContractViolationError("columns must be a mapping from column name to 1D values.")
+        if type(sample_id_col) is not str or not sample_id_col.strip():
+            raise ContractViolationError("sample_id_col must be a non-empty string.")
+        if sample_id_col not in columns:
+            raise InputError(f"sample_id_col {sample_id_col!r} not found in columns.")
+        if not isinstance(cast(Any, feature_cols), Sequence) or isinstance(
+            feature_cols, str | bytes | bytearray
+        ):
+            raise ContractViolationError(
+                "feature_cols must be an ordered sequence of column names."
+            )
+        feat_names = _require_nonempty_unique_strings("feature_cols", feature_cols)
+        for col_name in feat_names:
+            if col_name not in columns:
+                raise InputError(f"feature column {col_name!r} not found in columns.")
+        if patient_id_col is not None:
+            if type(patient_id_col) is not str or not patient_id_col.strip():
+                raise ContractViolationError("patient_id_col must be a non-empty string or None.")
+            if patient_id_col not in columns:
+                raise InputError(f"patient_id_col {patient_id_col!r} not found in columns.")
+
+        def _extract_1d(col_key: str) -> list[Any]:
+            arr = np.asarray(columns[col_key], dtype=object)
+            if arr.ndim != 1:
+                raise ContractViolationError(
+                    f"Column {col_key!r} must be 1D, got shape {arr.shape}."
+                )
+            return cast(list[Any], arr.tolist())
+
+        raw_sample_ids = _extract_1d(sample_id_col)
+        n_samples = len(raw_sample_ids)
+        if n_samples == 0:
+            raise ContractViolationError("columns must contain at least one row.")
+
+        def _parse_id_list(col_key: str, raw_vals: list[Any]) -> tuple[str, ...]:
+            out: list[str] = []
+            for idx, entry in enumerate(raw_vals):
+                if entry is None or isinstance(entry, bool | np.bool_):
+                    raise ContractViolationError(
+                        f"Identifier column {col_key!r} row {idx} must be a non-empty string."
+                    )
+                text = str(entry).strip()
+                if not text:
+                    raise ContractViolationError(
+                        f"Identifier column {col_key!r} row {idx} must be a non-empty string."
+                    )
+                out.append(text)
+            return tuple(out)
+
+        sample_ids = _parse_id_list(sample_id_col, raw_sample_ids)
+        if patient_id_col is None:
+            patient_ids = sample_ids
+        else:
+            raw_patient_ids = _extract_1d(patient_id_col)
+            if len(raw_patient_ids) != n_samples:
+                raise ContractViolationError(
+                    f"Column {patient_id_col!r} length ({len(raw_patient_ids)}) must match "
+                    f"sample_id_col length ({n_samples})."
+                )
+            patient_ids = _parse_id_list(patient_id_col, raw_patient_ids)
+
+        matrix = np.empty((n_samples, len(feat_names)), dtype=np.float64)
+        for col_idx, col_name in enumerate(feat_names):
+            raw_col = columns[col_name]
+            raw_arr = np.asarray(raw_col, dtype=object)
+            if raw_arr.ndim != 1 or raw_arr.shape[0] != n_samples:
+                raise ContractViolationError(
+                    f"Feature column {col_name!r} must be 1D with length {n_samples}, "
+                    f"got shape {raw_arr.shape}."
+                )
+            native_arr = np.asarray(raw_col)
+            if np.issubdtype(native_arr.dtype, np.bool_):
+                raise ContractViolationError(
+                    f"Feature column {col_name!r} must be numeric, not boolean."
+                )
+            for row_idx, cell in enumerate(cast(list[Any], raw_arr.tolist())):
+                if cell is None:
+                    matrix[row_idx, col_idx] = np.nan
+                    continue
+                if isinstance(cell, bool | np.bool_):
+                    raise ContractViolationError(
+                        f"Feature column {col_name!r} row {row_idx} must be numeric, not boolean."
+                    )
+                if isinstance(cell, str | bytes | bytearray):
+                    raise ContractViolationError(
+                        f"Feature column {col_name!r} row {row_idx} must be numeric, not string."
+                    )
+                try:
+                    fval = float(cell)
+                except (TypeError, ValueError) as exc:
+                    raise ContractViolationError(
+                        f"Feature column {col_name!r} row {row_idx} is not numeric: {exc}"
+                    ) from exc
+                matrix[row_idx, col_idx] = fval
+
+        return cls(
+            modality=modality,
+            sample_ids=sample_ids,
+            patient_ids=patient_ids,
+            feature_names=feat_names,
+            values=matrix,
+            units=dict(units) if units is not None else {},
+            lineage=tuple(lineage),
+        )
+
+    def to_column_dict(self) -> dict[str, NDArray[Any]]:
+        """Export identifiers and feature columns as a fresh dictionary of 1D arrays.
+
+        Returns
+        -------
+        dict[str, numpy.ndarray]
+            Dictionary containing ``"sample_id"``, ``"patient_id"``, and one
+            copied ``float64`` 1D array per feature name. Raises
+            :class:`~pynumbra.errors.ContractViolationError` if a feature name
+            collides with ``"sample_id"`` or ``"patient_id"``.
+        """
+        reserved = {"sample_id", "patient_id"}
+        collisions = sorted(reserved.intersection(self.feature_names))
+        if collisions:
+            raise ContractViolationError(
+                f"Feature name(s) {collisions} collide with reserved keys "
+                "('sample_id', 'patient_id')."
+            )
+        out: dict[str, NDArray[Any]] = {
+            "sample_id": np.asarray(self.sample_ids, dtype=object),
+            "patient_id": np.asarray(self.patient_ids, dtype=object),
+        }
+        for idx, name in enumerate(self.feature_names):
+            out[name] = self.values[:, idx].copy()
+        return out
+
 
 @dataclass(frozen=True, eq=False)
 class MultimodalCase:
