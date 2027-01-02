@@ -1356,10 +1356,7 @@ class _BlockMatplotlibFinder(importlib.abc.MetaPathFinder):
         return None
 
 
-def test_ca001_publish_figures_classification_survival_and_blocked_matplotlib(
-    tmp_path: Path,
-) -> None:
-    # Classification workflow with selective classification / risk_coverage.
+def _ca001_classification_fixture() -> tuple[Any, Any]:
     raw = _make_classification_data(n_per_site=20, seed=41)
     cohort = CohortDataset.from_dataframe(
         raw,
@@ -1377,7 +1374,39 @@ def test_ca001_publish_figures_classification_survival_and_blocked_matplotlib(
         .evaluate_classification(scores=raw["oof_prob"], recalibrate="oof_platt", n_bootstrap=50)
         .compile(report_id="ca001_cls", title="CA001 Classification", run_id="ca001_cls_1")
     )
+    return raw, cls_bundle
 
+
+def _ca001_survival_fixture() -> Any:
+    sraw = _make_survival_data(n_per_site=16, seed=42)
+    scoh = CohortDataset.from_dataframe(
+        sraw,
+        case_id_col="case_id",
+        patient_id_col="patient_id",
+        site_id_col="site_id",
+        time_col="follow_up_months",
+        event_col="event_observed",
+        feature_cols=("feat_0", "feat_1"),
+    )
+    splan = scoh.cv_plan(strategy="leave_site_out")
+    surv_bundle = (
+        AuditWorkflow(scoh, plan=splan, seed=0, workflow_name="ca001_surv")
+        .audit_cohort()
+        .evaluate_survival(
+            risk_scores=sraw["risk_score"],
+            predicted_survival=sraw["pred_surv_24"],
+            horizon_time=24.0,
+            recalibrate="oof_slope_intercept",
+            n_bootstrap=50,
+        )
+        .compile(report_id="ca001_surv", title="CA001 Survival", run_id="ca001_surv_1")
+    )
+    return surv_bundle
+
+
+def test_ca001_publish_figures_classification_and_survival(tmp_path: Path) -> None:
+    pytest.importorskip("matplotlib")
+    _, cls_bundle = _ca001_classification_fixture()
     # Report must expose both full selective_classification and canonical risk_coverage.
     assert "selective_classification" in cls_bundle.report.sections
     assert "points" in cls_bundle.report.sections["selective_classification"]
@@ -1417,29 +1446,7 @@ def test_ca001_publish_figures_classification_survival_and_blocked_matplotlib(
     assert direct_figs["risk_coverage.png"].is_file()
 
     # Survival workflow with skip_figures=False succeeds end-to-end.
-    sraw = _make_survival_data(n_per_site=16, seed=42)
-    scoh = CohortDataset.from_dataframe(
-        sraw,
-        case_id_col="case_id",
-        patient_id_col="patient_id",
-        site_id_col="site_id",
-        time_col="follow_up_months",
-        event_col="event_observed",
-        feature_cols=("feat_0", "feat_1"),
-    )
-    splan = scoh.cv_plan(strategy="leave_site_out")
-    surv_bundle = (
-        AuditWorkflow(scoh, plan=splan, seed=0, workflow_name="ca001_surv")
-        .audit_cohort()
-        .evaluate_survival(
-            risk_scores=sraw["risk_score"],
-            predicted_survival=sraw["pred_surv_24"],
-            horizon_time=24.0,
-            recalibrate="oof_slope_intercept",
-            n_bootstrap=50,
-        )
-        .compile(report_id="ca001_surv", title="CA001 Survival", run_id="ca001_surv_1")
-    )
+    surv_bundle = _ca001_survival_fixture()
     surv_pub = surv_bundle.publish(
         tmp_path / "surv_pub",
         small_cell_k=5,
@@ -1449,6 +1456,17 @@ def test_ca001_publish_figures_classification_survival_and_blocked_matplotlib(
     )
     assert (surv_pub.output_dir / "figures" / "survival_calibration.png").is_file()
     assert (surv_pub.output_dir / "figures" / "survival_decision_curve.png").is_file()
+
+
+def test_ca001_publish_schema_and_blocked_matplotlib(tmp_path: Path) -> None:
+    _, cls_bundle = _ca001_classification_fixture()
+    surv_bundle = _ca001_survival_fixture()
+    # Report must expose both full selective_classification and canonical risk_coverage.
+    assert "selective_classification" in cls_bundle.report.sections
+    assert "points" in cls_bundle.report.sections["selective_classification"]
+    assert "risk_coverage" in cls_bundle.report.sections
+    rc_sec = cls_bundle.report.sections["risk_coverage"]
+    assert {"coverages", "risks", "aurc", "n_samples"}.issubset(rc_sec.keys())
 
     # When matplotlib is blocked, skip_figures=False raises UnsupportedInputError
     # (never ContractViolationError).
